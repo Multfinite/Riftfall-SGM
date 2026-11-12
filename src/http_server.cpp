@@ -1,0 +1,552 @@
+#include "riftfall/sgm/http_server.hpp"
+#include "riftfall/sgm/json_codecs.hpp"
+#include "riftfall/sgm/observatory_ui.hpp"
+
+#include <httplib.h>
+
+#include <algorithm>
+#include <iostream>
+#include <thread>
+
+namespace riftfall::sgm {
+
+struct SgmHttpServer::Impl {
+    httplib::Server svr;
+    std::thread worker;
+};
+
+namespace {
+
+std::optional<std::int32_t> parse_int_param(const httplib::Request& req, const char* key) {
+    if (!req.has_param(key)) {
+        return std::nullopt;
+    }
+    try {
+        return std::stoi(req.get_param_value(key));
+    } catch (...) {
+        return std::nullopt;
+    }
+}
+
+void set_json(httplib::Response& res, int status, const nlohmann::json& j) {
+    res.status = status;
+    res.set_content(j.dump(), "application/json; charset=utf-8");
+}
+
+void set_error(httplib::Response& res, int status, std::string code, std::string msg,
+               bool retryable = false) {
+    set_json(res, status,
+             nlohmann::json{
+                 {"code", std::move(code)},
+                 {"message", std::move(msg)},
+                 {"service", "sgm"},
+                 {"retryable", retryable},
+             });
+}
+
+} // namespace
+
+SgmHttpServer::SgmHttpServer(std::string dataDir, std::string shmFilePath)
+    : impl_(new Impl{}),
+      saveStore_(std::move(dataDir)),
+      shmFilePath_(std::move(shmFilePath)),
+      startedAt_(std::chrono::steady_clock::now()) {
+    bootstrap_state();
+    register_routes();
+}
+
+SgmHttpServer::~SgmHttpServer() {
+    stop();
+    delete impl_;
+    impl_ = nullptr;
+}
+
+void SgmHttpServer::bootstrap_state() {
+    std::lock_guard<std::mutex> lk(mu_);
+    std::uint64_t restoredEpoch = 0;
+    std::string err;
+    if (!saveStore_.load_latest_committed(universe_, restoredEpoch, err) ||
+        universe_.worlds().empty()) {
+        universe_.create_default_planet_world("earth-0", "Terra Nova");
+    }
+    if (!shmFilePath_.empty()) {
+        if (!universe_.worlds().empty()) {
+            const auto& w = universe_.worlds().front();
+            ShmVectorArenaWriter writer;
+            writer.publish_world(w, shmFilePath_,
+                                 std::max<std::uint64_t>(1ULL, saveStore_.status().lastCommittedEpoch),
+                                 now_epoch_ms(), err);
+        }
+    }
+}
+
+std::uint64_t SgmHttpServer::uptime_ms() const noexcept {
+    const auto now = std::chrono::steady_clock::now();
+    return static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(now - startedAt_).count());
+}
+
+std::uint64_t SgmHttpServer::now_epoch_ms() const noexcept {
+    return static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch())
+            .count());
+}
+
+void SgmHttpServer::publish_sse(std::string eventType, const std::string& jsonData) {
+    std::uint64_t epoch = 0;
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        epoch = saveStore_.status().lastCommittedEpoch;
+    }
+    {
+        std::lock_guard<std::mutex> lk(sseMu_);
+        ++sseSeq_;
+        sseHistory_.push_back(SseQueuedEvent{SseEventId{epoch, sseSeq_}, std::move(eventType), jsonData});
+        if (sseHistory_.size() > 256U) {
+            sseHistory_.pop_front();
+        }
+    }
+    sseCv_.notify_all();
+}
+
+bool SgmHttpServer::sync_shm_world(std::string_view worldId, std::string& outError) {
+    std::lock_guard<std::mutex> lk(mu_);
+    const WorldRecord* w = universe_.find_world(worldId);
+    if (!w) {
+        outError = "World not found";
+        return false;
+    }
+    if (shmFilePath_.empty()) {
+        outError = "No SHM file path configured";
+        return false;
+    }
+    ShmVectorArenaWriter writer;
+    return writer.publish_world(*w, shmFilePath_,
+                                std::max<std::uint64_t>(1ULL, saveStore_.status().lastCommittedEpoch),
+                                now_epoch_ms(), outError);
+}
+
+void SgmHttpServer::register_routes() {
+    auto& svr = impl_->svr;
+
+    svr.Get("/", [](const httplib::Request&, httplib::Response& res) {
+        res.set_content(build_observatory_html(), "text/html; charset=utf-8");
+    });
+    svr.Get("/observatory", [](const httplib::Request&, httplib::Response& res) {
+        res.set_content(build_observatory_html(), "text/html; charset=utf-8");
+    });
+
+    auto handleHealth = [this](const httplib::Request&, httplib::Response& res) {
+        std::lock_guard<std::mutex> lk(mu_);
+        const auto st = saveStore_.status();
+        nlohmann::json domains = nlohmann::json::array();
+        for (const auto& d : kDomainsRegistry) {
+            if (d.owner == ServiceId::SGM) {
+                domains.push_back(d.slug);
+            }
+        }
+        set_json(res, 200,
+                 nlohmann::json{
+                     {"abiVersion", RIFTFALL_CONTRACTS_ABI_VERSION},
+                     {"service", "sgm"},
+                     {"code", "S20"},
+                     {"status", "OK"},
+                     {"uptimeMs", uptime_ms()},
+                     {"lastCommittedEpoch", st.lastCommittedEpoch},
+                     {"domains", domains},
+                 });
+    };
+    svr.Get("/healthz", handleHealth);
+    svr.Get("/readyz", handleHealth);
+
+    svr.Get("/internal/save-epoch/status", [this](const httplib::Request&, httplib::Response& res) {
+        std::lock_guard<std::mutex> lk(mu_);
+        const auto st = saveStore_.status();
+        nlohmann::json j{
+            {"abiVersion", st.abiVersion},
+            {"service", service_slug(st.service)},
+            {"lastCommittedEpoch", st.lastCommittedEpoch},
+            {"stagingEpoch", st.stagingEpoch},
+            {"phase", save_phase_name(st.phase)},
+        };
+        if (!st.lastError.empty()) {
+            j["lastError"] = st.lastError;
+        }
+        set_json(res, 200, j);
+    });
+
+    svr.Post("/internal/save-epoch/prepare", [this](const httplib::Request& req, httplib::Response& res) {
+        try {
+            const auto body = nlohmann::json::parse(req.body);
+            SaveEpochPrepareRequest prep{};
+            prep.abiVersion = body.at("abiVersion").get<std::uint16_t>();
+            prep.epoch = body.at("epoch").get<std::uint64_t>();
+            prep.previousCommittedEpoch = body.at("previousCommittedEpoch").get<std::uint64_t>();
+            prep.deadlineMs = body.at("deadlineMs").get<std::uint64_t>();
+            prep.worldId = body.at("worldId").get<std::string>();
+            const std::string trig = body.at("trigger").get<std::string>();
+            prep.trigger = (trig == "MANUAL")
+                               ? SaveTrigger::Manual
+                               : (trig == "SHUTDOWN" ? SaveTrigger::Shutdown : SaveTrigger::Autosave);
+
+            SaveEpochPrepareResponse r{};
+            {
+                std::lock_guard<std::mutex> lk(mu_);
+                r = saveStore_.prepare(universe_, prep);
+            }
+            nlohmann::json out{
+                {"abiVersion", r.abiVersion},
+                {"service", "sgm"},
+                {"epoch", r.epoch},
+                {"status", r.status == SaveEpochPhaseStatus::Prepared ? "PREPARED" : "FAILED"},
+                {"durationMs", r.durationMs},
+            };
+            if (!r.checksum.empty()) {
+                out["checksum"] = r.checksum;
+            }
+            if (!r.stagingPath.empty()) {
+                out["stagingPath"] = r.stagingPath;
+            }
+            if (!r.errorCode.empty()) {
+                out["errorCode"] = r.errorCode;
+                out["errorMessage"] = r.errorMessage;
+            }
+            set_json(res, r.status == SaveEpochPhaseStatus::Prepared ? 200 : 409, out);
+        } catch (const std::exception& e) {
+            set_error(res, 400, "INVALID_JSON", e.what());
+        }
+    });
+
+    svr.Post("/internal/save-epoch/commit", [this](const httplib::Request& req, httplib::Response& res) {
+        try {
+            const auto body = nlohmann::json::parse(req.body);
+            SaveEpochCommitRequest cm{};
+            cm.abiVersion = body.at("abiVersion").get<std::uint16_t>();
+            cm.epoch = body.at("epoch").get<std::uint64_t>();
+            cm.committedAtMs = body.at("committedAtMs").get<std::uint64_t>();
+            std::string err;
+            bool ok = false;
+            {
+                std::lock_guard<std::mutex> lk(mu_);
+                ok = saveStore_.commit(cm, err);
+            }
+            if (!ok) {
+                set_error(res, 409, "COMMIT_FAILED", err);
+                return;
+            }
+            set_json(res, 200, {{"abiVersion", 1}, {"service", "sgm"}, {"epoch", cm.epoch}, {"status", "COMMITTED"}});
+        } catch (const std::exception& e) {
+            set_error(res, 400, "INVALID_JSON", e.what());
+        }
+    });
+
+    svr.Post("/internal/save-epoch/abort", [this](const httplib::Request& req, httplib::Response& res) {
+        try {
+            const auto body = nlohmann::json::parse(req.body);
+            SaveEpochAbortRequest ab{};
+            ab.abiVersion = body.at("abiVersion").get<std::uint16_t>();
+            ab.epoch = body.at("epoch").get<std::uint64_t>();
+            ab.rollbackToEpoch = body.at("rollbackToEpoch").get<std::uint64_t>();
+            ab.reason = body.at("reason").get<std::string>();
+            {
+                std::lock_guard<std::mutex> lk(mu_);
+                saveStore_.abort(ab);
+            }
+            set_json(res, 200,
+                     {{"abiVersion", 1}, {"service", "sgm"}, {"rollbackToEpoch", ab.rollbackToEpoch}, {"status", "ABORTED"}});
+        } catch (const std::exception& e) {
+            set_error(res, 400, "INVALID_JSON", e.what());
+        }
+    });
+
+    svr.Get("/events/stream", [this](const httplib::Request& req, httplib::Response& res) {
+        std::optional<SseEventId> after;
+        if (req.has_header("Last-Event-ID")) {
+            after = parse_last_event_id(req.get_header_value("Last-Event-ID"));
+        }
+        res.set_header("Cache-Control", "no-cache");
+        res.set_header("Connection", "keep-alive");
+
+        struct StreamState {
+            std::uint64_t lastSentSeq{0};
+            bool initialized{false};
+        };
+        auto st = std::make_shared<StreamState>();
+
+        res.set_chunked_content_provider(
+            "text/event-stream",
+            [this, after, st](std::size_t, httplib::DataSink& sink) {
+                if (stopping_.load()) {
+                    return false;
+                }
+                std::vector<SseQueuedEvent> batch;
+                bool sendHello = false;
+                std::uint64_t helloSeq = 0;
+                {
+                    std::unique_lock<std::mutex> lk(sseMu_);
+                    if (!st->initialized) {
+                        st->initialized = true;
+                        sendHello = true;
+                        if (after) {
+                            st->lastSentSeq = after->seq;
+                            for (const auto& ev : sseHistory_) {
+                                if (ev.id.seq > after->seq) {
+                                    batch.push_back(ev);
+                                }
+                            }
+                        } else if (!sseHistory_.empty()) {
+                            st->lastSentSeq = sseHistory_.back().id.seq;
+                        }
+                        helloSeq = st->lastSentSeq;
+                    } else {
+                        sseCv_.wait_for(lk, std::chrono::seconds(5), [&]() {
+                            return stopping_.load() ||
+                                   (!sseHistory_.empty() && sseHistory_.back().id.seq > st->lastSentSeq);
+                        });
+                        if (stopping_.load()) {
+                            return false;
+                        }
+                        for (const auto& ev : sseHistory_) {
+                            if (ev.id.seq > st->lastSentSeq) {
+                                batch.push_back(ev);
+                            }
+                        }
+                        if (batch.empty()) {
+                            lk.unlock();
+                            const std::string ping = ": keepalive\n\n";
+                            return sink.write(ping.data(), ping.size());
+                        }
+                    }
+                }
+                if (sendHello) {
+                    const std::string hello = format_sse_frame(
+                        SseEventId{0, helloSeq}, "SgmStreamReady",
+                        "{\"service\":\"sgm\",\"code\":\"S20\",\"abiVersion\":1}");
+                    if (!sink.write(hello.data(), hello.size())) {
+                        return false;
+                    }
+                }
+                for (const auto& ev : batch) {
+                    const std::string frame = format_sse_frame(ev.id, ev.eventType, ev.jsonData);
+                    if (!sink.write(frame.data(), frame.size())) {
+                        return false;
+                    }
+                    st->lastSentSeq = ev.id.seq;
+                }
+                return true;
+            });
+    });
+
+    svr.Get("/worlds", [this](const httplib::Request&, httplib::Response& res) {
+        std::lock_guard<std::mutex> lk(mu_);
+        nlohmann::json list = nlohmann::json::array();
+        for (const auto& w : universe_.worlds()) {
+            list.push_back(world_summary_to_json(w));
+        }
+        set_json(res, 200, nlohmann::json{{"abiVersion", 1}, {"worlds", list}});
+    });
+
+    svr.Post("/worlds", [this](const httplib::Request& req, httplib::Response& res) {
+        try {
+            const auto body = nlohmann::json::parse(req.body);
+            const std::string worldId = body.at("worldId").get<std::string>();
+            const std::string name = body.value("name", worldId);
+            const std::uint32_t wChunks = body.value("widthChunks", 128U);
+            const std::uint32_t hChunks = body.value("heightChunks", 64U);
+            const std::string profStr = body.value("topologyProfile", "CYLINDER_ANTIPODAL_1B");
+            const std::uint64_t seed = body.value("worldSeed", 20261112ULL);
+
+            nlohmann::json summary;
+            {
+                std::lock_guard<std::mutex> lk(mu_);
+                const auto& w = universe_.create_default_planet_world(
+                    worldId, name, wChunks, hChunks, parse_topology_profile(profStr), seed);
+                summary = world_summary_to_json(w);
+                if (!shmFilePath_.empty()) {
+                    std::string err;
+                    ShmVectorArenaWriter writer;
+                    writer.publish_world(
+                        w, shmFilePath_,
+                        std::max<std::uint64_t>(1ULL, saveStore_.status().lastCommittedEpoch),
+                        now_epoch_ms(), err);
+                }
+            }
+            publish_sse("TopologyChanged",
+                        nlohmann::json{{"worldId", worldId}, {"action", "WORLD_CREATED"}}.dump());
+            set_json(res, 201, nlohmann::json{{"world", summary}});
+        } catch (const std::exception& e) {
+            set_error(res, 400, "INVALID_WORLD_SPEC", e.what());
+        }
+    });
+
+    svr.Get(R"(/worlds/([^/]+)/topology)", [this](const httplib::Request& req, httplib::Response& res) {
+        const std::string wid = req.matches[1];
+        std::lock_guard<std::mutex> lk(mu_);
+        const WorldRecord* w = universe_.find_world(wid);
+        if (!w) {
+            set_error(res, 404, "WORLD_NOT_FOUND", "Unknown worldId: " + wid);
+            return;
+        }
+        set_json(res, 200, topology_graph_to_json(universe_, *w));
+    });
+
+    svr.Get(R"(/worlds/([^/]+)/polygons)", [this](const httplib::Request& req, httplib::Response& res) {
+        const std::string wid = req.matches[1];
+        std::lock_guard<std::mutex> lk(mu_);
+        const WorldRecord* w = universe_.find_world(wid);
+        if (!w) {
+            set_error(res, 404, "WORLD_NOT_FOUND", "Unknown worldId: " + wid);
+            return;
+        }
+        set_json(res, 200, polygons_to_json(*w));
+    });
+
+    svr.Get(R"(/worlds/([^/]+)/point)", [this](const httplib::Request& req, httplib::Response& res) {
+        const std::string wid = req.matches[1];
+        const auto x = parse_int_param(req, "x");
+        const auto y = parse_int_param(req, "y").value_or(68);
+        const auto z = parse_int_param(req, "z");
+        if (!x || !z) {
+            set_error(res, 400, "MISSING_COORDS", "Query params x and z are required");
+            return;
+        }
+        std::lock_guard<std::mutex> lk(mu_);
+        if (!universe_.find_world(wid)) {
+            set_error(res, 404, "WORLD_NOT_FOUND", "Unknown worldId: " + wid);
+            return;
+        }
+        set_json(res, 200, point_query_to_json(universe_.query_point(wid, *x, y, *z)));
+    });
+
+    svr.Get(R"(/worlds/([^/]+)/antipode)", [this](const httplib::Request& req, httplib::Response& res) {
+        const std::string wid = req.matches[1];
+        const auto x = parse_int_param(req, "x");
+        const auto z = parse_int_param(req, "z");
+        float yaw = 0.0F;
+        if (req.has_param("yaw")) {
+            try {
+                yaw = std::stof(req.get_param_value("yaw"));
+            } catch (...) {
+            }
+        }
+        if (!x || !z) {
+            set_error(res, 400, "MISSING_COORDS", "Query params x and z are required");
+            return;
+        }
+        std::lock_guard<std::mutex> lk(mu_);
+        if (!universe_.find_world(wid)) {
+            set_error(res, 404, "WORLD_NOT_FOUND", "Unknown worldId: " + wid);
+            return;
+        }
+        const auto a = universe_.query_antipode(wid, *x, *z, yaw);
+        set_json(res, 200,
+                 nlohmann::json{
+                     {"worldId", a.worldId},
+                     {"x", a.x},
+                     {"z", a.z},
+                     {"yawDeg", a.yawDeg},
+                     {"exitX", a.exitX},
+                     {"exitZ", a.exitZ},
+                     {"exitYawDeg", a.exitYawDeg},
+                     {"crossesPole", a.crossesPole},
+                     {"poleSide", a.poleSide},
+                 });
+    });
+
+    svr.Get(R"(/worlds/([^/]+)/build-plan)", [this](const httplib::Request& req, httplib::Response& res) {
+        const std::string wid = req.matches[1];
+        const auto cx = parse_int_param(req, "cx");
+        const auto cz = parse_int_param(req, "cz");
+        if (!cx || !cz) {
+            set_error(res, 400, "MISSING_CHUNK_COORDS", "Query params cx and cz are required");
+            return;
+        }
+        std::lock_guard<std::mutex> lk(mu_);
+        const auto plan = universe_.build_chunk_plan(wid, *cx, *cz);
+        if (!plan) {
+            set_error(res, 404, "WORLD_NOT_FOUND", "Unknown worldId: " + wid);
+            return;
+        }
+        set_json(res, 200, chunk_build_plan_to_json(*plan));
+    });
+
+    svr.Post(R"(/worlds/([^/]+)/clock/advance)", [this](const httplib::Request& req, httplib::Response& res) {
+        const std::string wid = req.matches[1];
+        try {
+            const auto body = req.body.empty() ? nlohmann::json::object() : nlohmann::json::parse(req.body);
+            const std::uint64_t deltaTicks = body.value("deltaTicks", 6000ULL);
+            nlohmann::json clkJson;
+            {
+                std::lock_guard<std::mutex> lk(mu_);
+                if (!universe_.find_world(wid)) {
+                    set_error(res, 404, "WORLD_NOT_FOUND", "Unknown worldId: " + wid);
+                    return;
+                }
+                const auto clk = universe_.advance_clock(wid, deltaTicks);
+                clkJson = world_clock_to_json(clk);
+            }
+            const nlohmann::json evPayload{{"worldId", wid}, {"clock", clkJson}};
+            publish_sse("WorldClockTick", evPayload.dump());
+            set_json(res, 200, evPayload);
+        } catch (const std::exception& e) {
+            set_error(res, 400, "INVALID_JSON", e.what());
+        }
+    });
+
+    svr.Post(R"(/worlds/([^/]+)/shm/sync)", [this](const httplib::Request& req, httplib::Response& res) {
+        const std::string wid = req.matches[1];
+        std::string err;
+        if (!sync_shm_world(wid, err)) {
+            set_error(res, 400, "SHM_SYNC_FAILED", err);
+            return;
+        }
+        set_json(res, 200, {{"status", "SYNCED"}, {"worldId", wid}, {"shmFile", shmFilePath_}});
+    });
+}
+
+bool SgmHttpServer::start_async(const std::string& host, std::uint16_t port) {
+    if (impl_->worker.joinable()) {
+        return false;
+    }
+    if (port == 0) {
+        const int p = impl_->svr.bind_to_any_port(host);
+        if (p <= 0) {
+            return false;
+        }
+        boundPort_.store(static_cast<std::uint16_t>(p));
+        impl_->worker = std::thread([this]() { impl_->svr.listen_after_bind(); });
+    } else {
+        if (!impl_->svr.bind_to_port(host, port)) {
+            return false;
+        }
+        boundPort_.store(port);
+        impl_->worker = std::thread([this]() { impl_->svr.listen_after_bind(); });
+    }
+    for (int i = 0; i < 100 && !impl_->svr.is_running(); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    return impl_->svr.is_running();
+}
+
+void SgmHttpServer::run_blocking(const std::string& host, std::uint16_t port) {
+    if (!impl_->svr.bind_to_port(host, port)) {
+        std::cerr << "Failed binding SGM HTTP server on " << host << ":" << port << "\n";
+        return;
+    }
+    boundPort_.store(port);
+    impl_->svr.listen_after_bind();
+}
+
+void SgmHttpServer::stop() {
+    stopping_.store(true);
+    sseCv_.notify_all();
+    if (impl_ != nullptr) {
+        impl_->svr.stop();
+        if (impl_->worker.joinable()) {
+            impl_->worker.join();
+        }
+    }
+}
+
+} // namespace riftfall::sgm

@@ -2,8 +2,10 @@ build/
 cmake-build-*/
 .cache/
 .staging/
+.sgm-data/
 *.o
 *.obj
 *.exe
 *.out
 *.log
+*.shm
