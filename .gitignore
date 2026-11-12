@@ -1,0 +1,9 @@
+build/
+cmake-build-*/
+.cache/
+.staging/
+*.o
+*.obj
+*.exe
+*.out
+*.log
