@@ -83,6 +83,7 @@ if(RIFTFALL_BUILD_STAGE1)
     add_library(riftfall_sgm_lib STATIC
         src/topology.cpp
         src/projection.cpp
+        src/projection_router.cpp
         src/shm_vector_writer.cpp
         src/save_store.cpp
         src/http_server.cpp

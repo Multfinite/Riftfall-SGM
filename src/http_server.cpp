@@ -1,6 +1,7 @@
 #include "riftfall/sgm/http_server.hpp"
 #include "riftfall/sgm/json_codecs.hpp"
 #include "riftfall/sgm/observatory_ui.hpp"
+#include "riftfall/sgm/projection_router.hpp"
 
 #include <httplib.h>
 
@@ -573,6 +574,43 @@ void SgmHttpServer::register_routes() {
                                                 {"domainId", plan->regionRef.domainId},
                                                 {"flags", plan->regionRef.flags},
                                                 {"ecsId", plan->regionRef.ecsId}}}});
+    });
+
+    svr.Post("/projection/route", [this](const httplib::Request& req, httplib::Response& res) {
+        try {
+            const auto body = nlohmann::json::parse(req.body);
+            RouteRequest request;
+            request.fromWorld = body.at("fromWorld").get<std::string>();
+            request.fromCx = body.at("fromCx").get<std::int64_t>();
+            request.fromCz = body.at("fromCz").get<std::int64_t>();
+            request.toWorld = body.at("toWorld").get<std::string>();
+            request.toCx = body.at("toCx").get<std::int64_t>();
+            request.toCz = body.at("toCz").get<std::int64_t>();
+            request.allowPortals = body.value("allowPortals", true);
+
+            std::lock_guard<std::mutex> lk(mu_);
+            const ProjectionRouter router(projection_);
+            const RouteResult route = router.route(request);
+            if (!route.ok) {
+                set_error(res, 404, "ROUTE_NOT_FOUND", route.reason);
+                return;
+            }
+            nlohmann::json path = nlohmann::json::array();
+            for (const auto& point : route.path) {
+                path.push_back(nlohmann::json{{"world", point.world},
+                                              {"bindingId", point.bindingId},
+                                              {"cx", point.cx},
+                                              {"cz", point.cz},
+                                              {"via", point.via}});
+            }
+            set_json(res, 200, nlohmann::json{{"abiVersion", 1},
+                                              {"lengthChunks", route.lengthChunks},
+                                              {"seamsCrossed", route.seamsCrossed},
+                                              {"portalsCrossed", route.portalsCrossed},
+                                              {"path", path}});
+        } catch (const std::exception& e) {
+            set_error(res, 400, "INVALID_ROUTE_SPEC", e.what());
+        }
     });
 
     svr.Get(R"(/worlds/([^/]+)/topology)", [this](const httplib::Request& req, httplib::Response& res) {

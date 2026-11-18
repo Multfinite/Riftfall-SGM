@@ -3,6 +3,7 @@
 
 #include "riftfall/sgm/http_server.hpp"
 #include "riftfall/sgm/projection.hpp"
+#include "riftfall/sgm/projection_router.hpp"
 
 #include <filesystem>
 #include <fstream>
@@ -417,6 +418,88 @@ TEST_CASE("projection: план чанка через шов снимает сд
     const auto afterChange = store.plan_chunk("riftfall:r00", 20, 4);
     REQUIRE(afterChange.has_value());
     CHECK(afterChange->bindingId == "across"); // точка по-прежнему в этой привязке
+}
+
+TEST_CASE("router: маршрут внутри мира, через шов и через портал") {
+    ProjectionStore store;
+    std::string err;
+
+    // Два смежных ЧР по 16 чанков и карманный мир, связанный порталом.
+    for (const char* world : {"riftfall:r00", "riftfall:r10"}) {
+        ProjectionTable table;
+        table.world = world;
+        table.projectionVersion = 1;
+        table.widthChunks = 16;
+        table.heightChunks = 16;
+        table.profile = ProjectionProfile::FlatTorus;
+        const std::string other = std::string(world) == "riftfall:r00" ? "riftfall:r10" : "riftfall:r00";
+        table.seams.push_back(SeamSpec{"meridian", SeamKind::Meridian, 'U', 0, 0, 0, 0, other});
+        table.seams.push_back(SeamSpec{"pole", SeamKind::Pole, 'V', 0, 0, 0, 180, world});
+        REQUIRE(store.add_table(std::move(table), err));
+        REQUIRE(store.add_binding(binding_of(world, std::string(world) + "-west", {0, 0, 8, 16}, 0, 1), err));
+        REQUIRE(store.add_binding(binding_of(world, std::string(world) + "-east", {8, 0, 16, 16}, 1, 1), err));
+    }
+
+    ProjectionTable pocket;
+    pocket.world = "riftfall:bunker";
+    pocket.projectionVersion = 1;
+    pocket.widthChunks = 8;
+    pocket.heightChunks = 8;
+    pocket.profile = ProjectionProfile::BoundedBox;
+    REQUIRE(store.add_table(std::move(pocket), err));
+    REQUIRE(store.add_binding(binding_of("riftfall:bunker", "bunker", {0, 0, 8, 8}, 2, 1), err));
+
+    ProjectionPortal portal;
+    portal.portalId = "lift";
+    portal.fromWorld = "riftfall:r00";
+    portal.toWorld = "riftfall:bunker";
+    portal.fromRect = {0, 0, 4, 4};
+    portal.toRect = {0, 0, 4, 4};
+    REQUIRE(store.add_portal(portal, err));
+
+    ProjectionRouter router(store);
+
+    SUBCASE("внутри одного ЧР") {
+        RouteRequest req{"riftfall:r00", 1, 1, "riftfall:r00", 6, 6, true};
+        const auto res = router.route(req);
+        REQUIRE(res.ok);
+        CHECK(res.seamsCrossed == 0);
+        CHECK(res.portalsCrossed == 0);
+        CHECK(res.lengthChunks > 0.0);
+    }
+
+    SUBCASE("через шов в соседний ЧР") {
+        RouteRequest req{"riftfall:r00", 2, 2, "riftfall:r10", 2, 2, true};
+        const auto res = router.route(req);
+        INFO("reason: " << res.reason);
+        REQUIRE(res.ok);
+        CHECK(res.seamsCrossed >= 1);
+        CHECK(res.portalsCrossed == 0);
+        CHECK(res.path.front().world == "riftfall:r00");
+        CHECK(res.path.back().world == "riftfall:r10");
+    }
+
+    SUBCASE("через портал в карманный мир") {
+        RouteRequest req{"riftfall:r00", 1, 1, "riftfall:bunker", 5, 5, true};
+        const auto res = router.route(req);
+        INFO("reason: " << res.reason);
+        REQUIRE(res.ok);
+        CHECK(res.portalsCrossed == 1);
+        CHECK(res.path.back().world == "riftfall:bunker");
+    }
+
+    SUBCASE("порталы запрещены — маршрута в карманный мир нет") {
+        RouteRequest req{"riftfall:r00", 1, 1, "riftfall:bunker", 5, 5, false};
+        const auto res = router.route(req);
+        CHECK(!res.ok);
+    }
+
+    SUBCASE("точка вне мира") {
+        RouteRequest req{"riftfall:r00", 99, 99, "riftfall:r00", 1, 1, true};
+        const auto res = router.route(req);
+        CHECK(!res.ok);
+        CHECK(res.reason == "no binding at start point");
+    }
 }
 
 TEST_CASE("projection: карманный мир не объявляет швы") {
