@@ -47,7 +47,12 @@ public:
     std::vector<ShmVectorHit> query_point(std::int32_t x, std::int32_t y, std::int32_t z) const;
 
 private:
+#ifdef _WIN32
+    void* fileHandle_{nullptr};
+    void* mapHandle_{nullptr};
+#else
     int fd_{-1};
+#endif
     const std::uint8_t* map_{nullptr};
     std::size_t size_{0};
 };

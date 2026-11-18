@@ -1,9 +1,19 @@
 #include "riftfall/sgm/shm_vector_writer.hpp"
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -14,6 +24,148 @@
 namespace riftfall::sgm {
 
 namespace {
+
+// Одно и то же отображение файла в память на обеих платформах: на POSIX это mmap,
+// на Windows CreateFileMapping + MapViewOfFile. Раскладка арены от платформы не зависит.
+struct FileMapping {
+    std::uint8_t* base{nullptr};
+    std::size_t size{0};
+#ifdef _WIN32
+    HANDLE file{INVALID_HANDLE_VALUE};
+    HANDLE mapping{nullptr};
+#else
+    int fd{-1};
+#endif
+};
+
+#ifdef _WIN32
+
+bool map_file(const std::string& path, std::size_t bytes, bool writable, bool truncate,
+              FileMapping& out, std::string& outError) {
+    const DWORD access = writable ? (GENERIC_READ | GENERIC_WRITE) : GENERIC_READ;
+    HANDLE file = ::CreateFileA(path.c_str(), access, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                                truncate ? CREATE_ALWAYS : OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
+                                nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        outError = "Failed to open SHM file: " + path;
+        return false;
+    }
+    if (truncate) {
+        LARGE_INTEGER end{};
+        end.QuadPart = static_cast<LONGLONG>(bytes);
+        if (!::SetFilePointerEx(file, end, nullptr, FILE_BEGIN) || !::SetEndOfFile(file)) {
+            ::CloseHandle(file);
+            outError = "Failed to resize SHM file";
+            return false;
+        }
+    } else {
+        LARGE_INTEGER fileSize{};
+        if (!::GetFileSizeEx(file, &fileSize) ||
+            static_cast<std::size_t>(fileSize.QuadPart) <
+                sizeof(ShmArenaHeader) + sizeof(ShmVectorArenaDescriptor)) {
+            ::CloseHandle(file);
+            outError = "SHM file too small";
+            return false;
+        }
+        bytes = static_cast<std::size_t>(fileSize.QuadPart);
+    }
+    const DWORD sizeHigh = static_cast<DWORD>(static_cast<unsigned long long>(bytes) >> 32U);
+    const DWORD sizeLow = static_cast<DWORD>(bytes & 0xFFFFFFFFULL);
+    HANDLE mapping = ::CreateFileMappingA(file, nullptr, writable ? PAGE_READWRITE : PAGE_READONLY,
+                                          sizeHigh, sizeLow, nullptr);
+    if (mapping == nullptr) {
+        ::CloseHandle(file);
+        outError = "CreateFileMapping failed for SHM file: " + path;
+        return false;
+    }
+    void* view = ::MapViewOfFile(mapping, writable ? FILE_MAP_ALL_ACCESS : FILE_MAP_READ, 0, 0,
+                                 bytes);
+    if (view == nullptr) {
+        ::CloseHandle(mapping);
+        ::CloseHandle(file);
+        outError = "MapViewOfFile failed for SHM file: " + path;
+        return false;
+    }
+    out.base = static_cast<std::uint8_t*>(view);
+    out.size = bytes;
+    out.file = file;
+    out.mapping = mapping;
+    return true;
+}
+
+void unmap_file(FileMapping& mapping, bool sync) {
+    if (mapping.base != nullptr) {
+        if (sync) {
+            ::FlushViewOfFile(mapping.base, mapping.size);
+        }
+        ::UnmapViewOfFile(mapping.base);
+    }
+    if (mapping.mapping != nullptr) {
+        ::CloseHandle(mapping.mapping);
+    }
+    if (mapping.file != INVALID_HANDLE_VALUE) {
+        if (sync) {
+            ::FlushFileBuffers(mapping.file);
+        }
+        ::CloseHandle(mapping.file);
+    }
+    mapping = FileMapping{};
+}
+
+#else
+
+bool map_file(const std::string& path, std::size_t bytes, bool writable, bool truncate,
+              FileMapping& out, std::string& outError) {
+    const int flags = truncate ? (O_CREAT | O_RDWR | O_TRUNC) : O_RDONLY;
+    const int fd = ::open(path.c_str(), flags, 0644);
+    if (fd < 0) {
+        outError = "Failed to open SHM file: " + path;
+        return false;
+    }
+    if (truncate) {
+        if (::ftruncate(fd, static_cast<off_t>(bytes)) != 0) {
+            ::close(fd);
+            outError = "Failed to resize SHM file";
+            return false;
+        }
+    } else {
+        struct stat st{};
+        if (::fstat(fd, &st) != 0 ||
+            static_cast<std::size_t>(st.st_size) <
+                sizeof(ShmArenaHeader) + sizeof(ShmVectorArenaDescriptor)) {
+            ::close(fd);
+            outError = "SHM file too small";
+            return false;
+        }
+        bytes = static_cast<std::size_t>(st.st_size);
+    }
+    void* mapped = ::mmap(nullptr, bytes, writable ? (PROT_READ | PROT_WRITE) : PROT_READ, MAP_SHARED,
+                          fd, 0);
+    if (mapped == MAP_FAILED) {
+        ::close(fd);
+        outError = "mmap failed for SHM file: " + path;
+        return false;
+    }
+    out.base = static_cast<std::uint8_t*>(mapped);
+    out.size = bytes;
+    out.fd = fd;
+    return true;
+}
+
+void unmap_file(FileMapping& mapping, bool sync) {
+    if (mapping.base != nullptr) {
+        if (sync) {
+            ::msync(mapping.base, mapping.size, MS_SYNC);
+        }
+        ::munmap(mapping.base, mapping.size);
+    }
+    if (mapping.fd >= 0) {
+        ::close(mapping.fd);
+    }
+    mapping = FileMapping{};
+}
+
+#endif
 
 constexpr std::uint32_t align_up(std::uint32_t val, std::uint32_t align) noexcept {
     return (val + align - 1U) & ~(align - 1U);
@@ -152,24 +304,12 @@ bool ShmVectorArenaWriter::publish_world(const WorldRecord& world, const std::st
         static_cast<std::uint32_t>(bucketEntries.size() * sizeof(std::uint32_t));
     const std::uint32_t totalBytes = align_up(entryOffset + entryBytes, 64U);
 
-    const int fd = ::open(shmFilePath.c_str(), O_CREAT | O_RDWR | O_TRUNC, 0644);
-    if (fd < 0) {
-        outError = "Failed to open SHM file: " + shmFilePath;
-        return false;
-    }
-    if (::ftruncate(fd, static_cast<off_t>(totalBytes)) != 0) {
-        ::close(fd);
-        outError = "Failed to resize SHM file";
-        return false;
-    }
-    void* mapped = ::mmap(nullptr, totalBytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-    if (mapped == MAP_FAILED) {
-        ::close(fd);
-        outError = "mmap failed for SHM writer";
+    FileMapping region;
+    if (!map_file(shmFilePath, totalBytes, true, true, region, outError)) {
         return false;
     }
 
-    auto* base = static_cast<std::uint8_t*>(mapped);
+    auto* base = region.base;
     std::memset(base, 0, totalBytes);
 
     ShmArenaHeader hdr{};
@@ -220,9 +360,7 @@ bool ShmVectorArenaWriter::publish_world(const WorldRecord& world, const std::st
     liveHdr->writeSeq = 2ULL;
     finalize_arena_header(*liveHdr);
 
-    ::msync(mapped, totalBytes, MS_SYNC);
-    ::munmap(mapped, totalBytes);
-    ::close(fd);
+    unmap_file(region, true);
     return true;
 }
 
@@ -232,27 +370,18 @@ ShmVectorArenaReader::~ShmVectorArenaReader() {
 
 bool ShmVectorArenaReader::open(const std::string& shmFilePath, std::string& outError) {
     close();
-    fd_ = ::open(shmFilePath.c_str(), O_RDONLY);
-    if (fd_ < 0) {
-        outError = "Failed to open SHM file for read: " + shmFilePath;
+    FileMapping region;
+    if (!map_file(shmFilePath, 0, false, false, region, outError)) {
         return false;
     }
-    struct stat st{};
-    if (::fstat(fd_, &st) != 0 ||
-        static_cast<std::size_t>(st.st_size) <
-            sizeof(ShmArenaHeader) + sizeof(ShmVectorArenaDescriptor)) {
-        close();
-        outError = "SHM file too small";
-        return false;
-    }
-    size_ = static_cast<std::size_t>(st.st_size);
-    void* mapped = ::mmap(nullptr, size_, PROT_READ, MAP_SHARED, fd_, 0);
-    if (mapped == MAP_FAILED) {
-        close();
-        outError = "mmap failed for SHM reader";
-        return false;
-    }
-    map_ = static_cast<const std::uint8_t*>(mapped);
+#ifdef _WIN32
+    fileHandle_ = region.file;
+    mapHandle_ = region.mapping;
+#else
+    fd_ = region.fd;
+#endif
+    map_ = region.base;
+    size_ = region.size;
     if (!is_valid()) {
         close();
         outError = "SHM arena header checksum or ABI version invalid";
@@ -262,15 +391,23 @@ bool ShmVectorArenaReader::open(const std::string& shmFilePath, std::string& out
 }
 
 void ShmVectorArenaReader::close() noexcept {
-    if (map_ != nullptr && size_ > 0) {
-        ::munmap(const_cast<std::uint8_t*>(map_), size_);
+    if (map_ != nullptr) {
+        FileMapping region;
+        region.base = const_cast<std::uint8_t*>(map_);
+        region.size = size_;
+#ifdef _WIN32
+        region.file = static_cast<HANDLE>(fileHandle_);
+        region.mapping = static_cast<HANDLE>(mapHandle_);
+        fileHandle_ = nullptr;
+        mapHandle_ = nullptr;
+#else
+        region.fd = fd_;
+        fd_ = -1;
+#endif
+        unmap_file(region, false);
     }
     map_ = nullptr;
     size_ = 0;
-    if (fd_ >= 0) {
-        ::close(fd_);
-        fd_ = -1;
-    }
 }
 
 const ShmArenaHeader* ShmVectorArenaReader::header() const noexcept {

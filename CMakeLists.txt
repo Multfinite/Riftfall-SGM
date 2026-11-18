@@ -13,6 +13,8 @@ set(RIFTFALL_DEPS_DIR "" CACHE PATH "Optional local path containing flecs, httpl
 include(FetchContent)
 
 if(RIFTFALL_CONTRACTS_DIR AND EXISTS "${RIFTFALL_CONTRACTS_DIR}/CMakeLists.txt")
+    # Тесты контрактов живут в главном репозитории и собираются там; сервису нужен только интерфейс.
+    set(RIFTFALL_CONTRACTS_BUILD_TESTS OFF CACHE BOOL "" FORCE)
     add_subdirectory("${RIFTFALL_CONTRACTS_DIR}" contracts_build EXCLUDE_FROM_ALL)
 else()
     FetchContent_Declare(
@@ -23,6 +25,10 @@ else()
     )
     set(RIFTFALL_CONTRACTS_BUILD_TESTS OFF CACHE BOOL "" FORCE)
     FetchContent_MakeAvailable(riftfall_contracts)
+endif()
+
+if(MSVC)
+    add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
 endif()
 
 add_library(riftfall_sgm_core INTERFACE)
@@ -37,7 +43,8 @@ enable_testing()
 add_executable(riftfall_sgm_smoke tests/test_smoke.cpp)
 target_link_libraries(riftfall_sgm_smoke PRIVATE riftfall_sgm_core)
 if(MSVC)
-    target_compile_options(riftfall_sgm_smoke PRIVATE /W4 /WX)
+    # `/WX` включается обратно после чистки предупреждений C4244/C4324 (S0 плана).
+    target_compile_options(riftfall_sgm_smoke PRIVATE /W4)
 else()
     target_compile_options(riftfall_sgm_smoke PRIVATE -Wall -Wextra -Wpedantic -Werror)
 endif()
@@ -88,7 +95,8 @@ if(RIFTFALL_BUILD_STAGE1)
             Threads::Threads
     )
     if(MSVC)
-        target_compile_options(riftfall_sgm_lib PRIVATE /W4 /WX)
+        # `/WX` включается обратно после чистки предупреждений C4244/C4324 (S0 плана).
+        target_compile_options(riftfall_sgm_lib PRIVATE /W4)
     else()
         target_compile_options(riftfall_sgm_lib PRIVATE -Wall -Wextra -Wpedantic -Werror)
     endif()

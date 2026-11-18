@@ -3,6 +3,7 @@
 
 #include <csignal>
 #include <cstdint>
+#include <filesystem>
 #include <iostream>
 #include <string>
 #include <string_view>
@@ -25,7 +26,11 @@ int main(int argc, char** argv) {
     std::string host = "127.0.0.1";
     std::uint16_t port = default_service_port(ServiceId::SGM);
     std::string dataDir = ".sgm-data";
+#ifdef _WIN32
+    std::string shmFile = "shm/vector_arena.shm"; // относительно data-dir: /tmp на Windows не существует
+#else
     std::string shmFile = "/tmp/riftfall_sgm_vector_arena.shm";
+#endif
     bool selfCheck = false;
 
     for (int i = 1; i < argc; ++i) {
@@ -41,6 +46,18 @@ int main(int argc, char** argv) {
         } else if (arg == "--shm-file" && i + 1 < argc) {
             shmFile = argv[++i];
         }
+    }
+
+    {
+        std::filesystem::path shmPath(shmFile);
+        if (shmPath.is_relative()) {
+            shmPath = std::filesystem::path(dataDir) / shmPath;
+        }
+        std::error_code ec;
+        if (!shmPath.parent_path().empty()) {
+            std::filesystem::create_directories(shmPath.parent_path(), ec);
+        }
+        shmFile = shmPath.string();
     }
 
     if (selfCheck) {

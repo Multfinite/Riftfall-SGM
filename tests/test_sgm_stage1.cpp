@@ -16,6 +16,21 @@
 using namespace riftfall::sgm;
 using namespace riftfall::contracts;
 
+namespace {
+
+// Жёсткий `/tmp` на Windows указывает в корень текущего диска; берём каталог ОС.
+std::filesystem::path temp_dir() {
+    static const std::filesystem::path base = [] {
+        std::error_code ec;
+        const auto dir = std::filesystem::temp_directory_path(ec) / "riftfall_sgm_tests";
+        std::filesystem::create_directories(dir, ec);
+        return dir;
+    }();
+    return base;
+}
+
+} // namespace
+
 TEST_CASE("5-level TopologyGraph invariants and flecs EntityRef generation guard") {
     SgmUniverse uni;
     auto& w = uni.create_default_planet_world("earth-0", "Terra Nova", 128, 64,
@@ -121,8 +136,8 @@ TEST_CASE("Cylinder seam wrap, polar 1B antipodes, arbitrary sizes, and subterra
     CHECK(plan->cityStyle == "dense_downtown");
 }
 
-TEST_CASE("POSIX mmap SGM_Vector_Arena write and independent reader verification") {
-    const std::string shmPath = "/tmp/riftfall_sgm_test_vector_arena.shm";
+TEST_CASE("SHM SGM_Vector_Arena write and independent reader verification") {
+    const std::string shmPath = (temp_dir() / "vector_arena.shm").string();
     std::filesystem::remove(shmPath);
 
     SgmUniverse uni;
@@ -159,7 +174,7 @@ TEST_CASE("POSIX mmap SGM_Vector_Arena write and independent reader verification
 }
 
 TEST_CASE("Disk-backed 2-phase SaveEpoch persistence, exact EntityRef restore, and ABORT rollback") {
-    const std::filesystem::path dir = "/tmp/riftfall_sgm_test_save_epoch";
+    const std::filesystem::path dir = temp_dir() / "save_epoch";
     std::filesystem::remove_all(dir);
 
     EntityRef savedMtnRef{};
@@ -223,8 +238,8 @@ TEST_CASE("Disk-backed 2-phase SaveEpoch persistence, exact EntityRef restore, a
 }
 
 TEST_CASE("Live SgmHttpServer endpoints, ChunkBuildPlan, Observatory HTML, and SaveEpoch HTTP") {
-    const std::filesystem::path dir = "/tmp/riftfall_sgm_test_http_data";
-    const std::string shmPath = "/tmp/riftfall_sgm_test_http.shm";
+    const std::filesystem::path dir = temp_dir() / "http_data";
+    const std::string shmPath = (temp_dir() / "http.shm").string();
     std::filesystem::remove_all(dir);
     std::filesystem::remove(shmPath);
 
