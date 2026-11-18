@@ -144,6 +144,22 @@ struct ProjectionPlan {
     std::string profile;
 };
 
+// Результат перевода «широта/долгота → координаты карты». Используется командой
+// телепортации и мостом игры: чанк, дробное положение внутри него и привязка.
+struct LatLonLookup {
+    std::string world;
+    double latDeg{0.0};
+    double lonDeg{0.0};
+    std::int64_t cx{0};
+    std::int64_t cz{0};
+    double fx{0.0}; // доля внутри чанка по X, [0, 1)
+    double fz{0.0}; // доля внутри чанка по Z, [0, 1)
+    std::string bindingId;
+    EntityRef regionRef{};
+    std::uint32_t band{0};
+    bool onSeam{false};
+};
+
 // Таблицы, привязки и порталы проекции L3. Валидирует инварианты Спеки А §5.3.
 class ProjectionStore {
 public:
@@ -172,6 +188,11 @@ public:
     // сбрасывается при любом изменении хранилища.
     std::optional<ProjectionPlan> plan_chunk(std::string_view world, std::int64_t cx,
                                              std::int64_t cz);
+
+    // Перевод «широта/долгота → чанк» по проекции мира (Спека А §3.2).
+    // Долгота заворачивается в [−180, 180), широта ограничивается полюсами.
+    std::optional<LatLonLookup> locate_lat_lon(std::string_view world, double latDeg,
+                                               double lonDeg) const;
 
     // Инварианты 1..5: таблица на мир, версии, покрытие без пропусков и наложений,
     // уникальность точки, целочисленные трансформации.

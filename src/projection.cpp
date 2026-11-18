@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <limits>
 #include <nlohmann/json.hpp>
 #include <set>
@@ -478,6 +479,53 @@ std::optional<ProjectionPlan> ProjectionStore::plan_chunk(std::string_view world
 
     planCache_[key] = CachedPlan{generation_, plan};
     return plan;
+}
+
+// --- широта/долгота ---------------------------------------------------------
+
+std::optional<LatLonLookup> ProjectionStore::locate_lat_lon(std::string_view world, double latDeg,
+                                                           double lonDeg) const {
+    const ProjectionTable* table = find_table(world);
+    if (table == nullptr || table->widthChunks <= 0 || table->heightChunks <= 0) {
+        return std::nullopt;
+    }
+
+    // Долгота заворачивается в [−180, 180), широта — в [−90, 90].
+    double lon = std::fmod(lonDeg + 180.0, 360.0);
+    if (lon < 0.0) {
+        lon += 360.0;
+    }
+    lon -= 180.0;
+    const double lat = std::clamp(latDeg, -90.0, 90.0);
+
+    // Спека А §3.2: u по долготе, v — от северного полюса (v = 0) к южному (v = H).
+    const double uNorm = (lon + 180.0) / 360.0;
+    const double vNorm = (90.0 - lat) / 180.0;
+
+    const double width = static_cast<double>(table->widthChunks);
+    const double height = static_cast<double>(table->heightChunks);
+
+    const double uPos = std::clamp(uNorm * width, 0.0, std::nextafter(width, 0.0));
+    const double vPos = std::clamp(vNorm * height, 0.0, std::nextafter(height, 0.0));
+
+    LatLonLookup lookup;
+    lookup.world = std::string(world);
+    lookup.latDeg = lat;
+    lookup.lonDeg = lon;
+    lookup.cx = static_cast<std::int64_t>(uPos);
+    lookup.cz = static_cast<std::int64_t>(vPos);
+    lookup.fx = uPos - static_cast<double>(lookup.cx);
+    lookup.fz = vPos - static_cast<double>(lookup.cz);
+
+    const ProjectionBinding* binding = find_binding_at(world, lookup.cx, lookup.cz);
+    if (binding == nullptr) {
+        return std::nullopt; // проекция мира не покрывает эту точку
+    }
+    lookup.bindingId = binding->bindingId;
+    lookup.regionRef = binding->regionRef;
+    lookup.band = binding->band;
+    lookup.onSeam = !binding->seamId.empty();
+    return lookup;
 }
 
 // --- JSON -------------------------------------------------------------------

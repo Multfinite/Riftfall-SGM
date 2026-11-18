@@ -375,6 +375,25 @@ TEST_CASE("projection: HTTP отдаёт состояние, мир, швы, р�
         CHECK(miss->status == 404);
     }
 
+    SUBCASE("перевод широты и долготы в чанк") {
+        const auto hit = cli.Get("/projection/worlds/riftfall:r00/locate?lat=0&lon=0");
+        REQUIRE(hit);
+        CHECK(hit->status == 200);
+        const auto body = nlohmann::json::parse(hit->body);
+        CHECK(body["cx"].get<std::int64_t>() == 16); // 32 чанка ширины, середина
+        CHECK(body["cz"].get<std::int64_t>() == 16);
+        CHECK(body["bindingId"].get<std::string>() == "ne");
+        CHECK(body["lat"].get<double>() == 0.0);
+
+        const auto bad = cli.Get("/projection/worlds/riftfall:r00/locate?lat=123&lon=0");
+        REQUIRE(bad);
+        CHECK(bad->status == 400);
+
+        const auto unknown = cli.Get("/projection/worlds/riftfall:none/locate?lat=0&lon=0");
+        REQUIRE(unknown);
+        CHECK(unknown->status == 404);
+    }
+
     server.stop();
     fs::remove_all(dir, ec);
 }
@@ -612,6 +631,60 @@ TEST_CASE("cli: status и doctor дают машинный вывод и пра�
     CHECK(nlohmann::json::parse(doctor.dataJson)["failed"].get<int>() == 0);
 
     fs::remove_all(dir, ec);
+}
+
+TEST_CASE("locate: широта и долгота переводятся в чанк и находят регион") {
+    ProjectionStore store;
+    std::string err;
+    ProjectionTable table;
+    table.world = "riftfall:r00";
+    table.projectionVersion = 1;
+    table.widthChunks = 36;
+    table.heightChunks = 18;
+    table.profile = ProjectionProfile::FlatTorus;
+    table.seams.push_back(SeamSpec{"meridian", SeamKind::Meridian, 'U', 0, 0, 0, 0, "riftfall:r00"});
+    table.seams.push_back(SeamSpec{"pole", SeamKind::Pole, 'V', 0, 0, 0, 180, "riftfall:r00"});
+    REQUIRE(store.add_table(std::move(table), err));
+    // 3 × 3 привязки по 12 × 6 чанков.
+    std::uint32_t index = 0;
+    for (int row = 0; row < 3; ++row) {
+        for (int col = 0; col < 3; ++col) {
+            REQUIRE(store.add_binding(binding_of("riftfall:r00", "b" + std::to_string(index),
+                                                 {col * 12, row * 6, col * 12 + 12, row * 6 + 6},
+                                                 index, 1), err));
+            ++index;
+        }
+    }
+
+    // Эквивалент Спеки А §3.2: u от −180°, v от северного полюса.
+    const auto equator0 = store.locate_lat_lon("riftfall:r00", 0.0, 0.0);
+    REQUIRE(equator0.has_value());
+    CHECK(equator0->cx == 18); // середина по долготе
+    CHECK(equator0->cz == 9);  // середина от севера к югу
+    CHECK(equator0->bindingId == "b4");
+    CHECK(!equator0->onSeam);
+
+    const auto west = store.locate_lat_lon("riftfall:r00", 0.0, -180.0);
+    REQUIRE(west.has_value());
+    CHECK(west->cx == 0);
+    CHECK(west->bindingId == "b3"); // строка экватора (cz = 9), первая колонка
+
+    const auto north = store.locate_lat_lon("riftfall:r00", 90.0, 0.0);
+    REQUIRE(north.has_value());
+    CHECK(north->cz == 0);
+
+    const auto south = store.locate_lat_lon("riftfall:r00", -90.0, 0.0);
+    REQUIRE(south.has_value());
+    CHECK(south->cz == 17); // последняя строка: v = H даёт H, ограничение до H-1
+
+    // Долгота заворачивается: 181° == −179°.
+    const auto wrapped = store.locate_lat_lon("riftfall:r00", 0.0, 181.0);
+    REQUIRE(wrapped.has_value());
+    CHECK(wrapped->lonDeg < -178.9);
+    CHECK(wrapped->cx == 0);
+
+    // Точка вне проекции: мир без таблицы.
+    CHECK(!store.locate_lat_lon("riftfall:unknown", 0.0, 0.0).has_value());
 }
 
 TEST_CASE("projection: карманный мир не объявляет швы") {

@@ -707,6 +707,49 @@ void SgmHttpServer::register_routes() {
         }
     });
 
+    svr.Get(R"(/projection/worlds/([^/]+)/locate)", [this](const httplib::Request& req, httplib::Response& res) {
+        const std::string wid = req.matches[1];
+        const auto parseDouble = [&req](const char* key) -> std::optional<double> {
+            if (!req.has_param(key)) {
+                return std::nullopt;
+            }
+            try {
+                return std::stod(req.get_param_value(key));
+            } catch (...) {
+                return std::nullopt;
+            }
+        };
+        const auto lat = parseDouble("lat");
+        const auto lon = parseDouble("lon");
+        if (!lat || !lon || *lat < -90.0 || *lat > 90.0) {
+            set_error(res, 400, "INVALID_QUERY", "lat in [-90,90] and lon are required");
+            return;
+        }
+        std::lock_guard<std::mutex> lk(mu_);
+        const auto lookup = projection_.locate_lat_lon(wid, *lat, *lon);
+        if (!lookup.has_value()) {
+            set_error(res, 404, "LOCATE_OUTSIDE_PROJECTION",
+                      "No binding covers this point of world " + wid);
+            return;
+        }
+        set_json(res, 200,
+                 nlohmann::json{{"world", lookup->world},
+                                {"lat", lookup->latDeg},
+                                {"lon", lookup->lonDeg},
+                                {"cx", lookup->cx},
+                                {"cz", lookup->cz},
+                                {"fx", lookup->fx},
+                                {"fz", lookup->fz},
+                                {"bindingId", lookup->bindingId},
+                                {"band", lookup->band},
+                                {"onSeam", lookup->onSeam},
+                                {"regionRef",
+                                 nlohmann::json{{"serviceId", lookup->regionRef.serviceId},
+                                                {"domainId", lookup->regionRef.domainId},
+                                                {"flags", lookup->regionRef.flags},
+                                                {"ecsId", lookup->regionRef.ecsId}}}});
+    });
+
     svr.Get(R"(/worlds/([^/]+)/topology)", [this](const httplib::Request& req, httplib::Response& res) {
         const std::string wid = req.matches[1];
         std::lock_guard<std::mutex> lk(mu_);
