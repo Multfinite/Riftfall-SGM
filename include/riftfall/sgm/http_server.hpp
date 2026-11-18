@@ -43,6 +43,8 @@ public:
     // Загружает таблицы проекции из `<dataDir>/projection.json`, если файл есть.
     // Возвращает false только при наличии файла и ошибке разбора.
     bool load_projection_from_disk(std::string& outError);
+    // Атомарно записывает текущую проекцию в `<dataDir>/projection.json`.
+    bool persist_projection(std::string& outError) const;
 
 private:
     struct Impl;

@@ -84,6 +84,7 @@ if(RIFTFALL_BUILD_STAGE1)
         src/topology.cpp
         src/projection.cpp
         src/projection_router.cpp
+        src/cli_commands.cpp
         src/shm_vector_writer.cpp
         src/save_store.cpp
         src/http_server.cpp

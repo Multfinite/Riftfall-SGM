@@ -1,6 +1,7 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
+#include "riftfall/sgm/cli.hpp"
 #include "riftfall/sgm/http_server.hpp"
 #include "riftfall/sgm/projection.hpp"
 #include "riftfall/sgm/projection_router.hpp"
@@ -500,6 +501,117 @@ TEST_CASE("router: маршрут внутри мира, через шов и ч
         CHECK(!res.ok);
         CHECK(res.reason == "no binding at start point");
     }
+}
+
+TEST_CASE("delta: конфликт отклоняется, корректный документ применяется и сохраняется") {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "riftfall_sgm_delta";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+
+    SgmHttpServer server(dir.string(), "");
+    REQUIRE(server.start_async("127.0.0.1", 0));
+    const std::uint16_t port = server.bound_port();
+    httplib::Client cli("127.0.0.1", port);
+    cli.set_connection_timeout(5, 0);
+    cli.set_read_timeout(5, 0);
+
+    // Корректный документ: один мир, четыре привязки, швы внутрь мира.
+    ProjectionStore good;
+    std::string err;
+    REQUIRE(good.add_table(table_of("riftfall:r00", 2, true, "riftfall:r00", "riftfall:r00"), err));
+    REQUIRE(good.add_binding(binding_of("riftfall:r00", "sw", {0, 0, 16, 16}, 0, 2), err));
+    REQUIRE(good.add_binding(binding_of("riftfall:r00", "se", {16, 0, 32, 16}, 1, 2), err));
+    REQUIRE(good.add_binding(binding_of("riftfall:r00", "nw", {0, 16, 16, 32}, 2, 2), err));
+    REQUIRE(good.add_binding(binding_of("riftfall:r00", "ne", {16, 16, 32, 32}, 3, 2), err));
+
+    const std::string goodDoc = nlohmann::json{{"document", nlohmann::json::parse(good.dump_json())}}.dump();
+    const auto applied = cli.Post("/internal/projection/delta", goodDoc, "application/json");
+    REQUIRE(applied);
+    CHECK(applied->status == 200);
+    CHECK(nlohmann::json::parse(applied->body)["bindings"].get<std::size_t>() == 4);
+    CHECK(fs::exists(dir / "projection.json")); // сохранилось на диск
+
+    // Перезапуск: новый экземпляр сервиса на том же каталоге поднимает проекцию с диска.
+    server.stop();
+    {
+        SgmHttpServer restarted(dir.string(), "");
+        REQUIRE(restarted.start_async("127.0.0.1", 0));
+        httplib::Client cli2("127.0.0.1", restarted.bound_port());
+        cli2.set_connection_timeout(5, 0);
+        const auto state = cli2.Get("/projection/state");
+        REQUIRE(state);
+        const auto stateBody = nlohmann::json::parse(state->body);
+        CHECK(stateBody["bindings"].get<std::size_t>() == 4);
+        CHECK(stateBody["worlds"].get<std::size_t>() == 1);
+        CHECK(stateBody["ready"].get<bool>());
+        restarted.stop();
+    }
+
+    SgmHttpServer server2(dir.string(), "");
+    REQUIRE(server2.start_async("127.0.0.1", 0));
+    httplib::Client cli3("127.0.0.1", server2.bound_port());
+    cli3.set_connection_timeout(5, 0);
+    cli3.set_read_timeout(5, 0);
+
+    // Конфликтный документ: неполное покрытие -> 409 и состояние не меняется.
+    ProjectionStore bad;
+    REQUIRE(bad.add_table(table_of("riftfall:r00", 2, true, "riftfall:r00", "riftfall:r00"), err));
+    REQUIRE(bad.add_binding(binding_of("riftfall:r00", "only", {0, 0, 16, 16}, 0, 2), err));
+    const std::string badDoc = nlohmann::json{{"document", nlohmann::json::parse(bad.dump_json())}}.dump();
+    const auto rejected = cli3.Post("/internal/projection/delta", badDoc, "application/json");
+    REQUIRE(rejected);
+    CHECK(rejected->status == 409);
+    CHECK(nlohmann::json::parse(rejected->body)["code"].get<std::string>() == "ProjectionRejected");
+
+    const auto state = cli3.Get("/projection/state");
+    REQUIRE(state);
+    const auto stateBody = nlohmann::json::parse(state->body);
+    CHECK(stateBody["bindings"].get<std::size_t>() == 4); // прежнее состояние цело
+    CHECK(stateBody["ready"].get<bool>());
+
+    server2.stop();
+    fs::remove_all(dir, ec);
+}
+
+TEST_CASE("cli: status и doctor дают машинный вывод и правильные коды") {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "riftfall_sgm_cli";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+
+    ProjectionStore store;
+    std::string err;
+    REQUIRE(store.add_table(table_of("riftfall:r00", 1, true, "riftfall:r00", "riftfall:r00"), err));
+    REQUIRE(store.add_binding(binding_of("riftfall:r00", "sw", {0, 0, 16, 16}, 0, 1), err));
+    REQUIRE(store.add_binding(binding_of("riftfall:r00", "se", {16, 0, 32, 16}, 1, 1), err));
+    REQUIRE(store.add_binding(binding_of("riftfall:r00", "nw", {0, 16, 16, 32}, 2, 1), err));
+    REQUIRE(store.add_binding(binding_of("riftfall:r00", "ne", {16, 16, 32, 32}, 3, 1), err));
+    {
+        std::ofstream out(dir / "projection.json", std::ios::binary);
+        out << store.dump_json();
+    }
+
+    riftfall::sgm::cli::Options options;
+    options.dataDir = dir.string();
+    options.json = true;
+    options.port = 1; // заведомо свободный порт
+
+    const auto status = riftfall::sgm::cli::run_status(options);
+    CHECK(status.code == riftfall::sgm::cli::kOk);
+    const auto statusJson = nlohmann::json::parse(status.dataJson);
+    CHECK(statusJson["projectionWorlds"].get<std::size_t>() == 1);
+    CHECK(statusJson["bindings"].get<std::size_t>() == 4);
+    CHECK(statusJson["ready"].get<bool>());
+
+    const auto doctor = riftfall::sgm::cli::run_doctor(options);
+    INFO("doctor: " << doctor.dataJson);
+    CHECK(doctor.code == riftfall::sgm::cli::kOk);
+    CHECK(nlohmann::json::parse(doctor.dataJson)["failed"].get<int>() == 0);
+
+    fs::remove_all(dir, ec);
 }
 
 TEST_CASE("projection: карманный мир не объявляет швы") {

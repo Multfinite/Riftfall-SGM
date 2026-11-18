@@ -67,6 +67,35 @@ SgmHttpServer::SgmHttpServer(std::string dataDir, std::string shmFilePath)
     register_routes();
 }
 
+bool SgmHttpServer::persist_projection(std::string& outError) const {
+    if (dataDir_.empty()) {
+        return true;
+    }
+    std::error_code ec;
+    std::filesystem::create_directories(dataDir_, ec);
+    const std::filesystem::path finalPath = std::filesystem::path(dataDir_) / "projection.json";
+    const std::filesystem::path tmpPath = std::filesystem::path(dataDir_) / "projection.json.tmp";
+    {
+        std::ofstream out(tmpPath, std::ios::binary | std::ios::trunc);
+        if (!out) {
+            outError = "cannot write " + tmpPath.string();
+            return false;
+        }
+        out << projection_.dump_json();
+    }
+    std::filesystem::rename(tmpPath, finalPath, ec);
+    if (ec) {
+        // На Windows rename поверх существующего файла может не сработать.
+        std::filesystem::remove(finalPath, ec);
+        std::filesystem::rename(tmpPath, finalPath, ec);
+        if (ec) {
+            outError = "cannot replace " + finalPath.string();
+            return false;
+        }
+    }
+    return true;
+}
+
 bool SgmHttpServer::load_projection_from_disk(std::string& outError) {
     if (dataDir_.empty()) {
         return true;
@@ -265,7 +294,15 @@ void SgmHttpServer::register_routes() {
                 set_error(res, 409, "COMMIT_FAILED", err);
                 return;
             }
-            set_json(res, 200, {{"abiVersion", 1}, {"service", "sgm"}, {"epoch", cm.epoch}, {"status", "COMMITTED"}});
+            // Проекция L3 входит в ту же эпоху: снимок пишется в каталог данных.
+            std::string persistError;
+            const bool persisted = persist_projection(persistError);
+            set_json(res, 200,
+                     {{"abiVersion", 1},
+                      {"service", "sgm"},
+                      {"epoch", cm.epoch},
+                      {"status", "COMMITTED"},
+                      {"projectionPersisted", persisted}});
         } catch (const std::exception& e) {
             set_error(res, 400, "INVALID_JSON", e.what());
         }
@@ -610,6 +647,63 @@ void SgmHttpServer::register_routes() {
                                               {"path", path}});
         } catch (const std::exception& e) {
             set_error(res, 400, "INVALID_ROUTE_SPEC", e.what());
+        }
+    });
+
+    svr.Post("/internal/projection/delta", [this](const httplib::Request& req, httplib::Response& res) {
+        try {
+            const auto body = nlohmann::json::parse(req.body);
+
+            // Применяем к копии: конфликт не должен менять состояние сервиса.
+            ProjectionStore candidate = projection_;
+            std::string err;
+            if (body.contains("document")) {
+                if (!candidate.load_json(body["document"].dump(), err)) {
+                    set_json(res, 409,
+                             nlohmann::json{{"code", "ProjectionRejected"},
+                                            {"errors", nlohmann::json::array({err})}});
+                    return;
+                }
+            } else {
+                set_error(res, 400, "INVALID_DELTA", "document is required");
+                return;
+            }
+
+            const auto validation = candidate.validate();
+            const auto graph = candidate.validate_graph();
+            nlohmann::json errors = nlohmann::json::array();
+            for (const auto& e : validation.errors) {
+                errors.push_back(e);
+            }
+            for (const auto& e : graph.errors) {
+                errors.push_back(e);
+            }
+            if (!validation.ok || !graph.ok) {
+                set_json(res, 409, nlohmann::json{{"code", "ProjectionRejected"}, {"errors", errors}});
+                return;
+            }
+
+            {
+                std::lock_guard<std::mutex> lk(mu_);
+                projection_ = std::move(candidate);
+                projectionValidation_ = validation;
+            }
+            std::string persistError;
+            if (!persist_projection(persistError)) {
+                set_error(res, 500, "PROJECTION_PERSIST_FAILED", persistError);
+                return;
+            }
+            publish_sse("ProjectionChanged",
+                        nlohmann::json{{"worlds", projection_.tables().size()},
+                                       {"bindings", projection_.binding_count()}}
+                            .dump());
+            set_json(res, 200,
+                     nlohmann::json{{"applied", true},
+                                    {"worlds", projection_.tables().size()},
+                                    {"bindings", projection_.binding_count()},
+                                    {"portals", projection_.portal_count()}});
+        } catch (const std::exception& e) {
+            set_error(res, 400, "INVALID_DELTA", e.what());
         }
     });
 
