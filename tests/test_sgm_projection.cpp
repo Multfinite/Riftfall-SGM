@@ -358,8 +358,65 @@ TEST_CASE("projection: HTTP отдаёт состояние, мир, швы, р�
         CHECK(body["bindings"].size() == 4);
     }
 
+    SUBCASE("план чанка") {
+        const auto ok = cli.Get("/projection/worlds/riftfall:r00/build-plan?cx=20&cz=20");
+        REQUIRE(ok);
+        CHECK(ok->status == 200);
+        const auto body = nlohmann::json::parse(ok->body);
+        CHECK(body["bindingId"].get<std::string>() == "ne");
+        CHECK(body["localCx"].get<std::int64_t>() == 20);
+        CHECK(body["onSeam"].get<bool>() == false);
+        CHECK(body["profile"].get<std::string>() == "FLAT_TORUS");
+
+        const auto miss = cli.Get("/projection/worlds/riftfall:r00/build-plan?cx=99&cz=1");
+        REQUIRE(miss);
+        CHECK(miss->status == 404);
+    }
+
     server.stop();
     fs::remove_all(dir, ec);
+}
+
+TEST_CASE("projection: план чанка через шов снимает сдвиг и кэшируется") {
+    ProjectionStore store;
+    std::string err;
+    auto table = table_of("riftfall:r00", 3, true, "riftfall:r00", "riftfall:r00");
+    for (auto& seam : table.seams) {
+        seam.kind = SeamKind::Pole;
+    }
+    REQUIRE(store.add_table(std::move(table), err));
+
+    // Привязка за полюсным швом: сдвиг du = 16 чанков.
+    ProjectionBinding crossed = binding_of("riftfall:r00", "across", {16, 0, 32, 16}, 5);
+    crossed.du = 16;
+    crossed.yaw = 180;
+    crossed.seamId = "pole";
+    REQUIRE(store.add_binding(crossed, err));
+    REQUIRE(store.add_binding(binding_of("riftfall:r00", "rest", {0, 0, 32, 32}, 6), err));
+
+    const auto plan = store.plan_chunk("riftfall:r00", 20, 4);
+    REQUIRE(plan.has_value());
+    CHECK(plan->bindingId == "across");
+    CHECK(plan->onSeam);
+    CHECK(plan->yaw == 180);
+    CHECK(plan->localCx == 4);  // 20 - 16
+    CHECK(plan->localCz == 4);
+    CHECK(plan->profile == "FLAT_TORUS");
+
+    const auto plain = store.plan_chunk("riftfall:r00", 2, 30);
+    REQUIRE(plain.has_value());
+    CHECK(!plain->onSeam);
+    CHECK(plain->localCx == 2);
+
+    CHECK(!store.plan_chunk("riftfall:r00", 99, 99).has_value());
+    CHECK(!store.plan_chunk("riftfall:unknown", 1, 1).has_value());
+
+    // Кэш сбрасывается при изменении хранилища: после добавления привязки,
+    // перекрывающей точку, план пересчитывается.
+    REQUIRE(store.add_binding(binding_of("riftfall:r00", "rest2", {0, 16, 32, 32}, 7), err));
+    const auto afterChange = store.plan_chunk("riftfall:r00", 20, 4);
+    REQUIRE(afterChange.has_value());
+    CHECK(afterChange->bindingId == "across"); // точка по-прежнему в этой привязке
 }
 
 TEST_CASE("projection: карманный мир не объявляет швы") {

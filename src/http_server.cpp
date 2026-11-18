@@ -539,6 +539,42 @@ void SgmHttpServer::register_routes() {
         set_json(res, 200, nlohmann::json{{"world", wid}, {"bindings", list}});
     });
 
+    svr.Get(R"(/projection/worlds/([^/]+)/build-plan)", [this](const httplib::Request& req, httplib::Response& res) {
+        const std::string wid = req.matches[1];
+        const auto cx = parse_int_param(req, "cx");
+        const auto cz = parse_int_param(req, "cz");
+        if (!cx || !cz) {
+            set_error(res, 400, "INVALID_QUERY", "cx and cz are required integers");
+            return;
+        }
+        std::lock_guard<std::mutex> lk(mu_);
+        const auto plan = projection_.plan_chunk(wid, *cx, *cz);
+        if (!plan.has_value()) {
+            set_error(res, 404, "BINDING_NOT_FOUND",
+                      "No binding for " + wid + " at " + std::to_string(*cx) + "," +
+                          std::to_string(*cz));
+            return;
+        }
+        set_json(res, 200,
+                 nlohmann::json{{"abiVersion", 1},
+                                {"world", plan->world},
+                                {"cx", plan->cx},
+                                {"cz", plan->cz},
+                                {"localCx", plan->localCx},
+                                {"localCz", plan->localCz},
+                                {"bindingId", plan->bindingId},
+                                {"band", plan->band},
+                                {"profile", plan->profile},
+                                {"onSeam", plan->onSeam},
+                                {"seamId", plan->seamId},
+                                {"transform", nlohmann::json{{"yaw", plan->yaw}}},
+                                {"regionRef",
+                                 nlohmann::json{{"serviceId", plan->regionRef.serviceId},
+                                                {"domainId", plan->regionRef.domainId},
+                                                {"flags", plan->regionRef.flags},
+                                                {"ecsId", plan->regionRef.ecsId}}}});
+    });
+
     svr.Get(R"(/worlds/([^/]+)/topology)", [this](const httplib::Request& req, httplib::Response& res) {
         const std::string wid = req.matches[1];
         std::lock_guard<std::mutex> lk(mu_);

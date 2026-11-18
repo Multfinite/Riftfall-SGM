@@ -121,6 +121,7 @@ bool ProjectionStore::add_table(ProjectionTable table, std::string& outError) {
     tableIndex_[table.world] = tables_.size();
     tables_.push_back(std::move(table));
     rebuild_index(tables_.back().world);
+    invalidate_cache();
     return true;
 }
 
@@ -154,6 +155,7 @@ bool ProjectionStore::add_binding(ProjectionBinding binding, std::string& outErr
     }
     bindings_.push_back(std::move(binding));
     rebuild_index(bindings_.back().world);
+    invalidate_cache();
     return true;
 }
 
@@ -175,6 +177,7 @@ bool ProjectionStore::add_portal(ProjectionPortal portal, std::string& outError)
         return false;
     }
     portals_.push_back(std::move(portal));
+    invalidate_cache();
     return true;
 }
 
@@ -186,6 +189,8 @@ void ProjectionStore::clear() {
     portals_.clear();
     rows_.clear();
     tableIndex_.clear();
+    planCache_.clear();
+    invalidate_cache();
 }
 
 void ProjectionStore::rebuild_index(std::string_view world) {
@@ -426,6 +431,53 @@ ProjectionValidation ProjectionStore::validate_graph() const {
         }
     }
     return result;
+}
+
+// --- план чанка -------------------------------------------------------------
+
+std::optional<ProjectionPlan> ProjectionStore::plan_chunk(std::string_view world, std::int64_t cx,
+                                                          std::int64_t cz) {
+    const std::tuple<std::string, std::int64_t, std::int64_t> key{std::string(world), cx, cz};
+    const auto cached = planCache_.find(key);
+    if (cached != planCache_.end() && cached->second.generation == generation_) {
+        return cached->second.plan;
+    }
+
+    const ProjectionBinding* binding = find_binding_at(world, cx, cz);
+    if (binding == nullptr) {
+        return std::nullopt;
+    }
+    const ProjectionTable* table = find_table(world);
+    if (table == nullptr) {
+        return std::nullopt;
+    }
+
+    ProjectionPlan plan;
+    plan.world = std::string(world);
+    plan.cx = cx;
+    plan.cz = cz;
+    plan.bindingId = binding->bindingId;
+    plan.regionRef = binding->regionRef;
+    plan.band = binding->band;
+    plan.yaw = binding->yaw;
+    plan.seamId = binding->seamId;
+    plan.onSeam = !binding->seamId.empty();
+    plan.profile = std::string(projection_profile_name(table->profile));
+
+    // Координаты внутри региона после снятия сдвига шва, приведённые к границам мира.
+    std::int64_t localX = cx - binding->du;
+    std::int64_t localZ = cz - binding->dv;
+    if (table->widthChunks > 0) {
+        localX = ((localX % table->widthChunks) + table->widthChunks) % table->widthChunks;
+    }
+    if (table->heightChunks > 0) {
+        localZ = ((localZ % table->heightChunks) + table->heightChunks) % table->heightChunks;
+    }
+    plan.localCx = localX;
+    plan.localCz = localZ;
+
+    planCache_[key] = CachedPlan{generation_, plan};
+    return plan;
 }
 
 // --- JSON -------------------------------------------------------------------

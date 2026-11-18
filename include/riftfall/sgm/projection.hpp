@@ -3,11 +3,14 @@
 #include "riftfall/contracts/contracts.hpp"
 #include "riftfall/sgm/topology.hpp"
 
+#include <algorithm>
+#include <array>
 #include <cstdint>
 #include <map>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <vector>
 
 namespace riftfall::sgm {
@@ -123,6 +126,24 @@ struct ProjectionValidation {
     }
 };
 
+// План чанка по привязке: что игра должна построить в этой точке.
+// Содержимое (районы, коридоры) появится, когда к `L3` будет подключён `L1`;
+// на срезе S2 план несёт трансформированные координаты и ссылку на регион.
+struct ProjectionPlan {
+    std::string world;
+    std::int64_t cx{0};
+    std::int64_t cz{0};
+    std::int64_t localCx{0}; // координаты после трансформации привязки
+    std::int64_t localCz{0};
+    std::string bindingId;
+    EntityRef regionRef{};
+    std::uint32_t band{0};
+    std::uint16_t yaw{0};
+    std::string seamId;
+    bool onSeam{false};
+    std::string profile;
+};
+
 // Таблицы, привязки и порталы проекции L3. Валидирует инварианты Спеки А §5.3.
 class ProjectionStore {
 public:
@@ -147,6 +168,11 @@ public:
     std::size_t portal_count() const noexcept { return portals_.size(); }
     void clear();
 
+    // План чанка: привязка + трансформация. Результат кэшируется на привязку и
+    // сбрасывается при любом изменении хранилища.
+    std::optional<ProjectionPlan> plan_chunk(std::string_view world, std::int64_t cx,
+                                             std::int64_t cz);
+
     // Инварианты 1..5: таблица на мир, версии, покрытие без пропусков и наложений,
     // уникальность точки, целочисленные трансформации.
     ProjectionValidation validate();
@@ -169,7 +195,16 @@ private:
     std::map<std::string, RowIndex, std::less<>> rows_; // world -> индекс по строкам
     std::map<std::string, std::size_t, std::less<>> tableIndex_; // world -> позиция таблицы
 
+    // Кэш планов: ключ — (world, cx, cz); сбрасывается ростом generation_.
+    struct CachedPlan {
+        std::uint64_t generation{0};
+        ProjectionPlan plan;
+    };
+    std::uint64_t generation_{1};
+    std::map<std::tuple<std::string, std::int64_t, std::int64_t>, CachedPlan> planCache_;
+
     void rebuild_index(std::string_view world);
+    void invalidate_cache() noexcept { ++generation_; }
 };
 
 std::string_view projection_profile_name(ProjectionProfile p) noexcept;
