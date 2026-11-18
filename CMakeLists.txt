@@ -82,6 +82,7 @@ if(RIFTFALL_BUILD_STAGE1)
 
     add_library(riftfall_sgm_lib STATIC
         src/topology.cpp
+        src/projection.cpp
         src/shm_vector_writer.cpp
         src/save_store.cpp
         src/http_server.cpp
@@ -107,4 +108,8 @@ if(RIFTFALL_BUILD_STAGE1)
     add_executable(riftfall_sgm_stage1_tests tests/test_sgm_stage1.cpp)
     target_link_libraries(riftfall_sgm_stage1_tests PRIVATE riftfall_sgm_lib ${SGM_DOCTEST_TARGET})
     add_test(NAME riftfall_sgm_stage1_tests COMMAND riftfall_sgm_stage1_tests)
+
+    add_executable(riftfall_sgm_projection_tests tests/test_sgm_projection.cpp)
+    target_link_libraries(riftfall_sgm_projection_tests PRIVATE riftfall_sgm_lib ${SGM_DOCTEST_TARGET})
+    add_test(NAME riftfall_sgm_projection_tests COMMAND riftfall_sgm_projection_tests)
 endif()

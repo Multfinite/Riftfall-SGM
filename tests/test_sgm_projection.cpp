@@ -1,0 +1,379 @@
+#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#include <doctest/doctest.h>
+
+#include "riftfall/sgm/http_server.hpp"
+#include "riftfall/sgm/projection.hpp"
+
+#include <filesystem>
+#include <fstream>
+#include <httplib.h>
+#include <nlohmann/json.hpp>
+#include <string>
+
+using namespace riftfall::sgm;
+using namespace riftfall::contracts;
+
+namespace {
+
+// Фикстура: четыре региона чанков (ЧР) по 32×32 чанка, каждый мир — отдельное
+// измерение. Мир `r00` имеет полюсную крышку 16×16 в углу (0,0).
+ProjectionTable table_of(std::string world, std::uint32_t version = 3, bool withSeams = true,
+                         std::string targetU = "riftfall:r10", std::string targetV = "riftfall:r01") {
+    ProjectionTable t;
+    t.world = std::move(world);
+    t.projectionVersion = version;
+    t.planetRadiusBlocks = 9556500;
+    t.widthChunks = 32;
+    t.heightChunks = 32;
+    t.profile = ProjectionProfile::FlatTorus;
+    if (withSeams) {
+        SeamSpec u;
+        u.seamId = "meridian";
+        u.kind = SeamKind::Meridian;
+        u.axis = 'U';
+        u.at = 0;
+        u.shiftU = 0;
+        u.shiftV = 0;
+        u.yaw = 0;
+        u.targetWorld = std::move(targetU);
+        t.seams.push_back(u);
+        SeamSpec v;
+        v.seamId = "pole";
+        v.kind = SeamKind::Pole;
+        v.axis = 'V';
+        v.at = 0;
+        v.shiftU = 16;
+        v.shiftV = 0;
+        v.yaw = 180;
+        v.targetWorld = std::move(targetV);
+        t.seams.push_back(v);
+    }
+    return t;
+}
+
+ProjectionBinding binding_of(std::string world, std::string id, ChunkRect rect, std::uint32_t index,
+                             std::uint32_t version = 3) {
+    ProjectionBinding b;
+    b.bindingId = std::move(id);
+    b.world = std::move(world);
+    b.projectionVersion = version;
+    b.rect = rect;
+    b.regionRef = EntityRef::from_domain(DomainId::Projection, index);
+    return b;
+}
+
+} // namespace
+
+TEST_CASE("projection: граф из четырёх взаимных ЧР проходит все инварианты (Q-SW-104)") {
+    ProjectionStore store;
+    std::string err;
+
+    struct Spec {
+        const char* world;
+        const char* targetU;
+        const char* targetV;
+        std::uint32_t base;
+    };
+    const Spec specs[] = {
+        {"riftfall:r00", "riftfall:r10", "riftfall:r01", 0},
+        {"riftfall:r10", "riftfall:r11", "riftfall:r00", 10},
+        {"riftfall:r01", "riftfall:r00", "riftfall:r11", 20},
+        {"riftfall:r11", "riftfall:r01", "riftfall:r10", 30},
+    };
+
+    for (const auto& spec : specs) {
+        auto table = table_of(spec.world, 3, true, spec.targetU, spec.targetV);
+        for (auto& seam : table.seams) {
+            seam.kind = SeamKind::Meridian; // границы между ЧР — меридианные швы
+        }
+        REQUIRE(store.add_table(std::move(table), err));
+        const std::string world = spec.world;
+        REQUIRE(store.add_binding(binding_of(world, world + "-sw", {0, 0, 16, 16}, spec.base + 0), err));
+        REQUIRE(store.add_binding(binding_of(world, world + "-se", {16, 0, 32, 16}, spec.base + 1), err));
+        REQUIRE(store.add_binding(binding_of(world, world + "-nw", {0, 16, 16, 32}, spec.base + 2), err));
+        REQUIRE(store.add_binding(binding_of(world, world + "-ne", {16, 16, 32, 32}, spec.base + 3), err));
+    }
+
+    const auto validation = store.validate();
+    INFO("validate: " << (validation.errors.empty() ? "" : validation.errors.front()));
+    CHECK(validation.ok);
+    const auto graph = store.validate_graph();
+    INFO("graph: " << (graph.errors.empty() ? "" : graph.errors.front()));
+    CHECK(graph.ok);
+    CHECK(store.binding_count() == 16);
+    CHECK(store.tables().size() == 4);
+
+    // Обратная выборка точки в каждом ЧР возвращает свою привязку.
+    for (const auto& spec : specs) {
+        const auto* hit = store.find_binding_at(spec.world, 5, 5);
+        REQUIRE(hit != nullptr);
+        CHECK(hit->bindingId == std::string(spec.world) + "-sw");
+    }
+}
+
+TEST_CASE("projection: крышка не приклеена к кольцу — ошибка графа") {
+    ProjectionStore store;
+    std::string err;
+    auto table = table_of("riftfall:r00");
+    CapSpec cap;
+    cap.capId = "N";
+    cap.pole = "NORTH";
+    cap.capHalfSideChunks = 8;
+    cap.ringsPerHemisphere = 8;
+    cap.anchorCx = 8; // крышка внутри мира, но кольца вокруг нет
+    cap.anchorCz = 8;
+    table.caps.push_back(cap);
+    REQUIRE(store.add_table(std::move(table), err));
+    REQUIRE(store.add_binding(binding_of("riftfall:r00", "only", {0, 0, 32, 32}, 0), err));
+
+    const auto graph = store.validate_graph();
+    CHECK(!graph.ok);
+    bool mentionsCap = false;
+    for (const auto& e : graph.errors) {
+        if (e.find("not glued") != std::string::npos) {
+            mentionsCap = true;
+        }
+    }
+    CHECK(mentionsCap);
+}
+
+TEST_CASE("projection: крышка, приклеенная к кольцу по всем сторонам, принимается") {
+    ProjectionStore store;
+    std::string err;
+    auto table = table_of("riftfall:r00", 3, true, "riftfall:r00", "riftfall:r00");
+    for (auto& seam : table.seams) {
+        seam.kind = SeamKind::Pole; // шов замыкается внутри этого же мира
+    }
+    CapSpec cap;
+    cap.capId = "N";
+    cap.pole = "NORTH";
+    cap.capHalfSideChunks = 8;
+    cap.ringsPerHemisphere = 8;
+    cap.anchorCx = 8;
+    cap.anchorCz = 8;
+    table.caps.push_back(cap);
+    REQUIRE(store.add_table(std::move(table), err));
+
+    // Крышка [8,24)×[8,24) и кольцо вокруг неё.
+    REQUIRE(store.add_binding(binding_of("riftfall:r00", "cap", {8, 8, 24, 24}, 0), err));
+    REQUIRE(store.add_binding(binding_of("riftfall:r00", "west", {0, 8, 8, 24}, 1), err));
+    REQUIRE(store.add_binding(binding_of("riftfall:r00", "east", {24, 8, 32, 24}, 2), err));
+    REQUIRE(store.add_binding(binding_of("riftfall:r00", "north", {0, 24, 32, 32}, 3), err));
+    REQUIRE(store.add_binding(binding_of("riftfall:r00", "south", {0, 0, 32, 8}, 4), err));
+
+    const auto validation = store.validate();
+    INFO("validate: " << (validation.errors.empty() ? "" : validation.errors.front()));
+    CHECK(validation.ok);
+    const auto graph = store.validate_graph();
+    INFO("graph: " << (graph.errors.empty() ? "" : graph.errors.front()));
+    CHECK(graph.ok);
+}
+
+TEST_CASE("projection: наложение и пропуск покрытия ловятся") {
+    ProjectionStore overlapping;
+    std::string err;
+    REQUIRE(overlapping.add_table(table_of("riftfall:r00"), err));
+    REQUIRE(overlapping.add_binding(binding_of("riftfall:r00", "a", {0, 0, 20, 32}, 0), err));
+    REQUIRE(overlapping.add_binding(binding_of("riftfall:r00", "b", {16, 0, 32, 32}, 1), err));
+    const auto overlap = overlapping.validate();
+    CHECK(!overlap.ok);
+
+    ProjectionStore gap;
+    REQUIRE(gap.add_table(table_of("riftfall:r00"), err));
+    REQUIRE(gap.add_binding(binding_of("riftfall:r00", "a", {0, 0, 16, 32}, 0), err));
+    const auto hole = gap.validate();
+    CHECK(!hole.ok);
+}
+
+TEST_CASE("projection: некорректные привязки отклоняются при добавлении") {
+    ProjectionStore store;
+    std::string err;
+    REQUIRE(store.add_table(table_of("riftfall:r00"), err));
+
+    ProjectionBinding degenerate = binding_of("riftfall:r00", "bad", {5, 5, 5, 9}, 0);
+    CHECK(!store.add_binding(degenerate, err));
+
+    ProjectionBinding badYaw = binding_of("riftfall:r00", "yaw45", {0, 0, 8, 8}, 0);
+    badYaw.yaw = 45;
+    CHECK(!store.add_binding(badYaw, err));
+
+    ProjectionBinding wrongVersion = binding_of("riftfall:r00", "v99", {0, 0, 8, 8}, 0, 99);
+    CHECK(!store.add_binding(wrongVersion, err));
+
+    ProjectionBinding unknownWorld = binding_of("riftfall:nowhere", "w", {0, 0, 8, 8}, 0);
+    CHECK(!store.add_binding(unknownWorld, err));
+
+    ProjectionBinding outside = binding_of("riftfall:r00", "out", {24, 24, 40, 40}, 0);
+    CHECK(!store.add_binding(outside, err));
+}
+
+TEST_CASE("projection: шов в несуществующий мир и портал внутри мира отклоняются") {
+    ProjectionStore store;
+    std::string err;
+    auto table = table_of("riftfall:r00");
+    table.seams[0].targetWorld = "riftfall:missing";
+    REQUIRE(store.add_table(std::move(table), err));
+    REQUIRE(store.add_binding(binding_of("riftfall:r00", "only", {0, 0, 32, 32}, 0), err));
+
+    const auto graph = store.validate_graph();
+    bool mentionsMissing = false;
+    for (const auto& e : graph.errors) {
+        if (e.find("riftfall:missing") != std::string::npos) {
+            mentionsMissing = true;
+        }
+    }
+    CHECK(mentionsMissing);
+
+    ProjectionPortal sameWorld;
+    sameWorld.portalId = "p1";
+    sameWorld.fromWorld = "riftfall:r00";
+    sameWorld.toWorld = "riftfall:r00";
+    sameWorld.fromRect = {0, 0, 8, 8};
+    sameWorld.toRect = {8, 8, 16, 16};
+    CHECK(!store.add_portal(sameWorld, err));
+}
+
+TEST_CASE("projection: поиск точки, прямоугольника и региона") {
+    ProjectionStore store;
+    std::string err;
+    REQUIRE(store.add_table(table_of("riftfall:r00"), err));
+    REQUIRE(store.add_binding(binding_of("riftfall:r00", "sw", {0, 0, 16, 16}, 7), err));
+    REQUIRE(store.add_binding(binding_of("riftfall:r00", "se", {16, 0, 32, 16}, 8), err));
+    REQUIRE(store.add_binding(binding_of("riftfall:r00", "nw", {0, 16, 16, 32}, 9), err));
+    REQUIRE(store.add_binding(binding_of("riftfall:r00", "ne", {16, 16, 32, 32}, 10), err));
+
+    const ProjectionBinding* hit = store.find_binding_at("riftfall:r00", 3, 5);
+    REQUIRE(hit != nullptr);
+    CHECK(hit->bindingId == "sw");
+    CHECK(store.find_binding_at("riftfall:r00", 31, 31)->bindingId == "ne");
+    CHECK(store.find_binding_at("riftfall:r00", 32, 5) == nullptr);
+    CHECK(store.find_binding_at("riftfall:unknown", 1, 1) == nullptr);
+
+    const auto inside = store.bindings_in_rect("riftfall:r00", {14, 14, 18, 18});
+    CHECK(inside.size() == 4);
+
+    const EntityRef region = EntityRef::from_domain(DomainId::Projection, 8);
+    const auto ofRegion = store.bindings_for_region(region);
+    REQUIRE(ofRegion.size() == 1);
+    CHECK(ofRegion.front()->bindingId == "se");
+}
+
+TEST_CASE("projection: JSON round-trip сохраняет состояние и инварианты") {
+    ProjectionStore store;
+    std::string err;
+    REQUIRE(store.add_table(table_of("riftfall:r00"), err));
+    REQUIRE(store.add_binding(binding_of("riftfall:r00", "sw", {0, 0, 16, 16}, 0), err));
+    REQUIRE(store.add_binding(binding_of("riftfall:r00", "se", {16, 0, 32, 16}, 1), err));
+    REQUIRE(store.add_binding(binding_of("riftfall:r00", "nw", {0, 16, 16, 32}, 2), err));
+    REQUIRE(store.add_binding(binding_of("riftfall:r00", "ne", {16, 16, 32, 32}, 3), err));
+
+    const std::string dump = store.dump_json();
+
+    ProjectionStore restored;
+    REQUIRE(restored.load_json(dump, err));
+    CHECK(restored.binding_count() == store.binding_count());
+    CHECK(restored.portal_count() == store.portal_count());
+    CHECK(restored.find_table("riftfall:r00") != nullptr);
+    CHECK(restored.validate().ok);
+    const auto* hit = restored.find_binding_at("riftfall:r00", 20, 20);
+    REQUIRE(hit != nullptr);
+    CHECK(hit->bindingId == "ne");
+}
+
+TEST_CASE("projection: HTTP отдаёт состояние, мир, швы, регион и привязки") {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "riftfall_sgm_projection_http";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+
+    ProjectionStore builder;
+    std::string err;
+    REQUIRE(builder.add_table(table_of("riftfall:r00", 3, true, "riftfall:r00", "riftfall:r00"), err));
+    REQUIRE(builder.add_binding(binding_of("riftfall:r00", "sw", {0, 0, 16, 16}, 0), err));
+    REQUIRE(builder.add_binding(binding_of("riftfall:r00", "se", {16, 0, 32, 16}, 1), err));
+    REQUIRE(builder.add_binding(binding_of("riftfall:r00", "nw", {0, 16, 16, 32}, 2), err));
+    REQUIRE(builder.add_binding(binding_of("riftfall:r00", "ne", {16, 16, 32, 32}, 3), err));
+    {
+        std::ofstream out(dir / "projection.json", std::ios::binary);
+        out << builder.dump_json();
+    }
+
+    SgmHttpServer server(dir.string(), "");
+    REQUIRE(server.start_async("127.0.0.1", 0));
+    const std::uint16_t port = server.bound_port();
+    REQUIRE(port != 0);
+
+    httplib::Client cli("127.0.0.1", port);
+    cli.set_connection_timeout(5, 0);
+    cli.set_read_timeout(5, 0);
+
+    SUBCASE("состояние проекции готово") {
+        const auto res = cli.Get("/projection/state");
+        REQUIRE(res);
+        CHECK(res->status == 200);
+        const auto body = nlohmann::json::parse(res->body);
+        CHECK(body["ready"].get<bool>());
+        CHECK(body["worlds"].get<std::size_t>() == 1);
+        CHECK(body["bindings"].get<std::size_t>() == 4);
+        CHECK(body["errors"].empty());
+    }
+
+    SUBCASE("список миров и швы") {
+        const auto worlds = cli.Get("/projection/worlds");
+        REQUIRE(worlds);
+        CHECK(worlds->status == 200);
+        const auto list = nlohmann::json::parse(worlds->body);
+        REQUIRE(list["worlds"].size() == 1);
+        CHECK(list["worlds"][0]["world"].get<std::string>() == "riftfall:r00");
+        CHECK(list["worlds"][0]["seams"].get<std::size_t>() == 2);
+
+        const auto seams = cli.Get("/projection/worlds/riftfall:r00/seams");
+        REQUIRE(seams);
+        CHECK(seams->status == 200);
+        const auto seamBody = nlohmann::json::parse(seams->body);
+        REQUIRE(seamBody["seams"].size() == 2);
+        CHECK(seamBody["seams"][1]["targetWorld"].get<std::string>() == "riftfall:r00");
+        CHECK(seamBody["seams"][1]["yaw"].get<int>() == 180);
+    }
+
+    SUBCASE("регион по точке и ошибка вне мира") {
+        const auto hit = cli.Get("/projection/worlds/riftfall:r00/region?cx=20&cz=20");
+        REQUIRE(hit);
+        CHECK(hit->status == 200);
+        const auto body = nlohmann::json::parse(hit->body);
+        CHECK(body["bindingId"].get<std::string>() == "ne");
+        CHECK(body["regionRef"]["domainId"].get<int>() == static_cast<int>(DomainId::Projection));
+
+        const auto miss = cli.Get("/projection/worlds/riftfall:r00/region?cx=99&cz=99");
+        REQUIRE(miss);
+        CHECK(miss->status == 404);
+    }
+
+    SUBCASE("привязки в прямоугольнике") {
+        const auto res = cli.Get("/projection/worlds/riftfall:r00/bindings?cx0=14&cz0=14&cx1=18&cz1=18");
+        REQUIRE(res);
+        CHECK(res->status == 200);
+        const auto body = nlohmann::json::parse(res->body);
+        CHECK(body["bindings"].size() == 4);
+    }
+
+    server.stop();
+    fs::remove_all(dir, ec);
+}
+
+TEST_CASE("projection: карманный мир не объявляет швы") {
+    ProjectionStore store;
+    std::string err;
+    ProjectionTable pocket;
+    pocket.world = "riftfall:bunker";
+    pocket.widthChunks = 8;
+    pocket.heightChunks = 8;
+    pocket.profile = ProjectionProfile::BoundedBox;
+    CHECK(store.add_table(pocket, err)); // без швов — допустимо
+
+    ProjectionTable badPocket = pocket;
+    badPocket.world = "riftfall:bunker_seam";
+    badPocket.seams.push_back(SeamSpec{"s", SeamKind::Meridian, 'U', 0, 0, 0, 0, "riftfall:bunker"});
+    CHECK(!store.add_table(badPocket, err));
+}

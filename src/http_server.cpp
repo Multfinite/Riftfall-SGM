@@ -5,7 +5,10 @@
 #include <httplib.h>
 
 #include <algorithm>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <iterator>
 #include <thread>
 
 namespace riftfall::sgm {
@@ -48,11 +51,37 @@ void set_error(httplib::Response& res, int status, std::string code, std::string
 
 SgmHttpServer::SgmHttpServer(std::string dataDir, std::string shmFilePath)
     : impl_(new Impl{}),
-      saveStore_(std::move(dataDir)),
+      saveStore_(dataDir),
+      dataDir_(std::move(dataDir)),
       shmFilePath_(std::move(shmFilePath)),
       startedAt_(std::chrono::steady_clock::now()) {
     bootstrap_state();
+    std::string projectionError;
+    load_projection_from_disk(projectionError);
+    projectionValidation_ = projection_.validate();
+    const ProjectionValidation graph = projection_.validate_graph();
+    for (const auto& error : graph.errors) {
+        projectionValidation_.fail(error);
+    }
     register_routes();
+}
+
+bool SgmHttpServer::load_projection_from_disk(std::string& outError) {
+    if (dataDir_.empty()) {
+        return true;
+    }
+    const std::filesystem::path path = std::filesystem::path(dataDir_) / "projection.json";
+    std::error_code ec;
+    if (!std::filesystem::exists(path, ec)) {
+        return true; // проекция не заведена — сервис работает на L1
+    }
+    std::ifstream in(path, std::ios::binary);
+    if (!in) {
+        outError = "cannot open " + path.string();
+        return false;
+    }
+    const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    return projection_.load_json(text, outError);
 }
 
 SgmHttpServer::~SgmHttpServer() {
@@ -378,6 +407,136 @@ void SgmHttpServer::register_routes() {
         } catch (const std::exception& e) {
             set_error(res, 400, "INVALID_WORLD_SPEC", e.what());
         }
+    });
+
+    svr.Get("/projection/state", [this](const httplib::Request&, httplib::Response& res) {
+        std::lock_guard<std::mutex> lk(mu_);
+        nlohmann::json errors = nlohmann::json::array();
+        for (const auto& error : projectionValidation_.errors) {
+            errors.push_back(error);
+        }
+        set_json(res, projectionValidation_.ok ? 200 : 503,
+                 nlohmann::json{{"abiVersion", 1},
+                                {"ready", projectionValidation_.ok},
+                                {"worlds", projection_.tables().size()},
+                                {"bindings", projection_.binding_count()},
+                                {"portals", projection_.portal_count()},
+                                {"errors", errors}});
+    });
+
+    svr.Get("/projection/worlds", [this](const httplib::Request&, httplib::Response& res) {
+        std::lock_guard<std::mutex> lk(mu_);
+        nlohmann::json list = nlohmann::json::array();
+        for (const auto* table : projection_.tables()) {
+            list.push_back(nlohmann::json{{"world", table->world},
+                                          {"projectionVersion", table->projectionVersion},
+                                          {"profile", projection_profile_name(table->profile)},
+                                          {"widthChunks", table->widthChunks},
+                                          {"heightChunks", table->heightChunks},
+                                          {"seams", table->seams.size()},
+                                          {"caps", table->caps.size()}});
+        }
+        set_json(res, 200, nlohmann::json{{"abiVersion", 1}, {"worlds", list}});
+    });
+
+    svr.Get(R"(/projection/worlds/([^/]+))", [this](const httplib::Request& req, httplib::Response& res) {
+        const std::string wid = req.matches[1];
+        std::lock_guard<std::mutex> lk(mu_);
+        if (projection_.find_table(wid) == nullptr) {
+            set_error(res, 404, "PROJECTION_WORLD_NOT_FOUND", "Unknown projection world: " + wid);
+            return;
+        }
+        // Таблица целиком: берём из общего дампа и оставляем нужный мир.
+        const auto doc = nlohmann::json::parse(projection_.dump_json());
+        for (const auto& table : doc["tables"]) {
+            if (table["world"] == wid) {
+                set_json(res, 200, table);
+                return;
+            }
+        }
+        set_error(res, 404, "PROJECTION_WORLD_NOT_FOUND", "Unknown projection world: " + wid);
+    });
+
+    svr.Get(R"(/projection/worlds/([^/]+)/seams)", [this](const httplib::Request& req, httplib::Response& res) {
+        const std::string wid = req.matches[1];
+        std::lock_guard<std::mutex> lk(mu_);
+        const ProjectionTable* table = projection_.find_table(wid);
+        if (table == nullptr) {
+            set_error(res, 404, "PROJECTION_WORLD_NOT_FOUND", "Unknown projection world: " + wid);
+            return;
+        }
+        nlohmann::json seams = nlohmann::json::array();
+        for (const auto& seam : table->seams) {
+            seams.push_back(nlohmann::json{{"seamId", seam.seamId},
+                                           {"kind", seam_kind_name(seam.kind)},
+                                           {"axis", std::string(1, seam.axis)},
+                                           {"at", seam.at},
+                                           {"shift", nlohmann::json::array({seam.shiftU, seam.shiftV})},
+                                           {"yaw", seam.yaw},
+                                           {"targetWorld", seam.targetWorld}});
+        }
+        set_json(res, 200, nlohmann::json{{"world", wid}, {"seams", seams}});
+    });
+
+    svr.Get(R"(/projection/worlds/([^/]+)/region)", [this](const httplib::Request& req, httplib::Response& res) {
+        const std::string wid = req.matches[1];
+        const auto cx = parse_int_param(req, "cx");
+        const auto cz = parse_int_param(req, "cz");
+        if (!cx || !cz) {
+            set_error(res, 400, "INVALID_QUERY", "cx and cz are required integers");
+            return;
+        }
+        std::lock_guard<std::mutex> lk(mu_);
+        const ProjectionBinding* binding = projection_.find_binding_at(wid, *cx, *cz);
+        if (binding == nullptr) {
+            set_error(res, 404, "BINDING_NOT_FOUND",
+                      "No binding for " + wid + " at " + std::to_string(*cx) + "," +
+                          std::to_string(*cz));
+            return;
+        }
+        set_json(res, 200,
+                 nlohmann::json{{"world", wid},
+                                {"cx", *cx},
+                                {"cz", *cz},
+                                {"bindingId", binding->bindingId},
+                                {"band", binding->band},
+                                {"seamId", binding->seamId},
+                                {"regionRef",
+                                 nlohmann::json{{"serviceId", binding->regionRef.serviceId},
+                                                {"domainId", binding->regionRef.domainId},
+                                                {"flags", binding->regionRef.flags},
+                                                {"ecsId", binding->regionRef.ecsId}}},
+                                {"transform",
+                                 nlohmann::json{{"yaw", binding->yaw}, {"du", binding->du}, {"dv", binding->dv}}}});
+    });
+
+    svr.Get(R"(/projection/worlds/([^/]+)/bindings)", [this](const httplib::Request& req, httplib::Response& res) {
+        const std::string wid = req.matches[1];
+        const auto cx0 = parse_int_param(req, "cx0");
+        const auto cz0 = parse_int_param(req, "cz0");
+        const auto cx1 = parse_int_param(req, "cx1");
+        const auto cz1 = parse_int_param(req, "cz1");
+        if (!cx0 || !cz0 || !cx1 || !cz1) {
+            set_error(res, 400, "INVALID_QUERY", "cx0, cz0, cx1, cz1 are required integers");
+            return;
+        }
+        std::lock_guard<std::mutex> lk(mu_);
+        if (projection_.find_table(wid) == nullptr) {
+            set_error(res, 404, "PROJECTION_WORLD_NOT_FOUND", "Unknown projection world: " + wid);
+            return;
+        }
+        const ChunkRect rect{*cx0, *cz0, *cx1, *cz1};
+        nlohmann::json list = nlohmann::json::array();
+        for (const auto* binding : projection_.bindings_in_rect(wid, rect)) {
+            list.push_back(nlohmann::json{{"bindingId", binding->bindingId},
+                                          {"rect", nlohmann::json{{"cx0", binding->rect.cx0},
+                                                                   {"cz0", binding->rect.cz0},
+                                                                   {"cx1", binding->rect.cx1},
+                                                                   {"cz1", binding->rect.cz1}}},
+                                          {"regionIndex", binding->regionRef.index()},
+                                          {"band", binding->band}});
+        }
+        set_json(res, 200, nlohmann::json{{"world", wid}, {"bindings", list}});
     });
 
     svr.Get(R"(/worlds/([^/]+)/topology)", [this](const httplib::Request& req, httplib::Response& res) {

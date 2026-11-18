@@ -1,6 +1,7 @@
 #pragma once
 
 #include "riftfall/contracts/contracts.hpp"
+#include "riftfall/sgm/projection.hpp"
 #include "riftfall/sgm/save_store.hpp"
 #include "riftfall/sgm/shm_vector_writer.hpp"
 #include "riftfall/sgm/topology.hpp"
@@ -36,6 +37,12 @@ public:
 
     SgmUniverse& universe() noexcept { return universe_; }
     const SaveEpochStore& save_store() const noexcept { return saveStore_; }
+    ProjectionStore& projection() noexcept { return projection_; }
+    const ProjectionStore& projection() const noexcept { return projection_; }
+
+    // Загружает таблицы проекции из `<dataDir>/projection.json`, если файл есть.
+    // Возвращает false только при наличии файла и ошибке разбора.
+    bool load_projection_from_disk(std::string& outError);
 
 private:
     struct Impl;
@@ -44,6 +51,9 @@ private:
     mutable std::mutex mu_;
     SgmUniverse universe_;
     SaveEpochStore saveStore_;
+    ProjectionStore projection_;
+    ProjectionValidation projectionValidation_{};
+    std::string dataDir_;
     std::string shmFilePath_;
     std::chrono::steady_clock::time_point startedAt_;
     std::atomic<std::uint16_t> boundPort_{0};
