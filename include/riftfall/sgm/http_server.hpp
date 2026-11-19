@@ -12,7 +12,9 @@
 #include <cstdint>
 #include <deque>
 #include <mutex>
+#include <nlohmann/json.hpp>
 #include <string>
+#include <vector>
 
 namespace riftfall::sgm {
 
@@ -20,6 +22,15 @@ struct SseQueuedEvent {
     SseEventId id{};
     std::string eventType;
     std::string jsonData;
+};
+
+// Строка журнала для UI: уровень, текст и метка времени. Кольцевой буфер живёт
+// в сервисе, чтобы панель логов показывала и то, что ушло в stdout.
+struct LogLine {
+    std::uint64_t seq{0};
+    std::uint64_t tsMs{0};
+    std::string level; // info | warn | error | debug
+    std::string text;
 };
 
 class SgmHttpServer {
@@ -45,6 +56,14 @@ public:
     bool load_projection_from_disk(std::string& outError);
     // Атомарно записывает текущую проекцию в `<dataDir>/projection.json`.
     bool persist_projection(std::string& outError) const;
+    // Перечитывает проектцию с диска, не перезапуская сервис.
+    bool reload_projection(std::string& outError);
+
+    // Пишет строку в кольцевой буфер, в stderr и в SSE (событие `LogLine`).
+    void log(std::string level, std::string text);
+    std::vector<LogLine> recent_logs(std::size_t limit) const;
+    // Снапшот всего состояния для UI: миры, узлы, связи, проекция, часы, логи.
+    nlohmann::json state_json() const;
 
 private:
     struct Impl;
@@ -65,6 +84,10 @@ private:
     std::condition_variable sseCv_;
     std::uint64_t sseSeq_{0};
     std::deque<SseQueuedEvent> sseHistory_;
+
+    mutable std::mutex logMu_;
+    std::deque<LogLine> logRing_;
+    std::uint64_t logSeq_{0};
 
     void bootstrap_state();
     void register_routes();
