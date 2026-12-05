@@ -2,7 +2,6 @@
 #include "riftfall/sgm/json_codecs.hpp"
 #include "riftfall/sgm/observatory_ui.hpp"
 #include "riftfall/sgm/projection_router.hpp"
-#include "riftfall/sgm/world_ui.hpp"
 
 #include <httplib.h>
 
@@ -59,27 +58,13 @@ SgmHttpServer::SgmHttpServer(std::string dataDir, std::string shmFilePath)
       startedAt_(std::chrono::steady_clock::now()) {
     bootstrap_state();
     std::string projectionError;
-    const bool projectionLoaded = load_projection_from_disk(projectionError);
+    load_projection_from_disk(projectionError);
     projectionValidation_ = projection_.validate();
     const ProjectionValidation graph = projection_.validate_graph();
     for (const auto& error : graph.errors) {
         projectionValidation_.fail(error);
     }
     register_routes();
-
-    log("info", "СГМ (S20) запущен: миры L1 " + std::to_string(universe_.worlds().size()) +
-                    ", data-dir " + dataDir_);
-    if (!projectionLoaded) {
-        log("error", "L3 не загружен: " + projectionError);
-    } else if (projection_.tables().empty()) {
-        log("warn", "L3 пуст: нет projection.json в каталоге данных");
-    } else if (!projectionValidation_.ok) {
-        log("error", "инварианты L3 не сходятся: " + projectionValidation_.errors.front());
-    } else {
-        log("info", "L3 загружен: миров " + std::to_string(projection_.tables().size()) +
-                        ", привязок " + std::to_string(projection_.binding_count()) +
-                        ", порталов " + std::to_string(projection_.portal_count()));
-    }
 }
 
 bool SgmHttpServer::persist_projection(std::string& outError) const {
@@ -109,163 +94,6 @@ bool SgmHttpServer::persist_projection(std::string& outError) const {
         }
     }
     return true;
-}
-
-bool SgmHttpServer::reload_projection(std::string& outError) {
-    ProjectionStore fresh;
-    const std::filesystem::path path = std::filesystem::path(dataDir_) / "projection.json";
-    std::error_code ec;
-    if (std::filesystem::exists(path, ec)) {
-        std::ifstream in(path, std::ios::binary);
-        if (!in) {
-            outError = "cannot open " + path.string();
-            return false;
-        }
-        const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-        if (!fresh.load_json(text, outError)) {
-            return false;
-        }
-    }
-    ProjectionValidation validation = fresh.validate();
-    const ProjectionValidation graph = fresh.validate_graph();
-    for (const auto& error : graph.errors) {
-        validation.fail(error);
-    }
-    {
-        std::lock_guard<std::mutex> lk(mu_);
-        projection_ = std::move(fresh);
-        projectionValidation_ = validation;
-    }
-    return true;
-}
-
-void SgmHttpServer::log(std::string level, std::string text) {
-    LogLine line;
-    {
-        std::lock_guard<std::mutex> lk(logMu_);
-        line.seq = ++logSeq_;
-        line.tsMs = now_epoch_ms();
-        line.level = std::move(level);
-        line.text = std::move(text);
-        logRing_.push_back(line);
-        while (logRing_.size() > 2000) {
-            logRing_.pop_front();
-        }
-    }
-    std::cerr << '[' << line.level << "] " << line.text << '\n';
-    publish_sse("LogLine",
-                nlohmann::json{{"seq", line.seq},
-                               {"tsMs", line.tsMs},
-                               {"level", line.level},
-                               {"text", line.text}}
-                    .dump());
-}
-
-std::vector<LogLine> SgmHttpServer::recent_logs(std::size_t limit) const {
-    std::lock_guard<std::mutex> lk(logMu_);
-    std::vector<LogLine> out;
-    const std::size_t count = std::min(limit, logRing_.size());
-    out.reserve(count);
-    for (auto it = logRing_.end() - static_cast<std::ptrdiff_t>(count); it != logRing_.end(); ++it) {
-        out.push_back(*it);
-    }
-    return out;
-}
-
-nlohmann::json SgmHttpServer::state_json() const {
-    std::lock_guard<std::mutex> lk(mu_);
-
-    nlohmann::json worlds = nlohmann::json::array();
-    nlohmann::json clock = nlohmann::json::array();
-    nlohmann::json nodes = nlohmann::json::array();
-    nlohmann::json edges = nlohmann::json::array();
-
-    for (const auto& w : universe_.worlds()) {
-        worlds.push_back(nlohmann::json{{"worldId", w.passport.worldId},
-                                        {"name", w.passport.name},
-                                        {"widthChunks", w.passport.widthChunks},
-                                        {"heightChunks", w.passport.heightChunks},
-                                        {"topologyProfile", static_cast<int>(w.passport.topologyProfile)},
-                                        {"polygons", w.polygons.size()},
-                                        {"corridors", w.corridors.size()}});
-        clock.push_back(nlohmann::json{{"worldId", w.passport.worldId},
-                                       {"dayOfYear", w.clock.dayOfYear},
-                                       {"season", std::string(season_name(w.clock.season))},
-                                       {"worldTimeTicks", w.clock.worldTimeTicks}});
-        const auto graph = topology_graph_to_json(universe_, w);
-        for (const auto& n : graph["nodes"]) {
-            nodes.push_back(n);
-        }
-        for (const auto& e : graph["edges"]) {
-            edges.push_back(e);
-        }
-    }
-
-    nlohmann::json tables = nlohmann::json::array();
-    nlohmann::json seams = nlohmann::json::array();
-    nlohmann::json caps = nlohmann::json::array();
-    nlohmann::json bindings = nlohmann::json::array();
-
-    for (const auto* table : projection_.tables()) {
-        tables.push_back(nlohmann::json{{"world", table->world},
-                                        {"projectionVersion", table->projectionVersion},
-                                        {"profile", projection_profile_name(table->profile)},
-                                        {"widthChunks", table->widthChunks},
-                                        {"heightChunks", table->heightChunks},
-                                        {"planetRadiusBlocks", table->planetRadiusBlocks}});
-        for (const auto& seam : table->seams) {
-            seams.push_back(nlohmann::json{{"world", table->world},
-                                           {"seamId", seam.seamId},
-                                           {"kind", seam_kind_name(seam.kind)},
-                                           {"axis", std::string(1, seam.axis)},
-                                           {"at", seam.at},
-                                           {"yaw", seam.yaw},
-                                           {"targetWorld", seam.targetWorld}});
-        }
-        for (const auto& cap : table->caps) {
-            caps.push_back(nlohmann::json{{"world", table->world},
-                                          {"capId", cap.capId},
-                                          {"pole", cap.pole},
-                                          {"capHalfSideChunks", cap.capHalfSideChunks},
-                                          {"anchorCx", cap.anchorCx},
-                                          {"anchorCz", cap.anchorCz},
-                                          {"ringsPerHemisphere", cap.ringsPerHemisphere}});
-        }
-    }
-    for (const auto& binding : projection_.bindings()) {
-        bindings.push_back(nlohmann::json{
-            {"bindingId", binding.bindingId},
-            {"world", binding.world},
-            {"rect", nlohmann::json{{"cx0", binding.rect.cx0},
-                                    {"cz0", binding.rect.cz0},
-                                    {"cx1", binding.rect.cx1},
-                                    {"cz1", binding.rect.cz1}}},
-            {"band", binding.band},
-            {"onSeam", !binding.seamId.empty()},
-            {"seamId", binding.seamId},
-            {"yaw", binding.yaw}});
-    }
-
-    nlohmann::json logs = nlohmann::json::array();
-    for (const auto& line : recent_logs(300)) {
-        logs.push_back(nlohmann::json{
-            {"seq", line.seq}, {"tsMs", line.tsMs}, {"level", line.level}, {"text", line.text}});
-    }
-
-    return nlohmann::json{
-        {"abiVersion", 1},
-        {"worlds", worlds},
-        {"clock", clock},
-        {"nodes", nodes},
-        {"edges", edges},
-        {"projection",
-         nlohmann::json{{"ready", projectionValidation_.ok},
-                        {"tables", tables},
-                        {"bindings", bindings},
-                        {"seams", seams},
-                        {"caps", caps},
-                        {"portals", projection_.portal_count()}}},
-        {"logs", logs}};
 }
 
 bool SgmHttpServer::load_projection_from_disk(std::string& outError) {
@@ -575,45 +403,6 @@ void SgmHttpServer::register_routes() {
                 }
                 return true;
             });
-    });
-
-    svr.Get("/world", [](const httplib::Request&, httplib::Response& res) {
-        res.set_content(build_world_ui_html(), "text/html; charset=utf-8");
-    });
-
-    svr.Get("/api/state", [this](const httplib::Request&, httplib::Response& res) {
-        set_json(res, 200, state_json());
-    });
-
-    svr.Get("/api/logs", [this](const httplib::Request& req, httplib::Response& res) {
-        const auto limit = parse_int_param(req, "limit").value_or(200);
-        nlohmann::json lines = nlohmann::json::array();
-        for (const auto& line : recent_logs(static_cast<std::size_t>(std::clamp(limit, 1, 2000)))) {
-            lines.push_back(nlohmann::json{
-                {"seq", line.seq}, {"tsMs", line.tsMs}, {"level", line.level}, {"text", line.text}});
-        }
-        set_json(res, 200, nlohmann::json{{"lines", lines}});
-    });
-
-    svr.Post("/internal/projection/reload", [this](const httplib::Request&, httplib::Response& res) {
-        std::string error;
-        const bool ok = reload_projection(error);
-        if (!ok) {
-            log("warn", "перечитывание L3 отклонено: " + error);
-            set_error(res, 409, "PROJECTION_RELOAD_FAILED", error);
-            return;
-        }
-        const std::size_t worlds = projection_.tables().size();
-        const std::size_t bindings = projection_.binding_count();
-        log("info", "L3 перечитан: миров " + std::to_string(worlds) + ", привязок " +
-                        std::to_string(bindings));
-        publish_sse("ProjectionChanged",
-                    nlohmann::json{{"worlds", worlds}, {"bindings", bindings}}.dump());
-        set_json(res, 200,
-                 nlohmann::json{{"reloaded", true},
-                                {"worlds", worlds},
-                                {"bindings", bindings},
-                                {"ready", projectionValidation_.ok}});
     });
 
     svr.Get("/worlds", [this](const httplib::Request&, httplib::Response& res) {
