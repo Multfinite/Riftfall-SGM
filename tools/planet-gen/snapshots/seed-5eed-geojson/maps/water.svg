@@ -1,0 +1,152 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 180" width="360" height="180" data-seed="0x5eed" data-rng="pcg32">
+  <title>Riftfall — water, 0x5eed, pcg32</title>
+
+  <g data-class="water-body" data-kind="ocean" data-height-above-ground-m="6465.658">
+    <circle cx="359.875" cy="131.875" r="1.5" fill="#12457a" stroke="#e8f4ff" stroke-width="0.4"/>
+  </g>
+  <g data-class="water-body" data-kind="lake" data-height-above-ground-m="0.1">
+    <circle cx="185.634" cy="3.073" r="1.5" fill="#12457a" stroke="#e8f4ff" stroke-width="0.4"/>
+  </g>
+  <g data-class="water-body" data-kind="lake" data-height-above-ground-m="566.123">
+    <circle cx="274.145" cy="45.752" r="1.5" fill="#12457a" stroke="#e8f4ff" stroke-width="0.4"/>
+  </g>
+  <g data-class="water-body" data-kind="lake" data-height-above-ground-m="504.216">
+    <circle cx="205.589" cy="138.054" r="1.5" fill="#12457a" stroke="#e8f4ff" stroke-width="0.4"/>
+  </g>
+  <g data-class="water-body" data-kind="lake" data-height-above-ground-m="316.991">
+    <circle cx="338.854" cy="112.434" r="1.5" fill="#12457a" stroke="#e8f4ff" stroke-width="0.4"/>
+  </g>
+  <g data-class="water-body" data-kind="lake" data-height-above-ground-m="262.364">
+    <circle cx="303.685" cy="176.564" r="1.5" fill="#12457a" stroke="#e8f4ff" stroke-width="0.4"/>
+  </g>
+  <g data-class="water-body" data-kind="lake" data-height-above-ground-m="289.268">
+    <circle cx="222.632" cy="5.594" r="1.5" fill="#12457a" stroke="#e8f4ff" stroke-width="0.4"/>
+  </g>
+  <g data-class="water-body" data-kind="lake" data-height-above-ground-m="531.45">
+    <circle cx="74.326" cy="44.942" r="1.5" fill="#12457a" stroke="#e8f4ff" stroke-width="0.4"/>
+  </g>
+  <g data-class="water-body" data-kind="lake" data-height-above-ground-m="0.1">
+    <circle cx="184.086" cy="14.747" r="1.5" fill="#12457a" stroke="#e8f4ff" stroke-width="0.4"/>
+  </g>
+  <g data-class="water-body" data-kind="lake" data-height-above-ground-m="0.1">
+    <circle cx="225.524" cy="17.383" r="1.5" fill="#12457a" stroke="#e8f4ff" stroke-width="0.4"/>
+  </g>
+  <g data-class="water-body" data-kind="lake" data-height-above-ground-m="221.822">
+    <circle cx="124.85" cy="147.519" r="1.5" fill="#12457a" stroke="#e8f4ff" stroke-width="0.4"/>
+  </g>
+  <g data-class="water-body" data-kind="lake" data-height-above-ground-m="0.1">
+    <circle cx="53.565" cy="37.068" r="1.5" fill="#12457a" stroke="#e8f4ff" stroke-width="0.4"/>
+  </g>
+  <g data-class="water-body" data-kind="lake" data-height-above-ground-m="185.961">
+    <circle cx="316.974" cy="7.556" r="1.5" fill="#12457a" stroke="#e8f4ff" stroke-width="0.4"/>
+  </g>
+  <g data-class="water-body" data-kind="lake" data-height-above-ground-m="0.1">
+    <circle cx="203.754" cy="178.655" r="1.5" fill="#12457a" stroke="#e8f4ff" stroke-width="0.4"/>
+  </g>
+  <g data-class="water-body" data-kind="lake" data-height-above-ground-m="103.732">
+    <circle cx="283.151" cy="157.983" r="1.5" fill="#12457a" stroke="#e8f4ff" stroke-width="0.4"/>
+  </g>
+  <g data-class="water-body" data-kind="lake" data-height-above-ground-m="559.882">
+    <circle cx="112.174" cy="152.209" r="1.5" fill="#12457a" stroke="#e8f4ff" stroke-width="0.4"/>
+  </g>
+  <g data-class="water-body" data-kind="lake" data-height-above-ground-m="16.184">
+    <circle cx="100.746" cy="145.186" r="1.5" fill="#12457a" stroke="#e8f4ff" stroke-width="0.4"/>
+  </g>
+  <g data-class="water-body" data-kind="lake" data-height-above-ground-m="549.647">
+    <circle cx="124.992" cy="139.018" r="1.5" fill="#12457a" stroke="#e8f4ff" stroke-width="0.4"/>
+  </g>
+  <g data-class="water-body" data-kind="lake" data-height-above-ground-m="0.1">
+    <circle cx="340.769" cy="58.74" r="1.5" fill="#12457a" stroke="#e8f4ff" stroke-width="0.4"/>
+  </g>
+  <g data-class="water-body" data-kind="lake" data-height-above-ground-m="128.746">
+    <circle cx="178.474" cy="138.947" r="1.5" fill="#12457a" stroke="#e8f4ff" stroke-width="0.4"/>
+  </g>
+  <g data-class="water-body" data-kind="lake" data-height-above-ground-m="132.62">
+    <circle cx="316.115" cy="144.024" r="1.5" fill="#12457a" stroke="#e8f4ff" stroke-width="0.4"/>
+  </g>
+  <g data-class="water-body" data-kind="lake" data-height-above-ground-m="447.501">
+    <circle cx="150.488" cy="6.168" r="1.5" fill="#12457a" stroke="#e8f4ff" stroke-width="0.4"/>
+  </g>
+  <g data-class="water-body" data-kind="lake" data-height-above-ground-m="334.634">
+    <circle cx="353.795" cy="110.917" r="1.5" fill="#12457a" stroke="#e8f4ff" stroke-width="0.4"/>
+  </g>
+  <g data-class="water-body" data-kind="lake" data-height-above-ground-m="0.1">
+    <circle cx="344.534" cy="129.685" r="1.5" fill="#12457a" stroke="#e8f4ff" stroke-width="0.4"/>
+  </g>
+  <g data-class="water-body" data-kind="lake" data-height-above-ground-m="326.896">
+    <circle cx="330.887" cy="139.864" r="1.5" fill="#12457a" stroke="#e8f4ff" stroke-width="0.4"/>
+  </g>
+  <g data-class="water-body" data-kind="lake" data-height-above-ground-m="156.054">
+    <circle cx="98.128" cy="155.277" r="1.5" fill="#12457a" stroke="#e8f4ff" stroke-width="0.4"/>
+  </g>
+  <g data-class="water-body" data-kind="lake" data-height-above-ground-m="0.1">
+    <circle cx="173.951" cy="123.022" r="1.5" fill="#12457a" stroke="#e8f4ff" stroke-width="0.4"/>
+  </g>
+  <g data-class="water-body" data-kind="lake" data-height-above-ground-m="313.477">
+    <circle cx="246.256" cy="129.662" r="1.5" fill="#12457a" stroke="#e8f4ff" stroke-width="0.4"/>
+  </g>
+  <g data-class="water-body" data-kind="lake" data-height-above-ground-m="5381.321">
+    <circle cx="121.27" cy="103.769" r="1.5" fill="#12457a" stroke="#e8f4ff" stroke-width="0.4"/>
+  </g>
+  <g data-class="water-body" data-kind="lake" data-height-above-ground-m="0.1">
+    <circle cx="223.039" cy="27.207" r="1.5" fill="#12457a" stroke="#e8f4ff" stroke-width="0.4"/>
+  </g>
+  <g data-class="water-body" data-kind="lake" data-height-above-ground-m="0.1">
+    <circle cx="326.543" cy="118.786" r="1.5" fill="#12457a" stroke="#e8f4ff" stroke-width="0.4"/>
+  </g>
+  <g data-class="water-body" data-kind="lake" data-height-above-ground-m="137.227">
+    <circle cx="225.157" cy="178.151" r="1.5" fill="#12457a" stroke="#e8f4ff" stroke-width="0.4"/>
+  </g>
+  <g data-class="water-body" data-kind="lake" data-height-above-ground-m="429.674">
+    <circle cx="334.141" cy="51.098" r="1.5" fill="#12457a" stroke="#e8f4ff" stroke-width="0.4"/>
+  </g>
+  <g data-class="water-body" data-kind="lake" data-height-above-ground-m="1832.477">
+    <circle cx="331.188" cy="22.057" r="1.5" fill="#12457a" stroke="#e8f4ff" stroke-width="0.4"/>
+  </g>
+  <g data-class="water-body" data-kind="lake" data-height-above-ground-m="349.623">
+    <circle cx="253.913" cy="119.949" r="1.5" fill="#12457a" stroke="#e8f4ff" stroke-width="0.4"/>
+  </g>
+  <g data-class="water-body" data-kind="lake" data-height-above-ground-m="0.1">
+    <circle cx="262.768" cy="41.914" r="1.5" fill="#12457a" stroke="#e8f4ff" stroke-width="0.4"/>
+  </g>
+  <g data-class="water-body" data-kind="lake" data-height-above-ground-m="0.1">
+    <circle cx="70.244" cy="34.313" r="1.5" fill="#12457a" stroke="#e8f4ff" stroke-width="0.4"/>
+  </g>
+  <g data-class="water-body" data-kind="lake" data-height-above-ground-m="224.748">
+    <circle cx="288.904" cy="169.712" r="1.5" fill="#12457a" stroke="#e8f4ff" stroke-width="0.4"/>
+  </g>
+  <g data-class="water-body" data-kind="lake" data-height-above-ground-m="429.569">
+    <circle cx="335.676" cy="64.542" r="1.5" fill="#12457a" stroke="#e8f4ff" stroke-width="0.4"/>
+  </g>
+  <g data-class="water-body" data-kind="lake" data-height-above-ground-m="0.1">
+    <circle cx="56.496" cy="81.81" r="1.5" fill="#12457a" stroke="#e8f4ff" stroke-width="0.4"/>
+  </g>
+  <g data-class="water-body" data-kind="lake" data-height-above-ground-m="0.1">
+    <circle cx="245.924" cy="123.889" r="1.5" fill="#12457a" stroke="#e8f4ff" stroke-width="0.4"/>
+  </g>
+  <g data-class="water-body" data-kind="lake" data-height-above-ground-m="1550.469">
+    <circle cx="59.413" cy="19.359" r="1.5" fill="#12457a" stroke="#e8f4ff" stroke-width="0.4"/>
+  </g>
+  <g data-class="water-body" data-kind="lake" data-height-above-ground-m="157.637">
+    <circle cx="344.798" cy="5.447" r="1.5" fill="#12457a" stroke="#e8f4ff" stroke-width="0.4"/>
+  </g>
+  <g data-class="water-body" data-kind="lake" data-height-above-ground-m="222.107">
+    <circle cx="89.145" cy="42.478" r="1.5" fill="#12457a" stroke="#e8f4ff" stroke-width="0.4"/>
+  </g>
+  <g data-class="water-body" data-kind="lake" data-height-above-ground-m="0.1">
+    <circle cx="11.34" cy="41.277" r="1.5" fill="#12457a" stroke="#e8f4ff" stroke-width="0.4"/>
+  </g>
+  <path data-class="river" data-flow="to-end" data-width-m="679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861,679.861" data-depth-m="2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503,2.503" stroke="#3f8fc4" stroke-width="1.1" fill="none" stroke-linecap="round" d="M 169,177 L 168.75,177 L 168.5,177 L 168.25,177 L 168,177 L 167.75,177 L 167.5,177 L 167.25,177 L 167,177 L 166.75,177 L 166.5,177 L 166.25,177 L 166,177 L 165.75,177 L 165.5,177 L 165.25,177 L 165,177 L 164.75,177 L 164.5,177 L 164.25,177 L 164,177 L 163.75,177 L 163.5,177 L 163.25,177 L 163,177 L 162.75,177 L 162.5,177 L 162.25,177 L 162,177 L 161.75,177 L 161.5,177 L 161.25,177 L 161,177 L 160.75,177 L 160.5,177 L 160.25,177 L 160,177 L 159.75,177 L 159.5,177 L 159.25,177 L 159,177 L 158.75,177 L 158.5,177 L 158.25,177 L 158,177 L 157.75,177 L 157.5,177 L 157.25,177 L 157,177 L 156.75,177 L 156.5,177 L 156.25,177 L 156,177 L 155.75,177 L 155.5,177 L 155.25,177 L 155,177 L 154.75,177 L 154.5,177 L 154.25,177 L 154,177 L 153.75,177 L 153.5,177 L 153.25,177 L 153,177 L 152.75,177 L 152.5,177 L 152.25,177 L 152,177 L 151.75,177 L 151.5,177 L 151.25,177 L 151,177 L 150.75,177 L 150.5,177 L 150.25,177 L 150,177 L 149.75,177 L 149.5,177 L 149.5,176.75 L 149.25,176.75 L 149,176.75 L 148.75,176.75 L 148.5,176.75 L 148.25,176.75 L 148,176.75 L 147.75,176.75 L 147.5,176.75 L 147.25,176.75 L 147,176.75 L 146.75,176.75 L 146.5,176.75 L 146.25,176.75 L 146,176.75 L 145.75,176.75 L 145.5,176.75 L 145.25,176.75 L 145,176.75 L 144.75,176.75 L 144.5,176.75 L 144.5,176.5 L 144.5,176.25 L 144.5,176 L 144.5,175.75 L 144.5,175.5 L 144.5,175.25 L 144.5,175 L 144.5,174.75 L 144.5,174.5 L 144.5,174.25"/>
+  <path data-class="river" data-flow="to-end" data-width-m="847.324,847.324,847.324,847.324,847.324,847.324,847.324,847.324,847.324,847.324,847.324,847.324,847.324,847.324,847.324,847.324,847.324,847.324,847.324,847.324,847.324,847.324,847.324,847.324,847.324,847.324,847.324,847.324,847.324,847.324,847.324,847.324,847.324,847.324,847.324,847.324,847.324,847.324,847.324,847.324,847.324,847.324,847.324,847.324,847.324,847.324,847.324,847.324,847.324,847.324,847.324,847.324,847.324,847.324,847.324,847.324,847.324,847.324,847.324,847.324,847.324,847.324,847.324,847.324,847.324,847.324,847.324,847.324,847.324,847.324" data-depth-m="2.856,2.856,2.856,2.856,2.856,2.856,2.856,2.856,2.856,2.856,2.856,2.856,2.856,2.856,2.856,2.856,2.856,2.856,2.856,2.856,2.856,2.856,2.856,2.856,2.856,2.856,2.856,2.856,2.856,2.856,2.856,2.856,2.856,2.856,2.856,2.856,2.856,2.856,2.856,2.856,2.856,2.856,2.856,2.856,2.856,2.856,2.856,2.856,2.856,2.856,2.856,2.856,2.856,2.856,2.856,2.856,2.856,2.856,2.856,2.856,2.856,2.856,2.856,2.856,2.856,2.856,2.856,2.856,2.856,2.856" stroke="#3f8fc4" stroke-width="1.1" fill="none" stroke-linecap="round" d="M 12.75,5.25 L 13,5.25 L 13.25,5.25 L 13.5,5.25 L 13.75,5.25 L 14,5.25 L 14.25,5.25 L 14.5,5.25 L 14.75,5.25 L 15,5.25 L 15.25,5.25 L 15.5,5.25 L 15.75,5.25 L 16,5.25 L 16.25,5.25 L 16.5,5.25 L 16.75,5.25 L 17,5.25 L 17.25,5.25 L 17.5,5.25 L 17.75,5.25 L 18,5.25 L 18.25,5.25 L 18.5,5.25 L 18.75,5.25 L 19,5.25 L 19.25,5.25 L 19.5,5.25 L 19.75,5.25 L 20,5.25 L 20.25,5.25 L 20.5,5.25 L 20.75,5.25 L 21,5.25 L 21.25,5.25 L 21.5,5.25 L 21.75,5.25 L 22,5.25 L 22.25,5.25 L 22.5,5.25 L 22.75,5.25 L 23,5.25 L 23.25,5.25 L 23.5,5.25 L 23.75,5.25 L 24,5.25 L 24.25,5.25 L 24.5,5.25 L 24.75,5.25 L 25,5.25 L 25.25,5.25 L 25.5,5.25 L 25.75,5.25 L 26,5.25 L 26.25,5.25 L 26.5,5.25 L 26.75,5.25 L 27,5.25 L 27.25,5.25 L 27.5,5.25 L 27.75,5.25 L 28,5.25 L 28.25,5.25 L 28.25,5 L 28.5,5 L 28.75,5 L 29,5 L 29.25,5 L 29.5,5 L 29.75,5"/>
+  <path data-class="river" data-flow="to-end" data-width-m="622.942,622.942,622.942,622.942,622.942,622.942,622.942,622.942,622.942,622.942,622.942,622.942,622.942,622.942,622.942,622.942,622.942,622.942,622.942,622.942,622.942,622.942,622.942,622.942,622.942,622.942,622.942,622.942,622.942,622.942,622.942,622.942,622.942,622.942,622.942,622.942,622.942,622.942,622.942,622.942,622.942,622.942,622.942,622.942,622.942,622.942,622.942,622.942,622.942" data-depth-m="2.375,2.375,2.375,2.375,2.375,2.375,2.375,2.375,2.375,2.375,2.375,2.375,2.375,2.375,2.375,2.375,2.375,2.375,2.375,2.375,2.375,2.375,2.375,2.375,2.375,2.375,2.375,2.375,2.375,2.375,2.375,2.375,2.375,2.375,2.375,2.375,2.375,2.375,2.375,2.375,2.375,2.375,2.375,2.375,2.375,2.375,2.375,2.375,2.375" stroke="#3f8fc4" stroke-width="1.1" fill="none" stroke-linecap="round" d="M 173.25,4.25 L 173,4.25 L 172.75,4.25 L 172.5,4.25 L 172.25,4.25 L 172,4.25 L 171.75,4.25 L 171.5,4.25 L 171.25,4.25 L 171,4.25 L 170.75,4.25 L 170.5,4.25 L 170.25,4.25 L 170,4.25 L 169.75,4.25 L 169.5,4.25 L 169.25,4.25 L 169,4.25 L 168.75,4.25 L 168.5,4.25 L 168.25,4.25 L 168,4.25 L 167.75,4.25 L 167.5,4.25 L 167.25,4.25 L 167,4.25 L 166.75,4.25 L 166.5,4.25 L 166.5,4.5 L 166.5,4.75 L 166.25,4.75 L 166.25,5 L 166,5 L 165.75,5 L 165.5,5 L 165.25,5 L 165,5 L 164.75,5 L 164.75,5.25 L 164.5,5.25 L 164.25,5.25 L 164,5.25 L 163.75,5.25 L 163.5,5.25 L 163.5,5.5 L 163.25,5.5 L 163,5.5 L 162.75,5.5 L 162.5,5.5"/>
+  <path data-class="river" data-flow="to-end" data-width-m="787.739,787.739,787.739,787.739,787.739,787.739,787.739,787.739,787.739,787.739,787.739,787.739,787.739,787.739,787.739,787.739,787.739,787.739,787.739,787.739,787.739,787.739,787.739,787.739,787.739,787.739,787.739,787.739,787.739,787.739,787.739,787.739,787.739,787.739,787.739,787.739,787.739,787.739,787.739,787.739,787.739,787.739,787.739" data-depth-m="2.734,2.734,2.734,2.734,2.734,2.734,2.734,2.734,2.734,2.734,2.734,2.734,2.734,2.734,2.734,2.734,2.734,2.734,2.734,2.734,2.734,2.734,2.734,2.734,2.734,2.734,2.734,2.734,2.734,2.734,2.734,2.734,2.734,2.734,2.734,2.734,2.734,2.734,2.734,2.734,2.734,2.734,2.734" stroke="#3f8fc4" stroke-width="1.1" fill="none" stroke-linecap="round" d="M 1.5,4.5 L 1.25,4.5 L 1,4.5 L 0.75,4.5 L 0.5,4.5 L 0.25,4.5 L 0,4.5 L 359.75,4.5 L 359.5,4.5 L 359.25,4.5 L 359,4.5 L 358.75,4.5 L 358.5,4.5 L 358.25,4.5 L 358,4.5 L 357.75,4.5 L 357.5,4.5 L 357.25,4.5 L 357,4.5 L 357,4.75 L 356.75,4.75 L 356.5,4.75 L 356.25,4.75 L 356,4.75 L 355.75,4.75 L 355.5,4.75 L 355.25,4.75 L 355,4.75 L 354.75,4.75 L 354.5,4.75 L 354.5,5 L 354.25,5 L 354,5 L 353.75,5 L 353.5,5 L 353.25,5 L 353,5 L 352.75,5 L 352.5,5 L 352.25,5 L 352,5 L 351.75,5 L 351.5,5"/>
+  <path data-class="river" data-flow="to-end" data-width-m="770.524,770.524,770.524,770.524,770.524,770.524,770.524,770.524,770.524,770.524,770.524,770.524,770.524,770.524,770.524,770.524,770.524,770.524,770.524,770.524,770.524,770.524,770.524,770.524,770.524,770.524,770.524,770.524,770.524,770.524,770.524,770.524,770.524,770.524" data-depth-m="2.698,2.698,2.698,2.698,2.698,2.698,2.698,2.698,2.698,2.698,2.698,2.698,2.698,2.698,2.698,2.698,2.698,2.698,2.698,2.698,2.698,2.698,2.698,2.698,2.698,2.698,2.698,2.698,2.698,2.698,2.698,2.698,2.698,2.698" stroke="#3f8fc4" stroke-width="1.1" fill="none" stroke-linecap="round" d="M 27,6.75 L 27.25,6.75 L 27.5,6.75 L 27.75,6.75 L 28,6.75 L 28.25,6.75 L 28.5,6.75 L 28.75,6.75 L 29,6.75 L 29.25,6.75 L 29.5,6.75 L 29.75,6.75 L 30,6.75 L 30.25,6.75 L 30.5,6.75 L 30.75,6.75 L 31,6.75 L 31.25,6.75 L 31.25,7 L 31.5,7 L 31.75,7 L 32,7 L 32.25,7 L 32.25,7.25 L 32.5,7.25 L 32.75,7.25 L 33,7.25 L 33.25,7.25 L 33.5,7.25 L 33.75,7.25 L 34,7.25 L 34.25,7.25 L 34.25,7.5 L 34.5,7.5"/>
+  <path data-class="river" data-flow="to-end" data-width-m="568.603,568.603,568.603,568.603,568.603,568.603,568.603,568.603,568.603,568.603,568.603,568.603,568.603,568.603,568.603,568.603,568.603,568.603,568.603,568.603,568.603,568.603,568.603,568.603,568.603,568.603,568.603,568.603,568.603,568.603,568.603,568.603,568.603" data-depth-m="2.248,2.248,2.248,2.248,2.248,2.248,2.248,2.248,2.248,2.248,2.248,2.248,2.248,2.248,2.248,2.248,2.248,2.248,2.248,2.248,2.248,2.248,2.248,2.248,2.248,2.248,2.248,2.248,2.248,2.248,2.248,2.248,2.248" stroke="#3f8fc4" stroke-width="1.1" fill="none" stroke-linecap="round" d="M 94.25,176 L 94,176 L 93.75,176 L 93.5,176 L 93.25,176 L 93,176 L 92.75,176 L 92.5,176 L 92.25,176 L 92,176 L 91.75,176 L 91.5,176 L 91.5,175.75 L 91.25,175.75 L 91,175.75 L 90.75,175.75 L 90.5,175.75 L 90.25,175.75 L 90,175.75 L 89.75,175.75 L 89.5,175.75 L 89.25,175.75 L 89,175.75 L 88.75,175.75 L 88.5,175.75 L 88.25,175.75 L 88,175.75 L 87.75,175.75 L 87.5,175.75 L 87.25,175.75 L 87,175.75 L 86.75,175.75 L 86.5,175.75"/>
+  <path data-class="river" data-flow="to-end" data-width-m="587.649,587.649,587.649,587.649,587.649,587.649,587.649,587.649" data-depth-m="2.293,2.293,2.293,2.293,2.293,2.293,2.293,2.293" stroke="#3f8fc4" stroke-width="1.1" fill="none" stroke-linecap="round" d="M 12.75,36 L 13,36 L 13.25,36 L 13.5,36 L 13.5,36.25 L 13.5,36.5 L 13.5,36.75 L 13.75,36.75"/>
+  <path data-class="river" data-flow="to-end" data-width-m="521.782,521.782,521.782,521.782,521.782,521.782,521.782,521.782" data-depth-m="2.135,2.135,2.135,2.135,2.135,2.135,2.135,2.135" stroke="#3f8fc4" stroke-width="1.1" fill="none" stroke-linecap="round" d="M 98,172.25 L 97.75,172.25 L 97.5,172.25 L 97.25,172.25 L 97,172.25 L 96.75,172.25 L 96.5,172.25 L 96.25,172.25"/>
+  <path data-class="river" data-flow="to-end" data-width-m="581.632,581.632,581.632,581.632,581.632" data-depth-m="2.279,2.279,2.279,2.279,2.279" stroke="#3f8fc4" stroke-width="1.1" fill="none" stroke-linecap="round" d="M 351.75,10.25 L 351.5,10.25 L 351.25,10.25 L 351,10.25 L 350.75,10.25"/>
+  <path data-class="river" data-flow="to-end" data-width-m="515.062,515.062,515.062,515.062" data-depth-m="2.119,2.119,2.119,2.119" stroke="#3f8fc4" stroke-width="1.1" fill="none" stroke-linecap="round" d="M 23.5,12 L 23.75,12 L 24,12 L 24.25,12"/>
+  <path data-class="river" data-flow="to-end" data-width-m="528.421,528.421,528.421,528.421" data-depth-m="2.152,2.152,2.152,2.152" stroke="#3f8fc4" stroke-width="1.1" fill="none" stroke-linecap="round" d="M 124.5,81.25 L 124.5,81.5 L 124.25,81.5 L 124,81.5"/>
+  <path data-class="river" data-flow="to-end" data-width-m="547.529,547.529,547.529" data-depth-m="2.198,2.198,2.198" stroke="#3f8fc4" stroke-width="1.1" fill="none" stroke-linecap="round" d="M 131.75,80 L 132,80 L 132.25,80"/>
+</svg>

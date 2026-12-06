@@ -1,0 +1,1313 @@
+{
+  "seed": "0x5eed",
+  "rng": "pcg32",
+  "params": {
+    "plates": {
+      "min": 67,
+      "max": 123,
+      "northPoleCap": true,
+      "southPoleCap": true
+    },
+    "platePoints": {
+      "min": 7,
+      "max": 37
+    },
+    "plateAreaSpread": {
+      "min": 0.1,
+      "max": 10.0
+    },
+    "omegaDegMy": {
+      "min": 0.05,
+      "max": 0.6,
+      "explicit": []
+    },
+    "landFraction": 0.3,
+    "shelfWidthDeg": 1.2,
+    "crustBlendDeg": 2.0,
+    "boundaryBlendMmYr": 40.0,
+    "boundaryNoiseDeg": 1.4,
+    "coastDetailM": 220.0,
+    "mountains": {
+      "upliftPerMmYr": 60.0,
+      "maxUpliftM": null,
+      "beltWidthDeg": 5.0
+    },
+    "ocean": {
+      "depthM": [
+        3800.0,
+        5600.0
+      ],
+      "thermalDepthM": 2600.0,
+      "thermalScaleDeg": 40.0,
+      "roughnessM": 260.0,
+      "hillsM": 620.0
+    },
+    "lakes": {
+      "depthMinM": null,
+      "depthMaxM": null
+    },
+    "warp": {
+      "amplitudeDeg": 14.0,
+      "cellDeg": 40.0
+    },
+    "coast": {
+      "wiggleDeg": 5.0,
+      "polarTaperDeg": 25.0,
+      "roughnessM": 700.0,
+      "windowM": 500.0
+    },
+    "land": {
+      "elevationM": [
+        600.0,
+        1600.0
+      ],
+      "reliefM": 1400.0,
+      "roughnessM": 350.0,
+      "plateau": [
+        1200.0,
+        18.0
+      ],
+      "basin": [
+        900.0,
+        12.0
+      ],
+      "fault": [
+        500.0,
+        9.0,
+        6.0
+      ],
+      "mound": [
+        600.0,
+        4.0
+      ],
+      "plainFlatness": 0.6
+    },
+    "platesShape": {
+      "radiusDeg": [
+        6.0,
+        24.0
+      ],
+      "radiusWeight": 1.0,
+      "grid": [
+        720,
+        360
+      ],
+      "capCrust": [
+        "land",
+        "land"
+      ],
+      "capRadiusDeg": 6.0
+    },
+    "noiseM": 900.0,
+    "landReliefM": 1400.0,
+    "pluginDir": "plugins",
+    "grid": [
+      1440,
+      720
+    ],
+    "bandStepM": 250.0,
+    "crustBaseM": {
+      "continental": 300.0,
+      "oceanic": -4500.0,
+      "mixed": -1200.0,
+      "shelf": -250.0,
+      "transformRidge": 250.0,
+      "convergenceScale": 3.0
+    },
+    "fineGrid": [
+      360,
+      180
+    ],
+    "noiseCells": {
+      "broad": 6,
+      "hills": 24,
+      "detail": 80,
+      "warp": 4,
+      "boundary": 12,
+      "wiggle": 96,
+      "coast": 128,
+      "octaves": 3,
+      "gain": 0.55,
+      "maxCells": 128
+    },
+    "plateLayout": {
+      "dartGap": 0.7,
+      "minGapDivisor": 6.0,
+      "capMinPlates": 2
+    },
+    "seaLevelFit": {
+      "bandM": 2000.0,
+      "flips": 12,
+      "crustBonus": 0.1
+    },
+    "hydro": {
+      "planetRadiusKm": 9556.5,
+      "minRiverAreaKm2": 60000.0,
+      "widthCoeff": 2.0,
+      "depthCoeff": 0.05,
+      "maxRiverNodes": 4000,
+      "minWidthM": 8.0,
+      "minDepthM": 0.4,
+      "depthExponent": 0.6,
+      "maxRivers": 200,
+      "lakeMinAreaDivisor": 4000,
+      "maxLakes": 120
+    },
+    "vectors": {
+      "coastSimplifyDeg": 0.06,
+      "riverSimplifyDeg": 0.03,
+      "outlineToleranceDeg": 0.05
+    },
+    "textures": {
+      "relief": [
+        4096,
+        2048
+      ],
+      "plates": [
+        1024,
+        512
+      ]
+    },
+    "viewer": {
+      "distance": 3.0,
+      "minRadius": 1.25,
+      "fov": 1.6,
+      "zoomMin": 0.7,
+      "zoomMax": 4.5,
+      "zoomSensitivity": 0.0012,
+      "haloDeg": 0.055,
+      "autoRotate": 0.21,
+      "rimPower": 2.4,
+      "shadeMin": 0.42,
+      "shadeGain": 0.72,
+      "light": [
+        -0.55,
+        0.62,
+        0.86
+      ]
+    }
+  },
+  "plates": [
+    {
+      "plateId": 1,
+      "crust": "continental",
+      "poleLat": -43.415,
+      "poleLon": 169.148,
+      "omegaDegMy": -0.225,
+      "areaFraction": 0.0069,
+      "points": 37
+    },
+    {
+      "plateId": 2,
+      "crust": "continental",
+      "poleLat": -78.991,
+      "poleLon": 64.159,
+      "omegaDegMy": 0.125,
+      "areaFraction": 0.0047,
+      "points": 9
+    },
+    {
+      "plateId": 3,
+      "crust": "oceanic",
+      "poleLat": 19.952,
+      "poleLon": -129.057,
+      "omegaDegMy": 0.582,
+      "areaFraction": 0.0032,
+      "points": 14
+    },
+    {
+      "plateId": 4,
+      "crust": "oceanic",
+      "poleLat": -26.201,
+      "poleLon": -171.055,
+      "omegaDegMy": -0.284,
+      "areaFraction": 0.0004,
+      "points": 27
+    },
+    {
+      "plateId": 5,
+      "crust": "oceanic",
+      "poleLat": 25.555,
+      "poleLon": -18.822,
+      "omegaDegMy": -0.184,
+      "areaFraction": 0.0097,
+      "points": 30
+    },
+    {
+      "plateId": 6,
+      "crust": "oceanic",
+      "poleLat": -0.602,
+      "poleLon": -128.65,
+      "omegaDegMy": 0.102,
+      "areaFraction": 0.0165,
+      "points": 32
+    },
+    {
+      "plateId": 7,
+      "crust": "oceanic",
+      "poleLat": 44.325,
+      "poleLon": 156.909,
+      "omegaDegMy": 0.186,
+      "areaFraction": 0.0004,
+      "points": 30
+    },
+    {
+      "plateId": 8,
+      "crust": "oceanic",
+      "poleLat": -61.0,
+      "poleLon": -22.304,
+      "omegaDegMy": -0.452,
+      "areaFraction": 0.0002,
+      "points": 24
+    },
+    {
+      "plateId": 9,
+      "crust": "oceanic",
+      "poleLat": -20.74,
+      "poleLon": 54.137,
+      "omegaDegMy": 0.203,
+      "areaFraction": 0.0002,
+      "points": 36
+    },
+    {
+      "plateId": 10,
+      "crust": "oceanic",
+      "poleLat": -20.863,
+      "poleLon": 120.942,
+      "omegaDegMy": 0.258,
+      "areaFraction": 0.0119,
+      "points": 37
+    },
+    {
+      "plateId": 11,
+      "crust": "oceanic",
+      "poleLat": 39.707,
+      "poleLon": 26.144,
+      "omegaDegMy": -0.088,
+      "areaFraction": 0.0005,
+      "points": 14
+    },
+    {
+      "plateId": 12,
+      "crust": "oceanic",
+      "poleLat": 14.892,
+      "poleLon": 102.378,
+      "omegaDegMy": -0.481,
+      "areaFraction": 0.0026,
+      "points": 30
+    },
+    {
+      "plateId": 13,
+      "crust": "oceanic",
+      "poleLat": -31.555,
+      "poleLon": 18.488,
+      "omegaDegMy": 0.477,
+      "areaFraction": 0.0003,
+      "points": 37
+    },
+    {
+      "plateId": 14,
+      "crust": "continental",
+      "poleLat": 18.156,
+      "poleLon": 20.485,
+      "omegaDegMy": 0.541,
+      "areaFraction": 0.0229,
+      "points": 16
+    },
+    {
+      "plateId": 15,
+      "crust": "oceanic",
+      "poleLat": 13.081,
+      "poleLon": -120.507,
+      "omegaDegMy": -0.171,
+      "areaFraction": 0.0021,
+      "points": 15
+    },
+    {
+      "plateId": 16,
+      "crust": "oceanic",
+      "poleLat": -49.286,
+      "poleLon": 77.384,
+      "omegaDegMy": -0.28,
+      "areaFraction": 0.0004,
+      "points": 9
+    },
+    {
+      "plateId": 17,
+      "crust": "oceanic",
+      "poleLat": -34.643,
+      "poleLon": -115.937,
+      "omegaDegMy": 0.378,
+      "areaFraction": 0.0002,
+      "points": 30
+    },
+    {
+      "plateId": 18,
+      "crust": "oceanic",
+      "poleLat": -27.918,
+      "poleLon": 58.257,
+      "omegaDegMy": 0.296,
+      "areaFraction": 0.0091,
+      "points": 34
+    },
+    {
+      "plateId": 19,
+      "crust": "oceanic",
+      "poleLat": 61.505,
+      "poleLon": 162.453,
+      "omegaDegMy": -0.403,
+      "areaFraction": 0.0004,
+      "points": 31
+    },
+    {
+      "plateId": 20,
+      "crust": "continental",
+      "poleLat": -34.317,
+      "poleLon": -21.226,
+      "omegaDegMy": 0.555,
+      "areaFraction": 0.0241,
+      "points": 27
+    },
+    {
+      "plateId": 21,
+      "crust": "oceanic",
+      "poleLat": -57.357,
+      "poleLon": 101.09,
+      "omegaDegMy": -0.25,
+      "areaFraction": 0.0053,
+      "points": 19
+    },
+    {
+      "plateId": 22,
+      "crust": "oceanic",
+      "poleLat": -34.558,
+      "poleLon": 79.984,
+      "omegaDegMy": 0.475,
+      "areaFraction": 0.0004,
+      "points": 20
+    },
+    {
+      "plateId": 23,
+      "crust": "oceanic",
+      "poleLat": -73.795,
+      "poleLon": 111.038,
+      "omegaDegMy": 0.074,
+      "areaFraction": 0.0004,
+      "points": 27
+    },
+    {
+      "plateId": 24,
+      "crust": "oceanic",
+      "poleLat": -56.922,
+      "poleLon": 167.074,
+      "omegaDegMy": -0.352,
+      "areaFraction": 0.0023,
+      "points": 7
+    },
+    {
+      "plateId": 25,
+      "crust": "oceanic",
+      "poleLat": -52.285,
+      "poleLon": -14.223,
+      "omegaDegMy": 0.374,
+      "areaFraction": 0.0004,
+      "points": 16
+    },
+    {
+      "plateId": 26,
+      "crust": "oceanic",
+      "poleLat": 4.61,
+      "poleLon": -108.826,
+      "omegaDegMy": 0.535,
+      "areaFraction": 0.0028,
+      "points": 16
+    },
+    {
+      "plateId": 27,
+      "crust": "oceanic",
+      "poleLat": -46.449,
+      "poleLon": -11.564,
+      "omegaDegMy": 0.072,
+      "areaFraction": 0.0167,
+      "points": 36
+    },
+    {
+      "plateId": 28,
+      "crust": "oceanic",
+      "poleLat": -24.081,
+      "poleLon": -33.361,
+      "omegaDegMy": -0.266,
+      "areaFraction": 0.0161,
+      "points": 36
+    },
+    {
+      "plateId": 29,
+      "crust": "oceanic",
+      "poleLat": -48.398,
+      "poleLon": 84.77,
+      "omegaDegMy": -0.576,
+      "areaFraction": 0.0047,
+      "points": 15
+    },
+    {
+      "plateId": 30,
+      "crust": "continental",
+      "poleLat": 73.398,
+      "poleLon": 101.938,
+      "omegaDegMy": -0.058,
+      "areaFraction": 0.0233,
+      "points": 34
+    },
+    {
+      "plateId": 31,
+      "crust": "oceanic",
+      "poleLat": 28.823,
+      "poleLon": 105.662,
+      "omegaDegMy": 0.144,
+      "areaFraction": 0.0176,
+      "points": 35
+    },
+    {
+      "plateId": 32,
+      "crust": "oceanic",
+      "poleLat": 19.252,
+      "poleLon": -117.437,
+      "omegaDegMy": 0.397,
+      "areaFraction": 0.0063,
+      "points": 21
+    },
+    {
+      "plateId": 33,
+      "crust": "oceanic",
+      "poleLat": -1.563,
+      "poleLon": 116.787,
+      "omegaDegMy": 0.232,
+      "areaFraction": 0.0002,
+      "points": 22
+    },
+    {
+      "plateId": 34,
+      "crust": "oceanic",
+      "poleLat": 47.836,
+      "poleLon": -47.644,
+      "omegaDegMy": 0.545,
+      "areaFraction": 0.0006,
+      "points": 19
+    },
+    {
+      "plateId": 35,
+      "crust": "oceanic",
+      "poleLat": 71.49,
+      "poleLon": 148.926,
+      "omegaDegMy": -0.541,
+      "areaFraction": 0.0005,
+      "points": 17
+    },
+    {
+      "plateId": 36,
+      "crust": "oceanic",
+      "poleLat": 69.513,
+      "poleLon": 86.434,
+      "omegaDegMy": 0.409,
+      "areaFraction": 0.0003,
+      "points": 37
+    },
+    {
+      "plateId": 37,
+      "crust": "oceanic",
+      "poleLat": 41.111,
+      "poleLon": -75.078,
+      "omegaDegMy": 0.159,
+      "areaFraction": 0.0179,
+      "points": 37
+    },
+    {
+      "plateId": 38,
+      "crust": "oceanic",
+      "poleLat": -9.862,
+      "poleLon": 28.274,
+      "omegaDegMy": -0.318,
+      "areaFraction": 0.02,
+      "points": 25
+    },
+    {
+      "plateId": 39,
+      "crust": "oceanic",
+      "poleLat": 55.277,
+      "poleLon": -105.432,
+      "omegaDegMy": -0.409,
+      "areaFraction": 0.0108,
+      "points": 27
+    },
+    {
+      "plateId": 40,
+      "crust": "oceanic",
+      "poleLat": 14.881,
+      "poleLon": -133.835,
+      "omegaDegMy": -0.109,
+      "areaFraction": 0.0175,
+      "points": 29
+    },
+    {
+      "plateId": 41,
+      "crust": "oceanic",
+      "poleLat": -32.682,
+      "poleLon": -103.75,
+      "omegaDegMy": -0.104,
+      "areaFraction": 0.0122,
+      "points": 25
+    },
+    {
+      "plateId": 42,
+      "crust": "oceanic",
+      "poleLat": 63.535,
+      "poleLon": 172.84,
+      "omegaDegMy": 0.313,
+      "areaFraction": 0.0197,
+      "points": 24
+    },
+    {
+      "plateId": 43,
+      "crust": "oceanic",
+      "poleLat": -65.77,
+      "poleLon": 174.309,
+      "omegaDegMy": -0.29,
+      "areaFraction": 0.0002,
+      "points": 27
+    },
+    {
+      "plateId": 44,
+      "crust": "oceanic",
+      "poleLat": 30.042,
+      "poleLon": -68.141,
+      "omegaDegMy": 0.416,
+      "areaFraction": 0.0038,
+      "points": 11
+    },
+    {
+      "plateId": 45,
+      "crust": "oceanic",
+      "poleLat": 32.489,
+      "poleLon": 151.45,
+      "omegaDegMy": -0.436,
+      "areaFraction": 0.0005,
+      "points": 14
+    },
+    {
+      "plateId": 46,
+      "crust": "oceanic",
+      "poleLat": -70.711,
+      "poleLon": 71.627,
+      "omegaDegMy": 0.491,
+      "areaFraction": 0.0004,
+      "points": 11
+    },
+    {
+      "plateId": 47,
+      "crust": "oceanic",
+      "poleLat": -65.245,
+      "poleLon": -162.947,
+      "omegaDegMy": -0.474,
+      "areaFraction": 0.0002,
+      "points": 29
+    },
+    {
+      "plateId": 48,
+      "crust": "oceanic",
+      "poleLat": -35.371,
+      "poleLon": -102.72,
+      "omegaDegMy": -0.516,
+      "areaFraction": 0.0019,
+      "points": 11
+    },
+    {
+      "plateId": 49,
+      "crust": "oceanic",
+      "poleLat": -71.102,
+      "poleLon": -112.088,
+      "omegaDegMy": -0.143,
+      "areaFraction": 0.0002,
+      "points": 33
+    },
+    {
+      "plateId": 50,
+      "crust": "oceanic",
+      "poleLat": -42.059,
+      "poleLon": -139.099,
+      "omegaDegMy": 0.199,
+      "areaFraction": 0.0216,
+      "points": 20
+    },
+    {
+      "plateId": 51,
+      "crust": "continental",
+      "poleLat": -11.425,
+      "poleLon": -25.331,
+      "omegaDegMy": 0.56,
+      "areaFraction": 0.0244,
+      "points": 10
+    },
+    {
+      "plateId": 52,
+      "crust": "oceanic",
+      "poleLat": -21.515,
+      "poleLon": 122.41,
+      "omegaDegMy": -0.094,
+      "areaFraction": 0.0072,
+      "points": 33
+    },
+    {
+      "plateId": 53,
+      "crust": "oceanic",
+      "poleLat": 62.237,
+      "poleLon": -99.617,
+      "omegaDegMy": 0.398,
+      "areaFraction": 0.0197,
+      "points": 27
+    },
+    {
+      "plateId": 54,
+      "crust": "oceanic",
+      "poleLat": -32.227,
+      "poleLon": -61.086,
+      "omegaDegMy": 0.567,
+      "areaFraction": 0.0001,
+      "points": 13
+    },
+    {
+      "plateId": 55,
+      "crust": "oceanic",
+      "poleLat": -72.291,
+      "poleLon": -178.762,
+      "omegaDegMy": 0.279,
+      "areaFraction": 0.0127,
+      "points": 30
+    },
+    {
+      "plateId": 56,
+      "crust": "oceanic",
+      "poleLat": 30.942,
+      "poleLon": 140.895,
+      "omegaDegMy": 0.51,
+      "areaFraction": 0.0209,
+      "points": 25
+    },
+    {
+      "plateId": 57,
+      "crust": "oceanic",
+      "poleLat": -39.645,
+      "poleLon": 57.276,
+      "omegaDegMy": 0.273,
+      "areaFraction": 0.0131,
+      "points": 14
+    },
+    {
+      "plateId": 58,
+      "crust": "oceanic",
+      "poleLat": 51.058,
+      "poleLon": -174.835,
+      "omegaDegMy": -0.252,
+      "areaFraction": 0.0004,
+      "points": 28
+    },
+    {
+      "plateId": 59,
+      "crust": "oceanic",
+      "poleLat": -78.508,
+      "poleLon": 21.7,
+      "omegaDegMy": -0.064,
+      "areaFraction": 0.0002,
+      "points": 31
+    },
+    {
+      "plateId": 60,
+      "crust": "oceanic",
+      "poleLat": 21.397,
+      "poleLon": -155.552,
+      "omegaDegMy": 0.544,
+      "areaFraction": 0.0003,
+      "points": 31
+    },
+    {
+      "plateId": 61,
+      "crust": "oceanic",
+      "poleLat": -55.25,
+      "poleLon": -18.958,
+      "omegaDegMy": -0.073,
+      "areaFraction": 0.0004,
+      "points": 24
+    },
+    {
+      "plateId": 62,
+      "crust": "oceanic",
+      "poleLat": -36.906,
+      "poleLon": -107.832,
+      "omegaDegMy": -0.325,
+      "areaFraction": 0.0003,
+      "points": 33
+    },
+    {
+      "plateId": 63,
+      "crust": "continental",
+      "poleLat": -66.127,
+      "poleLon": 111.553,
+      "omegaDegMy": 0.059,
+      "areaFraction": 0.0228,
+      "points": 12
+    },
+    {
+      "plateId": 64,
+      "crust": "oceanic",
+      "poleLat": 51.592,
+      "poleLon": 169.115,
+      "omegaDegMy": 0.33,
+      "areaFraction": 0.0004,
+      "points": 13
+    },
+    {
+      "plateId": 65,
+      "crust": "oceanic",
+      "poleLat": -72.294,
+      "poleLon": 37.991,
+      "omegaDegMy": 0.343,
+      "areaFraction": 0.0002,
+      "points": 29
+    },
+    {
+      "plateId": 66,
+      "crust": "oceanic",
+      "poleLat": -76.52,
+      "poleLon": -20.65,
+      "omegaDegMy": -0.211,
+      "areaFraction": 0.0148,
+      "points": 21
+    },
+    {
+      "plateId": 67,
+      "crust": "oceanic",
+      "poleLat": -45.733,
+      "poleLon": -147.386,
+      "omegaDegMy": -0.502,
+      "areaFraction": 0.0012,
+      "points": 27
+    },
+    {
+      "plateId": 68,
+      "crust": "oceanic",
+      "poleLat": -32.483,
+      "poleLon": 101.224,
+      "omegaDegMy": -0.368,
+      "areaFraction": 0.0018,
+      "points": 16
+    },
+    {
+      "plateId": 69,
+      "crust": "oceanic",
+      "poleLat": -18.309,
+      "poleLon": 71.664,
+      "omegaDegMy": 0.543,
+      "areaFraction": 0.0063,
+      "points": 29
+    },
+    {
+      "plateId": 70,
+      "crust": "continental",
+      "poleLat": 76.155,
+      "poleLon": 96.171,
+      "omegaDegMy": 0.471,
+      "areaFraction": 0.0226,
+      "points": 26
+    },
+    {
+      "plateId": 71,
+      "crust": "continental",
+      "poleLat": -14.279,
+      "poleLon": 30.816,
+      "omegaDegMy": 0.126,
+      "areaFraction": 0.0234,
+      "points": 16
+    },
+    {
+      "plateId": 72,
+      "crust": "continental",
+      "poleLat": -60.376,
+      "poleLon": 98.934,
+      "omegaDegMy": 0.29,
+      "areaFraction": 0.0218,
+      "points": 8
+    },
+    {
+      "plateId": 73,
+      "crust": "continental",
+      "poleLat": -50.255,
+      "poleLon": 60.149,
+      "omegaDegMy": 0.06,
+      "areaFraction": 0.003,
+      "points": 7
+    },
+    {
+      "plateId": 74,
+      "crust": "oceanic",
+      "poleLat": 74.437,
+      "poleLon": -55.889,
+      "omegaDegMy": -0.388,
+      "areaFraction": 0.0206,
+      "points": 8
+    },
+    {
+      "plateId": 75,
+      "crust": "continental",
+      "poleLat": -57.045,
+      "poleLon": -142.367,
+      "omegaDegMy": 0.157,
+      "areaFraction": 0.0274,
+      "points": 34
+    },
+    {
+      "plateId": 76,
+      "crust": "oceanic",
+      "poleLat": -77.208,
+      "poleLon": 145.038,
+      "omegaDegMy": -0.093,
+      "areaFraction": 0.0055,
+      "points": 12
+    },
+    {
+      "plateId": 77,
+      "crust": "oceanic",
+      "poleLat": -42.351,
+      "poleLon": 123.679,
+      "omegaDegMy": 0.527,
+      "areaFraction": 0.0022,
+      "points": 30
+    },
+    {
+      "plateId": 78,
+      "crust": "oceanic",
+      "poleLat": -75.855,
+      "poleLon": 20.399,
+      "omegaDegMy": -0.39,
+      "areaFraction": 0.0016,
+      "points": 24
+    },
+    {
+      "plateId": 79,
+      "crust": "oceanic",
+      "poleLat": -45.868,
+      "poleLon": 43.034,
+      "omegaDegMy": 0.36,
+      "areaFraction": 0.0143,
+      "points": 36
+    },
+    {
+      "plateId": 80,
+      "crust": "oceanic",
+      "poleLat": 65.379,
+      "poleLon": -96.176,
+      "omegaDegMy": 0.077,
+      "areaFraction": 0.0073,
+      "points": 35
+    },
+    {
+      "plateId": 81,
+      "crust": "oceanic",
+      "poleLat": 39.001,
+      "poleLon": 38.045,
+      "omegaDegMy": -0.171,
+      "areaFraction": 0.0004,
+      "points": 22
+    },
+    {
+      "plateId": 82,
+      "crust": "continental",
+      "poleLat": -50.984,
+      "poleLon": 166.926,
+      "omegaDegMy": -0.325,
+      "areaFraction": 0.0241,
+      "points": 24
+    },
+    {
+      "plateId": 83,
+      "crust": "oceanic",
+      "poleLat": 70.385,
+      "poleLon": 160.816,
+      "omegaDegMy": -0.494,
+      "areaFraction": 0.0002,
+      "points": 17
+    },
+    {
+      "plateId": 84,
+      "crust": "oceanic",
+      "poleLat": -75.722,
+      "poleLon": 30.131,
+      "omegaDegMy": 0.342,
+      "areaFraction": 0.0028,
+      "points": 8
+    },
+    {
+      "plateId": 85,
+      "crust": "oceanic",
+      "poleLat": 50.686,
+      "poleLon": 170.427,
+      "omegaDegMy": -0.556,
+      "areaFraction": 0.0014,
+      "points": 34
+    },
+    {
+      "plateId": 86,
+      "crust": "oceanic",
+      "poleLat": -37.402,
+      "poleLon": 74.565,
+      "omegaDegMy": 0.095,
+      "areaFraction": 0.0203,
+      "points": 31
+    },
+    {
+      "plateId": 87,
+      "crust": "oceanic",
+      "poleLat": 17.956,
+      "poleLon": 109.874,
+      "omegaDegMy": 0.402,
+      "areaFraction": 0.0003,
+      "points": 10
+    },
+    {
+      "plateId": 88,
+      "crust": "oceanic",
+      "poleLat": -43.862,
+      "poleLon": -23.539,
+      "omegaDegMy": 0.054,
+      "areaFraction": 0.0088,
+      "points": 13
+    },
+    {
+      "plateId": 89,
+      "crust": "oceanic",
+      "poleLat": -28.146,
+      "poleLon": 118.472,
+      "omegaDegMy": 0.074,
+      "areaFraction": 0.0004,
+      "points": 21
+    },
+    {
+      "plateId": 90,
+      "crust": "continental",
+      "poleLat": 32.207,
+      "poleLon": -161.82,
+      "omegaDegMy": -0.21,
+      "areaFraction": 0.0238,
+      "points": 27
+    },
+    {
+      "plateId": 91,
+      "crust": "oceanic",
+      "poleLat": -46.312,
+      "poleLon": 159.101,
+      "omegaDegMy": 0.535,
+      "areaFraction": 0.0066,
+      "points": 13
+    },
+    {
+      "plateId": 92,
+      "crust": "oceanic",
+      "poleLat": 45.341,
+      "poleLon": 52.266,
+      "omegaDegMy": 0.39,
+      "areaFraction": 0.0153,
+      "points": 34
+    },
+    {
+      "plateId": 93,
+      "crust": "continental",
+      "poleLat": -18.287,
+      "poleLon": 150.093,
+      "omegaDegMy": 0.265,
+      "areaFraction": 0.0224,
+      "points": 15
+    },
+    {
+      "plateId": 94,
+      "crust": "oceanic",
+      "poleLat": 45.956,
+      "poleLon": -13.611,
+      "omegaDegMy": -0.289,
+      "areaFraction": 0.0195,
+      "points": 9
+    },
+    {
+      "plateId": 95,
+      "crust": "oceanic",
+      "poleLat": -40.242,
+      "poleLon": -108.979,
+      "omegaDegMy": 0.36,
+      "areaFraction": 0.0104,
+      "points": 8
+    },
+    {
+      "plateId": 96,
+      "crust": "oceanic",
+      "poleLat": -47.681,
+      "poleLon": -146.043,
+      "omegaDegMy": -0.465,
+      "areaFraction": 0.0127,
+      "points": 23
+    },
+    {
+      "plateId": 97,
+      "crust": "oceanic",
+      "poleLat": 14.495,
+      "poleLon": -26.009,
+      "omegaDegMy": 0.172,
+      "areaFraction": 0.0119,
+      "points": 18
+    },
+    {
+      "plateId": 98,
+      "crust": "oceanic",
+      "poleLat": 54.925,
+      "poleLon": 80.702,
+      "omegaDegMy": 0.362,
+      "areaFraction": 0.0182,
+      "points": 9
+    },
+    {
+      "plateId": 99,
+      "crust": "oceanic",
+      "poleLat": -70.989,
+      "poleLon": 98.143,
+      "omegaDegMy": -0.549,
+      "areaFraction": 0.0005,
+      "points": 37
+    },
+    {
+      "plateId": 100,
+      "crust": "oceanic",
+      "poleLat": -38.322,
+      "poleLon": 102.122,
+      "omegaDegMy": 0.234,
+      "areaFraction": 0.0005,
+      "points": 37
+    },
+    {
+      "plateId": 101,
+      "crust": "continental",
+      "poleLat": -27.993,
+      "poleLon": 102.062,
+      "omegaDegMy": -0.47,
+      "areaFraction": 0.0224,
+      "points": 29
+    },
+    {
+      "plateId": 102,
+      "crust": "oceanic",
+      "poleLat": 64.837,
+      "poleLon": 8.553,
+      "omegaDegMy": 0.49,
+      "areaFraction": 0.0004,
+      "points": 19
+    },
+    {
+      "plateId": 103,
+      "crust": "oceanic",
+      "poleLat": -77.27,
+      "poleLon": -67.819,
+      "omegaDegMy": 0.579,
+      "areaFraction": 0.0025,
+      "points": 25
+    },
+    {
+      "plateId": 104,
+      "crust": "oceanic",
+      "poleLat": 24.319,
+      "poleLon": -130.964,
+      "omegaDegMy": 0.373,
+      "areaFraction": 0.0154,
+      "points": 7
+    },
+    {
+      "plateId": 105,
+      "crust": "continental",
+      "poleLat": 73.856,
+      "poleLon": 20.786,
+      "omegaDegMy": -0.325,
+      "areaFraction": 0.0242,
+      "points": 28
+    },
+    {
+      "plateId": 106,
+      "crust": "oceanic",
+      "poleLat": 65.921,
+      "poleLon": 177.488,
+      "omegaDegMy": 0.306,
+      "areaFraction": 0.0004,
+      "points": 15
+    },
+    {
+      "plateId": 107,
+      "crust": "continental",
+      "poleLat": -24.238,
+      "poleLon": 55.334,
+      "omegaDegMy": -0.462,
+      "areaFraction": 0.0223,
+      "points": 34
+    },
+    {
+      "plateId": 108,
+      "crust": "oceanic",
+      "poleLat": -28.821,
+      "poleLon": -141.161,
+      "omegaDegMy": -0.487,
+      "areaFraction": 0.0136,
+      "points": 9
+    },
+    {
+      "plateId": 109,
+      "crust": "oceanic",
+      "poleLat": -60.263,
+      "poleLon": 111.512,
+      "omegaDegMy": -0.301,
+      "areaFraction": 0.0002,
+      "points": 22
+    },
+    {
+      "plateId": 110,
+      "crust": "continental",
+      "poleLat": 6.394,
+      "poleLon": 70.752,
+      "omegaDegMy": -0.274,
+      "areaFraction": 0.0223,
+      "points": 7
+    },
+    {
+      "plateId": 111,
+      "crust": "continental",
+      "poleLat": -78.721,
+      "poleLon": -33.093,
+      "omegaDegMy": -0.149,
+      "areaFraction": 0.0229,
+      "points": 36
+    },
+    {
+      "plateId": 112,
+      "crust": "oceanic",
+      "poleLat": 17.738,
+      "poleLon": 104.577,
+      "omegaDegMy": 0.583,
+      "areaFraction": 0.0037,
+      "points": 12
+    },
+    {
+      "plateId": 113,
+      "crust": "oceanic",
+      "poleLat": -12.518,
+      "poleLon": 98.883,
+      "omegaDegMy": -0.134,
+      "areaFraction": 0.0051,
+      "points": 11
+    },
+    {
+      "plateId": 114,
+      "crust": "oceanic",
+      "poleLat": 22.177,
+      "poleLon": 60.938,
+      "omegaDegMy": -0.069,
+      "areaFraction": 0.0061,
+      "points": 20
+    }
+  ],
+  "plateCount": 114,
+  "plateAreaSpread": {
+    "requested": [
+      0.1,
+      10.0
+    ],
+    "achievedRatio": 188.578
+  },
+  "platePoints": {
+    "requested": [
+      7,
+      37
+    ],
+    "min": 16,
+    "max": 37
+  },
+  "areaFraction": 1.000003,
+  "landFraction": 0.3017,
+  "plateGeometry": "traced",
+  "tracedPlates": 114,
+  "coast": {
+    "chains": 3158,
+    "segments": 29818,
+    "over3Deg": 0.03,
+    "maxChordDeg": 3.28,
+    "medianChordDeg": 0.28,
+    "medianTurnDeg": 54.2
+  },
+  "plugins": [
+    "plateau",
+    "volcano"
+  ],
+  "pluginSummaries": [
+    {
+      "name": "plateau",
+      "kind": "python",
+      "source": "plugins\\plateau.py",
+      "parameters": {
+        "count": 4,
+        "uplift_m": 1400.0,
+        "radius_deg": 6.0,
+        "flatten": 0.7
+      }
+    },
+    {
+      "name": "volcano",
+      "kind": "python",
+      "source": "plugins\\volcano.py",
+      "parameters": {
+        "count": 6,
+        "height_m": 2200.0,
+        "radius_deg": 3.0,
+        "min_lat": -70.0,
+        "max_lat": 70.0
+      }
+    }
+  ],
+  "landFreeboardM": -753.6,
+  "coverage": {
+    "samples": 8100,
+    "exact": 8100,
+    "ambiguous": 0,
+    "missing": 0,
+    "fraction": 1.0
+  },
+  "file": "out\\final\\maps\\tectonics.svg",
+  "bytes": 80505,
+  "relief": {
+    "fieldMinM": -6465.7,
+    "fieldMaxM": 3257.8,
+    "bands": 39,
+    "rectangles": 297530,
+    "grid": [
+      1440,
+      720
+    ],
+    "bandStepM": 250.0,
+    "seamRule": "pole cross-fade, 8 rows",
+    "bandGeometry": "grid rectangles",
+    "file": "out\\final\\maps\\relief.svg",
+    "bytes": 16288550
+  },
+  "water": {
+    "ocean": {
+      "seedX": 359.875,
+      "seedY": 131.875,
+      "heightAboveGroundM": 6465.7
+    },
+    "lakes": 60,
+    "lakesTotal": 9175,
+    "rivers": 11,
+    "largestLakeCells": 3714,
+    "file": "out\\final\\maps\\water.svg",
+    "bytes": 23386
+  }
+}

@@ -1,0 +1,472 @@
+{
+  "schema": "planet.overlays/1",
+  "planet": {
+    "seed": "0x5eed",
+    "rng": "pcg32",
+    "revision": 1
+  },
+  "layers": [
+    {
+      "id": "hillshade",
+      "label": "Рельефный шейдинг",
+      "group": "shading",
+      "order": 200,
+      "file": "relief-hillshade.geojson",
+      "style": {
+        "type": "fill",
+        "colorProperty": "color",
+        "sortBy": "level",
+        "opacity": 0.05
+      },
+      "properties": {
+        "color": "color",
+        "level": "level"
+      },
+      "button": {
+        "kind": "toggle",
+        "default": false
+      },
+      "producer": {
+        "stage": "HILLSHADE",
+        "inputsDigest": "sha256:22c294da55712c8c2c78bfe339cdce6c8aad2507419b8fefa1b65ed2e4e260c4",
+        "epoch": 0
+      }
+    },
+    {
+      "id": "coast",
+      "label": "Контур земли",
+      "group": "hydro",
+      "order": 510,
+      "file": "coast.geojson",
+      "style": {
+        "type": "line",
+        "color": "#e8efe6",
+        "width": 1.0
+      },
+      "properties": {},
+      "button": {
+        "kind": "checkbox",
+        "default": true
+      },
+      "producer": {
+        "stage": "COAST",
+        "inputsDigest": "sha256:28849dc1fcba125d8d61789cddd45269c62ef913ea2fbf4fc43370e1d959ea9c",
+        "epoch": 0
+      }
+    },
+    {
+      "id": "meridians",
+      "label": "Меридианы",
+      "group": "graticule",
+      "order": 600,
+      "file": "graticule/meridians.geojson",
+      "style": {
+        "type": "line",
+        "colorProperty": "color",
+        "color": "#9fb3c8",
+        "width": 0.8,
+        "opacity": 0.45,
+        "dasharray": [
+          3,
+          2
+        ]
+      },
+      "properties": {
+        "color": "color"
+      },
+      "button": {
+        "kind": "toggle",
+        "default": true
+      },
+      "producer": {
+        "stage": "GRATICULE",
+        "inputsDigest": "sha256:b92b8624edab3eaf36ce765aca3d23bf2070690481e48e49726e2d19dc1b64f9",
+        "epoch": 0
+      }
+    },
+    {
+      "id": "parallels",
+      "label": "Параллели",
+      "group": "graticule",
+      "order": 610,
+      "file": "graticule/parallels.geojson",
+      "style": {
+        "type": "line",
+        "colorProperty": "color",
+        "color": "#9fb3c8",
+        "width": 0.7,
+        "opacity": 0.4,
+        "dasharray": [
+          3,
+          2
+        ]
+      },
+      "properties": {
+        "color": "color"
+      },
+      "button": {
+        "kind": "toggle",
+        "default": true
+      },
+      "producer": {
+        "stage": "GRATICULE",
+        "inputsDigest": "sha256:88229b2aaee89f62d817d4659938904d8da545c8c4cbf4d17be073a09030dcc1",
+        "epoch": 0
+      }
+    },
+    {
+      "id": "wind.stems",
+      "label": "Ветер: стержни",
+      "group": "climate",
+      "order": 370,
+      "file": "wind-arrows.geojson",
+      "style": {
+        "type": "line",
+        "colorProperty": "color",
+        "width": 1.0,
+        "lineCap": "round",
+        "opacity": 0.9
+      },
+      "properties": {
+        "color": "color",
+        "speed": "speed",
+        "level": "level",
+        "bearing": "bearing",
+        "lon": "lon",
+        "lat": "lat"
+      },
+      "filter": {
+        "kind": "wstem",
+        "!polar": true
+      },
+      "button": {
+        "kind": "toggle",
+        "default": true
+      },
+      "producer": {
+        "stage": "STUB",
+        "inputsDigest": "sha256:eaaeef185110faadcad6198721b82bde23968f23726b42e2e4951058f232a2df",
+        "epoch": 0
+      }
+    },
+    {
+      "id": "wind.heads",
+      "label": "Ветер: указатели",
+      "group": "climate",
+      "order": 371,
+      "file": "wind-arrows.geojson",
+      "style": {
+        "type": "circle",
+        "colorProperty": "color",
+        "radius": 2.0,
+        "opacity": 0.9
+      },
+      "properties": {
+        "color": "color",
+        "speed": "speed",
+        "level": "level",
+        "bearing": "bearing",
+        "lon": "lon",
+        "lat": "lat"
+      },
+      "filter": {
+        "kind": "whead",
+        "!polar": true
+      },
+      "button": {
+        "kind": "toggle",
+        "default": true
+      },
+      "producer": {
+        "stage": "STUB",
+        "inputsDigest": "sha256:eaaeef185110faadcad6198721b82bde23968f23726b42e2e4951058f232a2df",
+        "epoch": 0
+      }
+    },
+    {
+      "id": "temperature.annual",
+      "label": "Температура, годовая",
+      "group": "climate",
+      "order": 310,
+      "file": "climate/temperature-annual.geojson",
+      "style": {
+        "type": "fill",
+        "colorProperty": "color",
+        "sortBy": "level",
+        "opacity": 0.45,
+        "outlineColor": "#0d141c"
+      },
+      "properties": {
+        "color": "color",
+        "level": "level",
+        "value": "tempC",
+        "unit": "unit",
+        "label": "label"
+      },
+      "button": {
+        "kind": "toggle",
+        "default": true
+      },
+      "legend": {
+        "kind": "bands",
+        "unit": "°C",
+        "items": [
+          {
+            "label": "-285...-280 °C",
+            "color": "#2b3f8f"
+          },
+          {
+            "label": "-280...-275 °C",
+            "color": "#2b3f8f"
+          },
+          {
+            "label": "-275...-270 °C",
+            "color": "#2b3f8f"
+          },
+          {
+            "label": "-270...-265 °C",
+            "color": "#2b3f8f"
+          },
+          {
+            "label": "-265...-260 °C",
+            "color": "#2b3f8f"
+          },
+          {
+            "label": "-260...-255 °C",
+            "color": "#2b3f8f"
+          },
+          {
+            "label": "-255...-250 °C",
+            "color": "#2b3f8f"
+          },
+          {
+            "label": "-250...-245 °C",
+            "color": "#2b3f8f"
+          },
+          {
+            "label": "-245...-240 °C",
+            "color": "#2b3f8f"
+          },
+          {
+            "label": "-240...-235 °C",
+            "color": "#2b3f8f"
+          },
+          {
+            "label": "-235...-230 °C",
+            "color": "#2b3f8f"
+          },
+          {
+            "label": "-230...-225 °C",
+            "color": "#2b3f8f"
+          },
+          {
+            "label": "-225...-220 °C",
+            "color": "#2b3f8f"
+          },
+          {
+            "label": "-220...-215 °C",
+            "color": "#2b3f8f"
+          },
+          {
+            "label": "-215...-210 °C",
+            "color": "#2b3f8f"
+          },
+          {
+            "label": "-210...-205 °C",
+            "color": "#2b3f8f"
+          },
+          {
+            "label": "-205...-200 °C",
+            "color": "#2b3f8f"
+          },
+          {
+            "label": "-200...-195 °C",
+            "color": "#2b3f8f"
+          },
+          {
+            "label": "-195...-190 °C",
+            "color": "#2b3f8f"
+          },
+          {
+            "label": "-190...-185 °C",
+            "color": "#2b3f8f"
+          },
+          {
+            "label": "-185...-180 °C",
+            "color": "#2b3f8f"
+          },
+          {
+            "label": "-180...-175 °C",
+            "color": "#2b3f8f"
+          },
+          {
+            "label": "-175...-170 °C",
+            "color": "#2b3f8f"
+          },
+          {
+            "label": "-170...-165 °C",
+            "color": "#2b3f8f"
+          },
+          {
+            "label": "-165...-160 °C",
+            "color": "#2b3f8f"
+          },
+          {
+            "label": "-160...-155 °C",
+            "color": "#2b3f8f"
+          },
+          {
+            "label": "-155...-150 °C",
+            "color": "#2b3f8f"
+          },
+          {
+            "label": "-150...-145 °C",
+            "color": "#2b3f8f"
+          },
+          {
+            "label": "-145...-140 °C",
+            "color": "#2b3f8f"
+          },
+          {
+            "label": "-140...-135 °C",
+            "color": "#2b3f8f"
+          },
+          {
+            "label": "-135...-130 °C",
+            "color": "#2b3f8f"
+          },
+          {
+            "label": "-130...-125 °C",
+            "color": "#2b3f8f"
+          },
+          {
+            "label": "-125...-120 °C",
+            "color": "#2b3f8f"
+          },
+          {
+            "label": "-120...-115 °C",
+            "color": "#2b3f8f"
+          },
+          {
+            "label": "-115...-110 °C",
+            "color": "#2b3f8f"
+          },
+          {
+            "label": "-110...-105 °C",
+            "color": "#2b3f8f"
+          },
+          {
+            "label": "-105...-100 °C",
+            "color": "#2b3f8f"
+          },
+          {
+            "label": "-100...-95 °C",
+            "color": "#2b3f8f"
+          },
+          {
+            "label": "-95...-90 °C",
+            "color": "#2b3f8f"
+          },
+          {
+            "label": "-90...-85 °C",
+            "color": "#2b3f8f"
+          },
+          {
+            "label": "-85...-80 °C",
+            "color": "#2b3f8f"
+          },
+          {
+            "label": "-80...-75 °C",
+            "color": "#2b3f8f"
+          },
+          {
+            "label": "-75...-70 °C",
+            "color": "#2b3f8f"
+          },
+          {
+            "label": "-70...-65 °C",
+            "color": "#2b3f8f"
+          },
+          {
+            "label": "-65...-60 °C",
+            "color": "#2b3f8f"
+          },
+          {
+            "label": "-60...-55 °C",
+            "color": "#2b3f8f"
+          },
+          {
+            "label": "-55...-50 °C",
+            "color": "#2b3f8f"
+          },
+          {
+            "label": "-50...-45 °C",
+            "color": "#2b3f8f"
+          },
+          {
+            "label": "-45...-40 °C",
+            "color": "#2b3f8f"
+          },
+          {
+            "label": "-40...-35 °C",
+            "color": "#2b3f8f"
+          },
+          {
+            "label": "-35...-30 °C",
+            "color": "#304695"
+          },
+          {
+            "label": "-30...-25 °C",
+            "color": "#344c9c"
+          },
+          {
+            "label": "-25...-20 °C",
+            "color": "#3853a2"
+          },
+          {
+            "label": "-20...-15 °C",
+            "color": "#3d5aa8"
+          },
+          {
+            "label": "-15...-10 °C",
+            "color": "#4d78a2"
+          },
+          {
+            "label": "-10...-5 °C",
+            "color": "#5e969c"
+          },
+          {
+            "label": "-5...0 °C",
+            "color": "#6eb496"
+          },
+          {
+            "label": "0...5 °C",
+            "color": "#abbe78"
+          },
+          {
+            "label": "5...10 °C",
+            "color": "#e8c85a"
+          },
+          {
+            "label": "10...15 °C",
+            "color": "#e2a14a"
+          },
+          {
+            "label": "15...20 °C",
+            "color": "#dd7a3a"
+          },
+          {
+            "label": "20...25 °C",
+            "color": "#cd5a34"
+          }
+        ]
+      },
+      "producer": {
+        "stage": "ENERGY_BALANCE",
+        "inputsDigest": "sha256:28ea67c593bbe19b8c8b49114232e9c28ab7fc3bfe9369e2f7b63db11eacc9e4",
+        "epoch": 0
+      },
+      "embed": true
+    }
+  ]
+}

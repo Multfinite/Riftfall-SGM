@@ -1,0 +1,8 @@
+{
+  "schema": "planet.spin/1",
+  "periodSeconds": 86400.0,
+  "axisTiltDeg": 0.0,
+  "axisAzimuthDeg": 0.0,
+  "retrograde": false,
+  "tidalLock": false
+}
