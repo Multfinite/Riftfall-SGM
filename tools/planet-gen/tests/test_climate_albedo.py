@@ -92,7 +92,7 @@ def main() -> int:
     check("сигмоида: α монотонно не растёт с T",
           bool((diffs <= 1e-12).all()), f"max роста {diffs.max():.3g}")
     max_jump = float(np.max(np.abs(diffs)))
-    # Теоретический предел: (α_ice−α_ocean)/(4·σ)·ΔT ≈ 0.56/10·0.1 ≈ 0.0014.
+    # Теоретический предел: (α_ice−α_ocean)/(4·σ)·ΔT ≈ 0.056/K · 0.1 K = 0.0056.
     check("сигмоида: соседний скачок в зоне перехода мал (< 0.02)",
           max_jump < 0.02, f"max |Δα| = {max_jump:.4f}")
     width = albedo.ICE_SIGMA_K
@@ -139,8 +139,8 @@ def main() -> int:
     wrap[2, 0] = 0.9
     smoothed_wrap = albedo.smooth3x3(wrap)
     check("3×3: заворот по долготе — пик у x=0 сглаживает x=nx−1",
-          abs(smoothed_wrap[2, -1] - (0.9 + 0.4 * 2 + 0.4) / 4.0 + 1e-12) > 0
-          and smoothed_wrap[2, -1] > 0.4, f"x=nx−1: {smoothed_wrap[2, -1]:.4f}")
+          abs(smoothed_wrap[2, -1] - (0.9 + 8 * 0.4) / 9.0) < 1e-12,
+          f"x=nx−1: {smoothed_wrap[2, -1]:.4f}")
 
     # --- 6. Собранная стадия albedo_grid: без NaN, диапазон, детерминизм ---
     rng_temps = np.linspace(30.0, -30.0, 9).reshape(9, 1) * np.ones((1, 9))
