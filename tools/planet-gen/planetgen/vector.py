@@ -376,8 +376,14 @@ def level_polygons(field: list[list[float]], nx: int, ny: int, level: float,
 
     result = []
     for polygon in polygons:
+        # Широта зажимается в [−90, 90]: вершины замыкания по набивке MOAT
+        # лежат на ряде-призраке за полюсом, и на полной сфере (lat_top=90)
+        # они выходят за 90 на долю шага сетки. За полюсом координаты
+        # совпадают с точкой полюса, поэтому зажим меняет только rounding-
+        # мусор, а не форму (FULLSPHERE-01).
         converted = [
-            [(round(x * step_x - 180.0, 4), round(lat_top - y * step_y, 4))
+            [(round(x * step_x - 180.0, 4),
+              round(max(-90.0, min(90.0, lat_top - y * step_y)), 4))
              for x, y in ring]
             for ring in polygon
         ]

@@ -116,9 +116,13 @@ def main() -> int:
     # на странице ложится на 84.5° — 16.8% кромки снимка 0x5eed не сходилось
     # по цвету, местами суша против воды.
     joint = PlanetParams()
-    check("нахлёст шапки полградуса от обрезки вектора",
+    # Нахлёст полградуса от кромки вектора (FULLSPHERE-01: дефолт зажима 90°,
+    # кромка шапки = clamp − overlap = 89.5°; смысл шва не изменился —
+    # край текстуры сшит из той же строки поля, что вектор на этой широте).
+    check("нахлёст шапки полградуса от кромки вектора",
           joint.pole_cap_overlap_deg == 0.5
-          and abs(joint.pole_cap_limit_deg() - 84.5) < 1e-9,
+          and abs(joint.pole_cap_limit_deg()
+                  - (joint.vector_lat_clamp_deg - 0.5)) < 1e-9,
           f"limit={joint.pole_cap_limit_deg() if hasattr(joint, 'pole_cap_limit_deg') else '?'}")
     limit = joint.pole_cap_limit_deg()
     # Градиент по широте: на joint пояс 250, на 85° уже пояс 500 — старый край
@@ -129,9 +133,9 @@ def main() -> int:
               for i in range(gx + 1)] for j in range(gy + 1)]
     levels = band_levels(-1000.0, 4000.0, 250.0)
     seam_bands = isobands.build_bands(
-        vector.clamp_latitudes(slope, gx, gy, clamp_deg=85.0), gx, gy, levels,
+        vector.clamp_latitudes(slope, gx, gy, clamp_deg=limit), gx, gy, levels,
         360.0, 180.0, tolerance_deg=0.0, step=1, fine_levels=(),
-        lat_limit_deg=85.0)
+        lat_limit_deg=limit)
 
     def band_at(lon: float, lat: float):
         best = None

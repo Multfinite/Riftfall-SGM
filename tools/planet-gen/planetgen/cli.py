@@ -421,8 +421,11 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
     # меток), поэтому здесь их пересчитывать не нужно: иначе документ и рельеф
     # разойдутся по разным картам.
 
-    # Векторные карты считаются по полю с обрезанными полюсами: MapLibre не
-    # рисует широты за ±85°, и полигоны до самого полюса давали «клинья».
+    # Векторные карты считаются по полю с зажатой широтой: дефолт 90° —
+    # полная сфера [А] (FULLSPHERE-01), зажим no-op; --set
+    # vectorLatClampDeg=85 возвращает старое поведение для потребителей,
+    # не рисующих полюса. Обрезку делает только этот зажим: чем ниже,
+    # тем больше строк поля копируется с кромки.
     vector_field = vector.clamp_latitudes(field, *params.grid,
                                           clamp_deg=params.vector_lat_clamp_deg)
     # Берег нужен и в отчёт (метрика угловатости), и в превью.
@@ -449,8 +452,8 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
     relief_svg, relief_info = build_relief_svg(
         seed, plates, field, width, height, algorithm, params, bands=relief_bands
     )
-    # Высота ровно в полюсах: проекция обрывается на 85°, и превью закрашивает
-    # шапку отдельно — по профилю поля в этих широтах.
+    # Высота ровно в полюсах и профиль шапки: строка поля в полюсе — точка,
+    # край диска шапки на странице — pole_cap_limit_deg().
     relief_info["poleHeightsM"] = [round(field[0][0], 1), round(field[-1][0], 1)]
     relief_info["polarProfiles"] = polar_profile(
         field, *params.grid, limit_deg=params.pole_cap_limit_deg())

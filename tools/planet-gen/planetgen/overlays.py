@@ -450,10 +450,9 @@ def _validate_layer_file(layer: dict, maps: Path) -> list:
                           f"{geometry.get('type')!r} против style "
                           f"{style.get('type')!r}")
         props = feature.get("properties", {})
-        # Полярные фичи единого источника: их читает кастомный слой капа,
-        # а не fill-слой MapLibre (где ±85° даёт «клинья»). Для них проверка
-        # ±85° не применяется — диапазон ±90° (как у берега).
-        polar_feature = props.get("polar") is True
+        # Полярные фичи единого источника (метка "polar": true) читает
+        # кастомный слой капа; для всех геометрий, полярных и глобальных,
+        # действует единый диапазон ±90° (FULLSPHERE-01).
         if palette is not None:
             value = props.get(color_field) if color_field else None
             if color_field and color_field not in props:
@@ -501,15 +500,12 @@ def _validate_layer_file(layer: dict, maps: Path) -> list:
                     errors.append(f"{lid}[{index}]: [{lon}, {lat}] "
                                   f"вне диапазона")
                     break
-                # Обрезка по ±85° — только для заливок: полигон до полюса
-                # рвётся в «клин» (см. vector_lat_clamp_deg). Линия и точка
-                # на полюсе — данные, а не артефакт: берег доходит до 90°
-                # (см. tests/test_pole_coast.py), для них диапазон ±90°.
-                if (style.get("type") == "fill" and not polar_feature
-                        and abs(lat) > 85.0 + 1e-6):
-                    errors.append(f"{lid}[{index}]: fill: lat {lat} "
-                                  f"за ±85° (не полярные данные)")
-                    break
+                # Диапазон всех геометрий, включая заливки, — полная сфера
+                # ±90° [А] (FULLSPHERE-01, 2026-12-07): обрезка заливок по
+                # ±85° отменена — она была вынужденной для архивного
+                # MapLibre-превью, решения по отображению за потребителем.
+                # Раньше здесь стоял отдельный запрет «fill за ±85°, кроме
+                # полярных фич»; он снят, диапазон проверяется выше.
                 if previous is not None and abs(lon - previous) > 180.0:
                     errors.append(f"{lid}[{index}]: скачок через "
                                   f"антимеридиан {previous} → {lon}")
