@@ -1,0 +1,424 @@
+"""Сборка климатического конвейера §7.10 в один прогон (CLIMATE-07).
+
+Порядок стадий — таблица §7.10:
+
+```text
+INSOLATION → ALBEDO → ENERGY_BALANCE → SURFACE_CORRECTIONS → WIND
+           → MOISTURE → OCEAN → CLASSIFY → WEATHER
+```
+
+Альбедо — 2 фиксированных прохода (`ALBEDO_PASSES = 2`, решение владельца,
+07.12.2026): первый — без льда (T-затравка +50 °C, вес льда ≈ 0) с
+облачностью `albedo.DEFAULT_CLOUDINESS` = 0,5 [А §7.2]; между проходами
+облачность обновляется по выходу MOISTURE от текущей температуры
+(«облачность из прошлой итерации», §7.2); итоговая температура — второго
+прохода. Итераций «до сходимости» нет (§8.4): число проходов и шагов
+фиксировано.
+
+## Параметры без источника в `params` — земные дефолты [Г]
+
+`PlanetParams` не содержит `stellarConstantWm2`, орбитальный эксцентриситет,
+парниковый форсинг, давление, гравитацию и солёность — конвейер берёт земные
+дефолты, зафиксированные ниже. Светимость/удалённость звезды
+(`star_luminosity_lsun`, `star_distance_au`) в конвейер не входят: это
+калибровка MVP-справочника `temperature.py`, а масштаб `S0 = 6,4·S⊕` с
+поверхностным альбедо §7.2 (≈0,3 против Бонда 0,85) вывел бы климат за
+границу T ∈ [−120, +120 °C] (§10 п.7). Наклон, период, радиус, приливный
+захват и ретроградность берутся из `params`.
+
+## Решения интеграции [Г]
+
+1. Маска воды — `hydro.ocean_mask` (крупнейшая связная область ниже уровня
+   моря 0 м) плюс ячейки озёр гидрологии: климату важно «вода/не вода», а
+   изолированная впадина с озером — вода.
+2. Месячный P для CLASSIFY — `classify.monthly_precip_climatology`:
+   годовая сумма по весам e_s(T_month) (Клаузиус–Клапейрон) с минимальным
+   весом и перенормировкой — «доля месяца с корректировкой» [А владельца];
+   решение совпадает с [Г]10 стадии CLASSIFY.
+3. Месячные ветра — `wind.thermal_wind` по каждому месячному срезу T
+   (`wind_month`), тот же путь, что дефолт `build_weather_model`; нужны
+   муссону (§7.5.6) и месячной интерполяции погоды (§7.9.7).
+4. E − P в OCEAN: солёность подключается (решение 5 [Г] стадии OCEAN
+   обещало это при интеграции): вход `e_minus_p_kgm2` — накопленный за
+   прогон MOISTURE дисбаланс, `(evap − precip)·(прогон/год)`, кг/м².
+5. Ретроградность: стадия WIND знака не знает; при
+   `params.rotation_retrograde` конвейер меняет знак u/v (годовых и
+   месячных) после стадии [Г]; `wind_kind` стадии при этом не
+   перевычисляется и в канонические артефакты не входит.
+6. Кэш климата: поля, нужные архивному превью для сборки `WeatherModel`,
+   пересэмплируются на сетку 1° (`CACHE_GRID = 360×180`, билинейно для
+   float, ближайшим соседом для u8) и пишутся float32 — полная сетка
+   1440×720 в float64 дала бы сотни мегабайт на поле, а превью достаточно
+   1° [Г].
+
+Все функции чистые относительно входов; глобального состояния нет; число
+шагов и проходов фиксировано (§8).
+"""
+
+from __future__ import annotations
+
+import numpy as np
+
+from .. import hydro
+from . import albedo as _albedo
+from . import classify as _classify
+from . import ebalance as _ebalance
+from . import insolation as _insolation
+from . import moisture as _moisture
+from . import ocean as _ocean
+from . import surface as _surface
+from . import weather as _weather
+from . import wind as _wind
+
+# ── параметры конвейера ─────────────────────────────────────────────────────
+ALBEDO_PASSES = 2              # фиксированные проходы альбедо [А владельца]
+STEPS_ENERGY_BALANCE = _ebalance.DEFAULT_STEPS      # 600 (§4)
+# MOISTURE: 400 шагов §4 при Δt = 6 ч дают те же 100 суток, но на реальном
+# ветре (|V| до 25 м/с) явная схема расходится: Δt/τ_c = 3,6 > 1 даёт
+# период-2 цикл с ростом амплитуды ×2,6 за пару шагов, отрицательные
+# выбросы W проходят через clamp(0, W_max), а нормировка массы §7.6.9
+# «восстанавливает» отрицательную массу — W уходит в 1e100 за 400 шагов
+# (замерено на сиде 0x5eed, сетка 96×48). Интеграция фиксирует Δt = 1800 с
+# с ×4800 шагов: те же 100 суток, суммарный коэффициент обратной связи
+# Δt·(1/τ_c + 1/τ_conv + 1/τ_evap) ≈ 0,43 < 1 — монотонность [Г]. Сдвиг
+# стационара при уменьшении Δt замерен автором стадии (докстринг
+# moisture.py, решение 1): до ~11 % в наветренных тени, ≤1 % зонально.
+MOISTURE_DT_S = 1800.0
+STEPS_MOISTURE = 4800          # 4800·1800 с = 400·21600 с (§4, 100 суток)
+STEPS_OCEAN = _ocean.STEPS_DEFAULT                  # 300 (§4)
+
+# Земные дефолты параметров, которых нет в `PlanetParams` [Г] (см. докстринг).
+S0_DEFAULT_WM2 = 1361.0
+ECCENTRICITY_DEFAULT = 0.0
+GREENHOUSE_DEFAULT_WM2 = 0.0
+PRESSURE_DEFAULT_PA = _moisture.PRESSURE_DEFAULT   # 101325 Па
+GRAVITY_DEFAULT_MS2 = _wind.GRAVITY_DEFAULT        # 9.81 м/с²
+SALINITY_DEFAULT_PPT = _ocean.SALINITY_REF_PPT     # 35 ‰
+LAND_ALBEDO_DEFAULT = _albedo.ALBEDO_LAND_DEFAULT  # 0.16 (§7.2)
+TIDAL_PHI0_DEG = 0.0   # подсветила приливного захвата: экватор, λ=0 [Г]
+TIDAL_LAM0_DEG = 0.0
+
+# Сетка кэша климата для архивного превью [Г]: 1°, float32.
+CACHE_GRID = (360, 180)        # (cnx, cny)
+
+PIPELINE_VERSION = 1
+
+
+def _lat_centers(ny: int) -> np.ndarray:
+    """Широты центров строк: 90° − (j+0,5)·180°/ny, строка 0 — север."""
+    return 90.0 - (np.arange(ny, dtype=float) + 0.5) * 180.0 / ny
+
+
+def _lon_centers(nx: int) -> np.ndarray:
+    """Долготы центров столбцов: −180° + (i+0,5)·360°/nx."""
+    return -180.0 + (np.arange(nx, dtype=float) + 0.5) * 360.0 / nx
+
+
+def _cells_from_nodes(nodes: np.ndarray) -> np.ndarray:
+    """Поле центров ячеек (ny, nx) из узлового поля (ny+1, nx+1) [Г].
+
+    Высота ячейки — среднее четырёх окружающих узлов; долгота замкнута
+    (столбец nx+1 совпадает с нулевым), у полюсов узловая строка одна.
+    """
+    nodes = np.asarray(nodes, dtype=float)
+    core = nodes[:-1, :-1]
+    nxt = nodes[:-1, 1:]
+    low = nodes[1:, :-1]
+    low_nxt = nodes[1:, 1:]
+    return 0.25 * (core + nxt + low + low_nxt)
+
+
+def cell_heights(field, nx: int, ny: int) -> np.ndarray:
+    """Высоты в центрах ячеек (ny, nx) из входа генератора [Г].
+
+    `field` генератора — узловая сетка (ny+1)×(nx+1): узел j — широта
+    90° − 180°·j/ny. Климатические стадии работают на центрах ячеек, как
+    инсоляция/wind/moisture; узлы пересэмплируются средним четырёх узлов.
+    Поле уже центров ячеек (ny, nx) проходит как есть (тесты конвейера).
+    """
+    nodes = np.asarray(field, dtype=float)
+    if nodes.shape == (ny + 1, nx + 1):
+        return _cells_from_nodes(nodes)
+    if nodes.shape == (ny, nx):
+        return nodes
+    raise ValueError(f"field: форма {nodes.shape} не совпадает ни с узловой "
+                     f"({ny + 1}, {nx + 1}), ни с клеточной ({ny}, {nx})")
+
+
+def water_mask(field, nx: int, ny: int, lakes=None) -> np.ndarray:
+    """Маска воды: океан (крупнейшая связная область ≤ уровня моря) + озёра [Г]."""
+    ocean = np.asarray(hydro.ocean_mask(field, nx, ny, sea_level=0.0),
+                       dtype=bool)
+    if lakes:
+        for lake in lakes:
+            for ci, cj in lake.get("cells", []):
+                ocean[cj, ci] = True
+    return ocean
+
+
+def _insolation_fields(lat: np.ndarray, lon: np.ndarray, tilt: float,
+                       tidal_lock: bool) -> dict:
+    """Стадия INSOLATION: годовое S̄ (зональное или приливное) + месячные."""
+    if tidal_lock:
+        annual = _insolation.tidal_locked_grid(
+            lat, lon, TIDAL_PHI0_DEG, TIDAL_LAM0_DEG, s0=S0_DEFAULT_WM2)
+        monthly = np.repeat(annual[None, :, :], 12, axis=0)  # [Г]: ход не меняется
+    else:
+        annual = _insolation.annual_mean_flux(
+            lat, tilt, s0=S0_DEFAULT_WM2, ecc=ECCENTRICITY_DEFAULT)
+        monthly = _insolation.monthly_grid(
+            lat, lon, tilt, s0=S0_DEFAULT_WM2, ecc=ECCENTRICITY_DEFAULT)
+    return {"annual": np.asarray(annual, dtype=float),
+            "monthly": np.asarray(monthly, dtype=float)}
+
+
+def _chain_to_cloudiness(temperature_c: np.ndarray, height_m: np.ndarray,
+                         water: np.ndarray, lat: np.ndarray,
+                         radius_m: float, period_s: float,
+                         gravity: float) -> tuple:
+    """Цепочка SURFACE→WIND→MOISTURE от текущей T EBM: облачность итерации."""
+    surf = _surface.surface_corrections(temperature_c, height_m, water, lat,
+                                        radius=radius_m)
+    wind_out = _wind.thermal_wind(surf["t_sfc"], water, lat, radius=radius_m,
+                                  period_seconds=period_s, gravity=gravity)
+    moist = _moisture.moisture_budget(
+        wind_out["u"], wind_out["v"], surf["t_sfc"], height_m, water, lat,
+        pressure_pa=PRESSURE_DEFAULT_PA, gravity=gravity, radius=radius_m,
+        steps=STEPS_MOISTURE, dt_seconds=MOISTURE_DT_S)
+    return surf, wind_out, moist
+
+
+def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
+                 lakes=None) -> dict:
+    """Полный климатический конвейер §7.10 на сетке `params.grid`.
+
+    Вход: `params` — `PlanetParams`; `field` — поле высот генератора,
+    узловая сетка (ny+1)×(nx+1) или центры ячеек (ny, nx), строка 0 —
+    север, м; `seed` — сид планеты (WEATHER); `rng_algorithm`
+    — алгоритм ГСЧ репо (§8.6); `lakes` — список озёр гидрологии
+    (`build_water_svg`) для маски воды, None — только океан.
+
+    Выход — словарь стадий и диагностики (см. ключи ниже); канонические
+    артефакты из него пишет `climate.artifacts.write_pipeline_artifacts`.
+    """
+    nx, ny = params.grid
+    height = cell_heights(field, nx, ny)
+    if not np.all(np.isfinite(height)):
+        raise ValueError("field: содержит NaN/inf")
+    lat = _lat_centers(ny)
+    lon = _lon_centers(nx)
+    water = water_mask(field, nx, ny, lakes)
+    radius_m = params.planet_radius_km * 1000.0
+    tilt = float(params.rotation_axis_tilt_deg)
+    period_s = float(params.rotation_period_seconds)
+    gravity = GRAVITY_DEFAULT_MS2
+
+    # 1. INSOLATION: годовое + 12 месячных S̄ (§7.1).
+    insol = _insolation_fields(lat, lon, tilt, bool(params.rotation_tidal_lock))
+
+    # 2–3. ALBEDO × ALBEDO_PASSES + ENERGY_BALANCE (§7.2, §7.3).
+    # Первый проход — без льда: T-затравка +50 °C даёт вес льда ≈ 0 [Г].
+    t_current = np.full((ny, nx), 50.0)
+    chain = None
+    for _pass in range(ALBEDO_PASSES):
+        cloudiness = (_albedo.DEFAULT_CLOUDINESS if chain is None
+                      else chain[2]["cloudiness"])
+        alpha = _albedo.albedo_grid(t_current, water,
+                                    land_albedo=LAND_ALBEDO_DEFAULT,
+                                    cloudiness=cloudiness, smooth=True)
+        t_current = _ebalance.energy_balance(
+            insol["annual"], alpha, water, lat, radius=radius_m,
+            greenhouse_forcing=GREENHOUSE_DEFAULT_WM2,
+            steps=STEPS_ENERGY_BALANCE)
+        # Обновление облачности по цепочке до MOISTURE (кроме последнего
+        # прохода: финальная цепочка считается ниже от итоговой T).
+        if _pass < ALBEDO_PASSES - 1:
+            chain = _chain_to_cloudiness(t_current, height, water, lat,
+                                         radius_m, period_s, gravity)
+
+    # 4. SURFACE_CORRECTIONS от итоговой T (§7.4).
+    surf = _surface.surface_corrections(t_current, height, water, lat,
+                                        radius=radius_m)
+
+    # 5. WIND: годовой ветер по T_sfc (§7.5); ретроградность — знак u/v [Г].
+    wind_out = _wind.thermal_wind(surf["t_sfc"], water, lat, radius=radius_m,
+                                  period_seconds=period_s, gravity=gravity)
+    sign = -1.0 if params.rotation_retrograde else 1.0
+    if sign < 0.0:
+        wind_out["u"] = wind_out["u"] * sign
+        wind_out["v"] = wind_out["v"] * sign
+
+    # Месячные ветра: thermal_wind по каждому месячному T (решение 3 [Г]).
+    u_month = []
+    v_month = []
+    for m in range(12):
+        month_wind = _wind.thermal_wind(surf["t_month"][m], water, lat,
+                                        radius=radius_m,
+                                        period_seconds=period_s,
+                                        gravity=gravity)
+        u_month.append(month_wind["u"] * sign)
+        v_month.append(month_wind["v"] * sign)
+    wind_month = (np.stack(u_month), np.stack(v_month))
+
+    # 6. MOISTURE: годовые P/E по годовому ветру (§7.6).
+    moist = _moisture.moisture_budget(
+        wind_out["u"], wind_out["v"], surf["t_sfc"], height, water, lat,
+        pressure_pa=PRESSURE_DEFAULT_PA, gravity=gravity, radius=radius_m,
+        steps=STEPS_MOISTURE, dt_seconds=MOISTURE_DT_S)
+
+    # 7. OCEAN: течения; E − P подключается при интеграции (решение 4 [Г]).
+    #    Ставка мм/год → накопленная за прогон MOISTURE масса, кг/м²:
+    #    (evap − precip)·(время прогона/год); мм ≡ кг/м² воды.
+    run_seconds = STEPS_MOISTURE * MOISTURE_DT_S
+    e_minus_p = ((moist["evap_mm_year"] - moist["precip_mm_year"])
+                 * run_seconds / _moisture.YEAR_S)
+    ocean_out = _ocean.ocean_circulation(
+        wind_out["u"], wind_out["v"], surf["t_sfc"], water, lat,
+        height_m=height, radius=radius_m, steps=STEPS_OCEAN,
+        salinity_ppt=SALINITY_DEFAULT_PPT, e_minus_p_kgm2=e_minus_p)
+
+    # 8. CLASSIFY: Кёппен/биомы по месячным T и P (§7.8); месячный P —
+    #    климатология по весам e_s(T_month), решение 2 [Г].
+    precip_month = _classify.monthly_precip_climatology(
+        moist["precip_mm_year"], surf["t_month"])
+    cls = _classify.classify(surf["t_month"], moist["precip_mm_year"], lat,
+                             insol["monthly"], precip_month=precip_month)
+
+    # 9. WEATHER: модель из месячных полей; sample в оффлайн-прогоне не
+    #    вызывается — в кэш идут поля (§7.9).
+    model = _weather.build_weather_model(
+        lat, water, surf, moist, seed,
+        wind_month=wind_month, period_seconds=period_s,
+        pressure_pa=PRESSURE_DEFAULT_PA, radius=radius_m, gravity=gravity,
+        rng_algorithm=rng_algorithm)
+
+    speed = np.hypot(wind_out["u"], wind_out["v"])
+    groups = {letter: int(np.count_nonzero(cls["koppen"] >> 5 == code))
+              for letter, code in _classify.KOPPEN_GROUPS.items()}
+    diagnostics = {
+        "grid": [nx, ny],
+        "albedoPasses": ALBEDO_PASSES,
+        "steps": {"energyBalance": STEPS_ENERGY_BALANCE,
+                  "moisture": STEPS_MOISTURE,
+                  "moistureDtS": MOISTURE_DT_S,
+                  "ocean": STEPS_OCEAN},
+        "constants": {
+            "s0Wm2": S0_DEFAULT_WM2,
+            "tiltDeg": tilt,
+            "periodSeconds": period_s,
+            "eccentricity": ECCENTRICITY_DEFAULT,
+            "greenhouseForcingWm2": GREENHOUSE_DEFAULT_WM2,
+            "pressurePa": PRESSURE_DEFAULT_PA,
+            "gravityMs2": gravity,
+            "salinityPpt": SALINITY_DEFAULT_PPT,
+            "landAlbedo": LAND_ALBEDO_DEFAULT,
+            "radiusKm": float(params.planet_radius_km),
+            "tidalLock": bool(params.rotation_tidal_lock),
+            "retrograde": bool(params.rotation_retrograde),
+        },
+        "waterBalance": {"balanceRatio": float(moist["balance_ratio"]),
+                         "evapScale": float(moist["evap_scale"])},
+        "wind": {"clippedCells": int(wind_out["clipped_cells"]),
+                 "maxSpeedMS": round(float(speed.max()), 3)},
+        "ocean": {"currentKinds": {int(k): int(np.count_nonzero(
+            ocean_out["current_kind"] == k))
+            for k in np.unique(ocean_out["current_kind"])}},
+        "thermalEquatorLat": float(cls["thermal_equator_lat"]),
+        "koppenGroups": groups,
+        "biomes": {str(_classify.biome_name(int(biome_id))):
+                   int(np.count_nonzero(cls["biome_id"] == biome_id))
+                   for biome_id in np.unique(cls["biome_id"])},
+    }
+    return {
+        "version": PIPELINE_VERSION,
+        "config": diagnostics["constants"],
+        "diagnostics": diagnostics,
+        "lat": lat, "lon": lon, "ny": ny, "nx": nx,
+        "height_m": height, "is_water": water,
+        "insolation": insol, "temperature_c": t_current,
+        "surface": surf, "wind": wind_out, "wind_month": wind_month,
+        "moisture": moist, "ocean": ocean_out, "classify": cls,
+        "precip_month": precip_month, "weather_model": model,
+    }
+
+
+# ── кэш климата для архивного превью ────────────────────────────────────────
+
+def _resample_bilinear(field2d: np.ndarray, cny: int, cnx: int) -> np.ndarray:
+    """Пересэмплирование (ny, nx) → (cny, cnx): билинейно, lon замкнут,
+    широта зажата (крайние строки повторяются) [Г]."""
+    src = np.asarray(field2d, dtype=float)
+    ny, nx = src.shape
+    fy = (np.arange(cny, dtype=float) + 0.5) * ny / cny - 0.5
+    fx = (np.arange(cnx, dtype=float) + 0.5) * nx / cnx - 0.5
+    fy = np.clip(fy, 0.0, ny - 1.0)
+    j0 = np.floor(fy).astype(np.int64)
+    i0 = np.floor(fx).astype(np.int64)
+    aj = (fy - j0)[:, None]
+    ai = (fx - i0)[None, :]
+    j1 = np.minimum(j0 + 1, ny - 1)
+    i1 = (i0 + 1) % nx
+    i0m = i0 % nx
+    f00 = src[np.ix_(j0, i0m)]
+    f10 = src[np.ix_(j1, i0m)]
+    f01 = src[np.ix_(j0, i1)]
+    f11 = src[np.ix_(j1, i1)]
+    return ((1.0 - aj) * (1.0 - ai) * f00 + aj * (1.0 - ai) * f10
+            + (1.0 - aj) * ai * f01 + aj * ai * f11)
+
+
+def _resample_nearest(field2d: np.ndarray, cny: int, cnx: int) -> np.ndarray:
+    """Пересэмплирование ближайшим соседом (для категорий u8) [Г]."""
+    src = np.asarray(field2d)
+    ny, nx = src.shape
+    j = np.clip(((np.arange(cny, dtype=float) + 0.5) * ny / cny).astype(np.int64),
+                0, ny - 1)
+    i = ((np.arange(cnx, dtype=float) + 0.5) * nx / cnx).astype(np.int64) % nx
+    return src[np.ix_(j, i)]
+
+
+def cache_climate_fields(out: dict, seed: int, rng_algorithm: str) -> dict:
+    """Поля конвейера для `cache.pkl`: сетка 1°, float32/u8 [Г].
+
+    Архивное превью строит из них `WeatherModel` без пересчёта мира.
+    """
+    cny, cnx = CACHE_GRID[1], CACHE_GRID[0]
+    monthly = out["precip_month"]
+    return {
+        "version": out["version"],
+        "grid": [out["nx"], out["ny"]],
+        "cacheGrid": [cnx, cny],
+        "lat": out["lat"][_resample_rows(out["ny"], cny)].astype(np.float32),
+        "periodSeconds": out["config"]["periodSeconds"],
+        "radiusM": out["config"]["radiusKm"] * 1000.0,
+        "pressurePa": out["config"]["pressurePa"],
+        "gravityMs2": out["config"]["gravityMs2"],
+        "seed": int(seed),
+        "rng": rng_algorithm,
+        "isWater": _resample_nearest(out["is_water"], cny, cnx),
+        "fC": _resample_bilinear(out["surface"]["f_c"], cny, cnx).astype(np.float32),
+        "cloudiness": _resample_bilinear(out["moisture"]["cloudiness"],
+                                         cny, cnx).astype(np.float32),
+        "wMm": _resample_bilinear(out["moisture"]["w"], cny, cnx).astype(np.float32),
+        "tMonth": np.stack([
+            _resample_bilinear(out["surface"]["t_month"][m], cny, cnx)
+            for m in range(12)]).astype(np.float32),
+        "pMonthMm": np.stack([
+            _resample_bilinear(monthly[m], cny, cnx)
+            for m in range(12)]).astype(np.float32),
+        "uMonth": np.stack([
+            _resample_bilinear(out["wind_month"][0][m], cny, cnx)
+            for m in range(12)]).astype(np.float32),
+        "vMonth": np.stack([
+            _resample_bilinear(out["wind_month"][1][m], cny, cnx)
+            for m in range(12)]).astype(np.float32),
+        "koppen": _resample_nearest(out["classify"]["koppen"], cny, cnx),
+        "biomeId": _resample_nearest(out["classify"]["biome_id"], cny, cnx),
+        "aridity": _resample_nearest(out["classify"]["aridity"], cny, cnx),
+    }
+
+
+def _resample_rows(ny: int, cny: int) -> np.ndarray:
+    """Индексы строк исходной сетки для кэша (край — зажим)."""
+    return np.clip(((np.arange(cny, dtype=float) + 0.5) * ny / cny
+                    ).astype(np.int64), 0, ny - 1)

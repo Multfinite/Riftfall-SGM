@@ -34,11 +34,11 @@ from .hillshade import (
 )
 from .preview import plate_png, write_png
 from .spin import write_spin_json
-from .temperature import (CLIMATE_MONTHS, cont_from_labels,
-                          write_temperature_artifacts)
+from .temperature import CLIMATE_MONTHS
 from .palette import palette_from_params
 from .velocity import write_velocity_artifacts
-from .wind import write_wind_artifacts
+from .climate.pipeline import cache_climate_fields, run_pipeline
+from .climate.artifacts import write_pipeline_artifacts
 from .overlays import write_overlays
 from .rng import DEFAULT_ALGORITHM, algorithms
 from .torus import area, point_in_polygon
@@ -324,22 +324,6 @@ def coast_lines_from_geojson(path: Path) -> list:
     return lines
 
 
-def write_climate_artifacts(maps: Path, params: PlanetParams, spin_data: dict,
-                            field, nx: int, ny: int, cont) -> tuple:
-    """Климат MVP: ветер-стаб + годовая температура EBM.
-
-    Возвращает `(wind_block, temp_block, layers)`: блоки для
-    `report["windField"]`/`report["temperatureField"]` и записи манифеста
-    для `write_overlays(..., extra=layers)`. `cont` — континентальность
-    сетки (ny+1)x(nx+1) или None (без поправки).
-    """
-    wind_block, wind_layers = write_wind_artifacts(
-        maps, spin_data, palette_from_params(params))
-    temp_block, temp_layer = write_temperature_artifacts(
-        maps, params, field, nx, ny, cont)
-    return wind_block, temp_block, wind_layers + [temp_layer]
-
-
 def climate_months_block() -> dict:
     """Месяцы климата [А] (SW-0034): астрономические секторы + календарь."""
     return {"months": dict(CLIMATE_MONTHS)}
@@ -622,12 +606,16 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
     report["velocityField"] = write_velocity_artifacts(
         maps, spin_data, params.planet_radius_km,
         palette_from_params(params))
-    # Климат MVP: ветер-стаб (сетка + стрелки) и годовая температура (EBM).
-    wind_block, temp_block, climate_layers = write_climate_artifacts(
-        maps, params, spin_data, field, nx, ny, extras.get("contGrid"))
+    # Климат §7: полный конвейер (CLIMATE-07) вместо MVP. Порядок стадий —
+    # таблица §7.10; канонические артефакты деривируются из новых полей.
+    climate = run_pipeline(params, field, seed, rng_algorithm=algorithm,
+                           lakes=lakes)
+    wind_block, temp_block, climate_layers = write_pipeline_artifacts(
+        maps, params, climate, palette_from_params(params))
     report["windField"] = wind_block
     report["temperatureField"] = temp_block
     report["climate"] = climate_months_block()
+    report["climatePipeline"] = climate["diagnostics"]
     report["overlays"] = write_overlays(maps, report.get("seed", "?"),
                                         report.get("rng", "?"),
                                         extra=climate_layers)
@@ -656,6 +644,9 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
                 "relief": list(params.relief_texture),
                 "plates": list(params.plate_texture),
             },
+            # Поля конвейера климата (CLIMATE-07): по ним архивное превью
+            # строит WeatherModel без пересчёта мира (сетка 1°, float32).
+            "climate": cache_climate_fields(climate, seed, algorithm),
         }, handle, protocol=4)
     return report
 

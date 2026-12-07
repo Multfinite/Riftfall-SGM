@@ -139,7 +139,10 @@ def main() -> int:
     code = int(res["koppen"][0, 0])
     check("EF: T_max <= 0 -> EF", classify.koppen_str(code) == "EF",
           f"code={code} str={classify.koppen_str(code)}")
-    check("EF: биом PolarIce (id 12)", int(res["biome_id"][0, 0]) == 12,
+    # Нормированная метрика (T/50 K, P/3000 мм [А владельца]): -8 °C
+    # ближе к опорной точке тундры (-4, 150), чем полярного льда (-16, 100).
+    check("EF: биом Tundra (id 11) по нормированной метрике",
+          int(res["biome_id"][0, 0]) == 11,
           f"biome={res['biome_id'][0, 0]}")
 
     # --- 8. Порог сухости спеки: зимне-доминантные осадки -> P_th = 2·MAT ---

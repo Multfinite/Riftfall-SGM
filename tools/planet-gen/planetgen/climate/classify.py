@@ -54,6 +54,9 @@
     континентальности.
 12. Дырка T_max=0 (ET/EF): T_max=0 разрешается в EF
     недокументированно; конвенция: ET при t_max>0, EF иначе.
+13. Метрика ближайшей точки биома - евклидова по нормированным осям
+    T/BIOME_T_SCALE_K и P/BIOME_P_SCALE_MM (решение владельца,
+    07.12.2026): сырые К и мм несоизмеримы, без нормировки P доминирует.
 
 Стадия - чистая функция от входов (§8.1).
 """
@@ -136,6 +139,8 @@ WHITTAKER_BIOMES = [
 ]
 
 _TINY = 1.0e-9
+BIOME_T_SCALE_K = 50.0     # нормировка оси T метрики биомов [А владельца]
+BIOME_P_SCALE_MM = 3000.0  # нормировка оси P метрики биомов [А владельца]
 
 
 def koppen_str(code: int) -> str:
@@ -196,13 +201,18 @@ def _smooth_stack(field: np.ndarray) -> np.ndarray:
 
 def _nearest_biome(t_year: np.ndarray, p_year: np.ndarray,
                    biomes: list[dict]) -> np.ndarray:
-    """Ближайшая точка (T, P) [§7.8.4]; ties -> меньший id."""
+    """Ближайшая точка (T, P) [§7.8.4]; ties -> меньший id.
+
+    Оси нормированы (решение 13 [Г]): T/BIOME_T_SCALE_K, P/BIOME_P_SCALE_MM.
+    """
     best = np.zeros(np.broadcast(t_year, p_year).shape, dtype=np.uint8)
     best_d = np.full(best.shape, np.inf)
     for biome in sorted(biomes, key=lambda b: int(b["id"])):
         bid = int(biome["id"])
         for t_ref, p_ref in biome["points"]:
-            d = (t_year - float(t_ref)) ** 2 + (p_year - float(p_ref)) ** 2
+            dt = (t_year - float(t_ref)) / BIOME_T_SCALE_K
+            dp = (p_year - float(p_ref)) / BIOME_P_SCALE_MM
+            d = dt * dt + dp * dp
             closer = d < best_d - _TINY
             best = np.where(closer, bid, best)
             best_d = np.where(closer, d, best_d)
