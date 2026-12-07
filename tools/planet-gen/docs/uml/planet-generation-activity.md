@@ -10,7 +10,7 @@ updated: "2026-12-07"
 question: "Как устроен алгоритм генерации всех карт и что за чем идёт"
 reader: "Разработчик planet-gen / СГМ; владелец"
 notation: "Mermaid flowchart (activity-стиль), текст рядом с документом"
-source: "tools/planet-gen/planetgen/cli.py (generate, main), ALGORITHMS.md §1, docs/climate-spec7-plan.md; срез HEAD f62d21c, ветка agent/climate-spec7"
+source: "tools/planet-gen/planetgen/cli.py (generate, main), ALGORITHMS.md §1, docs/climate-spec7-plan.md; срез HEAD 21b5b35, ветка agent/climate-spec7"
 ---
 
 # Порядок генерации карт планеты
@@ -41,8 +41,8 @@ flowchart TD
     PLUGINS --> CLAMP
 
     subgraph VECTOR ["2. Векторная основа"]
-        CLAMP["vector.clamp_latitudes<br/>(обрезка полей ±85°)"]
-        CLAMP --> COAST["coastlines: маршевые квадраты<br/>+ Дуглас—Пекер"]
+        CLAMP["vector.clamp_latitudes<br/>(no-op: дефолт — полная сфера ±90°;<br/>обрезка только по флагу<br/>vectorLatClampDeg<90)"]
+        CLAMP --> COAST["coastlines: маршевые квадраты<br/>+ Дуглас—Пекер (полная сфера)"]
     end
 
     subgraph SVGMAPS ["3. SVG-карты"]
@@ -127,4 +127,5 @@ flowchart TD
 | `--dump-params` | флаг CLI | печать параметров → выход |
 | `--preview-only` | флаг CLI | заглушка-перенаправление в архив |
 | `band_geometry` | параметр | изолинии (по умолчанию) / прямоугольники ячеек (режим сравнения) |
+| `vector_lat_clamp_deg` | параметр | 90 (дефолт, полная сфера, no-op) / <90 (обрезка для старых потребителей) |
 | плагины | наличие в манифесте | применяются внутри `solve_planet` до всех карт |
