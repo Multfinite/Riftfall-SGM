@@ -175,8 +175,15 @@ def _insolation_fields(lat: np.ndarray, lon: np.ndarray, tilt: float,
 def _chain_to_cloudiness(temperature_c: np.ndarray, height_m: np.ndarray,
                          water: np.ndarray, lat: np.ndarray,
                          radius_m: float, period_s: float,
-                         gravity: float) -> tuple:
-    """Цепочка SURFACE→WIND→MOISTURE от текущей T EBM: облачность итерации."""
+                         gravity: float, *,
+                         moisture_checkpoint_every: int = 0,
+                         moisture_step_callback=None) -> tuple:
+    """Цепочка SURFACE→WIND→MOISTURE от текущей T EBM: облачность итерации.
+
+    Используется в первом albedo-проходе для получения cloudiness
+    (обратная связь §7.2, «облачность из прошлой итерации»). Полный
+    прогон moisture здесь обязателен для численной идентичности 7276cb6.
+    """
     surf = _surface.surface_corrections(temperature_c, height_m, water, lat,
                                         radius=radius_m)
     wind_out = _wind.thermal_wind(surf["t_sfc"], water, lat, radius=radius_m,
@@ -184,7 +191,9 @@ def _chain_to_cloudiness(temperature_c: np.ndarray, height_m: np.ndarray,
     moist = _moisture.moisture_budget(
         wind_out["u"], wind_out["v"], surf["t_sfc"], height_m, water, lat,
         pressure_pa=PRESSURE_DEFAULT_PA, gravity=gravity, radius=radius_m,
-        steps=STEPS_MOISTURE, dt_seconds=MOISTURE_DT_S)
+        steps=STEPS_MOISTURE, dt_seconds=MOISTURE_DT_S,
+        checkpoint_every=moisture_checkpoint_every,
+        step_callback=moisture_step_callback)
     return surf, wind_out, moist
 
 
@@ -316,20 +325,19 @@ def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
 
     # 2–3. ALBEDO × ALBEDO_PASSES + ENERGY_BALANCE (§7.2, §7.3).
     # Первый проход — без льда: T-затравка +50 °C даёт вес льда ≈ 0 [Г].
-    # 2-3. ALBEDO + ALBEDO_PASSES + ENERGY_BALANCE (S7.2, S7.3).
+    # Между проходами облачность обновляется по выходу MOISTURE от текущей
+    # температуры (обратная связь §7.2). Для численной идентичности 7276cb6
+    # prepass moisture выполняется полностью (2 полных moisture-прогона).
     _t = _pst("albedo_ebalance", steps=ALBEDO_PASSES)
     try:
-        # Старт: изотерма +50 C (default cloudiness for both passes).
-        # D3: один проход moisture (после финального EB), а не два.
-        # Cloudiness-feedback для albedo убран: оба прохода используют
-        # DEFAULT_CLOUDINESS (как и первый проход раньше). Это ускоряет
-        # прогон в ~2x по moisture при сохранении параметров/версий.
         t_current = np.full((ny, nx), 50.0)
+        chain = None
         for _pass in range(ALBEDO_PASSES):
+            cloudiness = (_albedo.DEFAULT_CLOUDINESS if chain is None
+                          else chain[2]["cloudiness"])
             alpha = _albedo.albedo_grid(t_current, water,
                                         land_albedo=LAND_ALBEDO_DEFAULT,
-                                        cloudiness=_albedo.DEFAULT_CLOUDINESS,
-                                        smooth=True)
+                                        cloudiness=cloudiness, smooth=True)
             t_current = _ebalance.energy_balance(
                 insol["annual"], alpha, water, lat, radius=radius_m,
                 greenhouse_forcing=GREENHOUSE_DEFAULT_WM2,
@@ -341,13 +349,26 @@ def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
                     reporter.stage_step("climate.albedo_ebalance", step=_pass + 1, steps=ALBEDO_PASSES)
                 except Exception:
                     pass
-
+            # Обновление облачности по цепочке до MOISTURE (кроме последнего
+            # прохода: финальная цепочка считается ниже от итоговой T).
+            if _pass < ALBEDO_PASSES - 1:
+                _t_pre = _pst("moisture_prepass", steps=STEPS_MOISTURE)
+                try:
+                    chain = _chain_to_cloudiness(
+                        t_current, height, water, lat,
+                        radius_m, period_s, gravity,
+                        moisture_checkpoint_every=checkpoint_every,
+                        moisture_step_callback=_step_cb("moisture_prepass") if checkpoint_every > 0 else None)
+                    _pok("moisture_prepass", _t_pre)
+                except Exception as _e:
+                    _pfail("moisture_prepass", _e)
+                    raise
         _pok("albedo_ebalance", _t)
     except Exception as _e:
         _pfail("albedo_ebalance", _e)
         raise
 
-    # 4-6. SURFACE/WIND/MOISTURE по итоговой T (один проход).
+    # 4. SURFACE_CORRECTIONS от итоговой T (§7.4).
     _t = _pst("surface")
     try:
         surf = _surface.surface_corrections(t_current, height, water, lat,
@@ -356,6 +377,8 @@ def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
     except Exception as _e:
         _pfail("surface", _e)
         raise
+
+    # 5. WIND: годовой ветер по T_sfc (§7.5); ретроградность — знак u/v [Г].
     _t = _pst("wind")
     try:
         wind_out = _wind.thermal_wind(surf["t_sfc"], water, lat, radius=radius_m,
@@ -365,7 +388,7 @@ def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
             wind_out["u"] = wind_out["u"] * sign
             wind_out["v"] = wind_out["v"] * sign
 
-        # Месячный ветер: thermal_wind по месячной температуре (решение 3 [Г]).
+        # Месячные ветра: thermal_wind по каждому месячному T (решение 3 [Г]).
         u_month = []
         v_month = []
         for m in range(12):
@@ -381,7 +404,7 @@ def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
         _pfail("wind", _e)
         raise
 
-    # 6. MOISTURE: бюджет P/E по годовым полям (S7.6).
+    # 6. MOISTURE: годовые P/E по годовому ветру (§7.6).
     _t = _pst("moisture", steps=STEPS_MOISTURE)
     try:
         moist = _moisture.moisture_budget(
