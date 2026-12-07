@@ -248,8 +248,6 @@ def _geostrophic_step(Z: np.ndarray, is_water: np.ndarray, lat_deg: np.ndarray,
             CORIOLIS_FLOOR_DEG)))
         ug = -(gravity / f[:, None]) * dZ_dy * w[:, None]
         vg = (gravity / f[:, None]) * dZ_dx * w[:, None]
-        ug = -(gravity / f[:, None]) * dZ_dy * w[:, None]
-        vg = (gravity / f[:, None]) * dZ_dx * w[:, None]
         # Поворот к низкому давлению на β (Экман): в северном полушарии
         # низкое давление слева от геострофического ветра → поворот против
         # часовой стрелки на +β; в южном — по часовой на −β.
