@@ -39,6 +39,7 @@ from .palette import palette_from_params
 from .velocity import write_velocity_artifacts
 from .climate.pipeline import cache_climate_fields, run_pipeline
 from .climate.artifacts import write_pipeline_artifacts
+from . import field_export
 from .overlays import write_overlays
 from .rng import DEFAULT_ALGORITHM, algorithms
 from .torus import area, point_in_polygon
@@ -394,7 +395,9 @@ def polar_profile(field, nx: int, ny: int, limit_deg: float,
 
 def generate(seed: int, out_dir: Path, params: PlanetParams,
              width: float = DEFAULT_WIDTH, height: float = DEFAULT_HEIGHT,
-             algorithm: str = DEFAULT_ALGORITHM) -> dict:
+             algorithm: str = DEFAULT_ALGORITHM,
+             export_fields: str = "annual",
+             field_format: str = "json") -> dict:
     params.validate()
     extras: dict = {}
     plates, field = solve_planet(seed, width, height, params, algorithm, extras)
@@ -619,6 +622,20 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
     report["overlays"] = write_overlays(maps, report.get("seed", "?"),
                                         report.get("rng", "?"),
                                         extra=climate_layers)
+    # Экспорт климатических полей (planet.field/1): после конвейера, до cache.pkl.
+    # `none` — без экспорта, но блок `fields` в отчёте фиксирует выбранный набор.
+    fields_block: list[dict] = []
+    if export_fields and export_fields != "none":
+        ctx = field_export.FieldContext(
+            climate, params, field, seed, rng_algorithm=algorithm)
+        written: list[dict] = []
+        for field_id, doc in field_export.export_field_documents(ctx, export_fields):
+            filename = field_export.field_filename(field_id, ctx.epoch, field_format)
+            entry = field_export.write_field_document(
+                maps / field_export.FIELD_DIRECTORY / filename, doc, field_format)
+            written.append(entry)
+        fields_block = field_export.build_fields_block(written)
+    report["fields"] = fields_block
     (out_dir / "report.json").write_text(
         json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n"
     )
@@ -717,6 +734,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--noise", type=float, default=900.0, help="амплитуда шума, метры")
     parser.add_argument("--grid", type=int, nargs=2, default=[1440, 720], metavar=("NX", "NY"),
                         help="разрешение сетки расчёта (не свойство планеты)")
+    parser.add_argument("--export-fields", choices=["annual", "all", "none"], default="annual",
+                        help="экспортируемые климатические поля: годовой набор annual, все (включая месячные) all, без экспорта none; default: annual")
+    parser.add_argument("--field-format", choices=["json", "yaml"], default="json",
+                        help="формат экспортного файла поля: json (default) или yaml")
     parser.add_argument("--band-step", type=float, default=250.0, help="шаг поясов высот, метры")
     parser.add_argument("--plugins", default="plugins", metavar="DIR",
                         help="каталог плагинов рельефа (.py и .dll/.so)")
@@ -779,7 +800,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.preview_only:
         return render_preview_only(Path(args.out), params)
 
-    report = generate(seed, Path(args.out), params, args.width, args.height, args.rng)
+    report = generate(seed, Path(args.out), params, args.width, args.height, args.rng,
+                     export_fields=args.export_fields, field_format=args.field_format)
     check = report["coverage"]
     print(f"сид {report['seed']} ({report['rng']}): плит {len(report['plates'])}, "
           f"площадь {report['areaFraction']:.6f} от карты")

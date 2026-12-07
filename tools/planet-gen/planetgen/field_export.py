@@ -1,0 +1,372 @@
+"""Экспорт скалярных и векторных климатических полей в формат `planet.field/1`.
+
+Источник формата — `docs/field-export-format.md` (id `tools.planet_gen.spec.field-export`):
+схема `planet.field/1`, реестр полей §3, CLI §4, покрытие/зажим §5, проверки F1–F6.
+
+Реестр полей живёт в спецификации, а не в коде: этот модуль только потребляет
+поля конвейера и сериализует их в документ. Значения берутся из выхода
+`planetgen.climate.pipeline.run_pipeline` (CLIMATE-07); климатический конвейер
+сам не изменяется — экспорт работает поверх его результата.
+
+Документ:
+
+```json
+{
+  "schema": "planet.field/1",
+  "fieldId": "wind.annual",
+  "kind": "vector",
+  "grid": {"nx": 720, "ny": 360, "spacingDeg": 0.5, "originLon": -180.0,
+           "originLat": 90.0, "coverage": "sphere"},
+  "units": "m/s",
+  "dtype": "float32",
+  "precision": "repr",
+  "provenance": {"seed": "0x5eed", "rng": "pcg32", "climateVersion": 1,
+                 "producer": "planetgen.cli", "inputsDigest": "sha256:…",
+                 "epoch": "0x5eed@c1"},
+  "data": {"u": [[…ny…], …], "v": [[…], …]}
+}
+```
+
+Скаляр — `data: {"v": [[…], …]}`; вектор — компоненты `u`/`v` (u — восток,
+v — север; скорость = hypot(u, v)).
+
+Правила сериализации (см. §2 спецификации):
+
+1. `data` — строго `[ny][nx]`; значения — числа JSON с `repr()`-точностью
+   (IEEE-754 round-trip), без `null` и без округления при печати;
+2. порядок обхода фиксирован: строка сверху вниз (+90 → −90), столбец слева
+   направо (−180 → +180);
+3. JSON-ключи печатаются в фиксированном порядке (словарь строится в порядке
+   спецификации, `sort_keys` не используется);
+4. `.yaml` — та же структура без якорей и алиасов (`yaml.safe_dump`,
+   `sort_keys=False`); без PyYAML — честная ошибка, не тихий откат к JSON.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+
+import numpy as np
+
+from .climate import CLIMATE_VERSION
+from .climate.pipeline import PIPELINE_VERSION
+from .overlays import _sha256_file
+
+FIELD_SCHEMA = "planet.field/1"
+DEFAULT_FIELD_FORMAT = "json"
+FIELD_DIRECTORY = "fields"
+PRODUCER = "planetgen.cli"
+SCALAR_VALUE_KEY = "v"
+VECTOR_U_KEY = "u"
+VECTOR_V_KEY = "v"
+DTYPE = "float32"
+PRECISION = "repr"
+
+
+# ── реестр полей (спецификация §3: источник реестра — документ, не код) ─────
+
+def _month_entries(prefix: str, kind: str, units: str, source: str) -> list[dict]:
+    return [
+        {"fieldId": f"{prefix}.{month}", "kind": kind, "units": units,
+         "source": source, "scope": "months", "month": month}
+        for month in range(1, 13)
+    ]
+
+
+FIELD_REGISTRY: list[dict] = [
+    {"fieldId": "relief.height", "kind": "scalar", "units": "m",
+     "source": "SOURCE", "scope": "always"},
+    {"fieldId": "temperature.annual", "kind": "scalar", "units": "degC",
+     "source": "ENERGY_BALANCE->SURFACE_CORRECTIONS", "scope": "always"},
+    *_month_entries("temperature.month", "scalar", "degC", "SURFACE_CORRECTIONS"),
+    {"fieldId": "albedo.annual", "kind": "scalar", "units": "1",
+     "source": "ALBEDO", "scope": "always"},
+    {"fieldId": "precipitation.annual", "kind": "scalar", "units": "mm/year",
+     "source": "MOISTURE", "scope": "always"},
+    *_month_entries("precipitation.month", "scalar", "mm", "MOISTURE"),
+    {"fieldId": "evaporation.annual", "kind": "scalar", "units": "mm/year",
+     "source": "MOISTURE", "scope": "always"},
+    {"fieldId": "moisture.W.annual", "kind": "scalar", "units": "mm",
+     "source": "MOISTURE", "scope": "always"},
+    {"fieldId": "cloudiness.annual", "kind": "scalar", "units": "1",
+     "source": "MOISTURE", "scope": "always"},
+    {"fieldId": "wind.annual", "kind": "vector", "units": "m/s",
+     "source": "WIND", "scope": "always"},
+    *_month_entries("wind.month", "vector", "m/s", "WIND"),
+    {"fieldId": "currents.annual", "kind": "vector", "units": "m/s",
+     "source": "OCEAN", "scope": "always"},
+    {"fieldId": "currents.tAnomaly", "kind": "scalar", "units": "degC",
+     "source": "OCEAN", "scope": "always"},
+    {"fieldId": "spin.velocity", "kind": "vector", "units": "m/s",
+     "source": "VELOCITY", "scope": "always"},
+]
+
+
+def registry_entry(field_id: str) -> dict:
+    """Запись реестра §3; неизвестный fieldId — ошибка (F4), не тихий пропуск."""
+    for entry in FIELD_REGISTRY:
+        if entry["fieldId"] == field_id:
+            return entry
+    raise ValueError(f"unknown fieldId: {field_id!r}; зарегистрированы: "
+                     f"{', '.join(e['fieldId'] for e in FIELD_REGISTRY)}")
+
+
+def select_field_ids(selection: str) -> list[str]:
+    """`annual` — годовые поля реестра; `all` — все (включая месячные); `none` — []."""
+    if selection == "none":
+        return []
+    if selection == "annual":
+        return [e["fieldId"] for e in FIELD_REGISTRY if e["scope"] == "always"]
+    if selection == "all":
+        return [e["fieldId"] for e in FIELD_REGISTRY]
+    raise ValueError(f"export-fields: ожидается annual|all|none, получено {selection!r}")
+
+
+# ── контекст экспорта ───────────────────────────────────────────────────────
+
+
+class FieldContext:
+    """Входные данные экспорта поля из прогона конвейера."""
+
+    def __init__(self, climate: dict, params, field, seed: int,
+                 rng_algorithm: str = "pcg32"):
+        self.climate = climate
+        self.params = params
+        self.field = field
+        self.seed = int(seed)
+        self.rng_algorithm = rng_algorithm
+        self.nx, self.ny = int(climate["nx"]), int(climate["ny"])
+        self.height_m = climate["height_m"]
+        self.water = climate["is_water"]
+        self.lat = climate["lat"]
+        self.seed_text = f"{self.seed:#x}"
+        self.epoch = f"{self.seed:#x}@c{PIPELINE_VERSION}"
+        self.coverage = ("sphere" if float(params.vector_lat_clamp_deg) >= 90.0
+                         else "clamped")
+        payload = json.dumps(
+            {"seed": int(seed), "rng": rng_algorithm, "climateVersion": CLIMATE_VERSION,
+             "grid": [self.nx, self.ny]},
+            sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+        )
+        self.inputs_digest = "sha256:" + hashlib.sha256(
+            payload.encode("utf-8")).hexdigest()
+
+    def _month_index(self, field_id: str) -> int:
+        month = int(str(field_id).rsplit(".", 1)[1])
+        if not 1 <= month <= 12:
+            raise ValueError(f"month: номер месяца должен быть в 1..12, есть {month}")
+        return month - 1
+
+
+# ── источники значений ──────────────────────────────────────────────────────
+
+
+def _effective_albedo(ctx: FieldContext) -> np.ndarray:
+    """Эффективный альбедо по стадии ALBEDO из финального состояния конвейера.
+
+    Применяется та же цепочка стадии (α_sfc → сглаживание 3×3 → α_eff с
+    облачностью), что и конвейер: поля передаются явно, пересчётов конвейера
+    не повторяется.
+    """
+    from .climate import albedo as _albedo
+
+    temperature = np.asarray(ctx.climate["temperature_c"], dtype=float)
+    land_albedo = float(_albedo.ALBEDO_LAND_DEFAULT)
+    cloudiness = np.asarray(ctx.climate["moisture"]["cloudiness"], dtype=float)
+    alpha_sfc = _albedo.surface_albedo(temperature, ctx.water, land_albedo)
+    alpha = _albedo.smooth3x3(alpha_sfc)
+    return _albedo.effective_albedo(alpha, cloudiness)
+
+
+def _spin_velocity_pair(ctx: FieldContext) -> tuple[np.ndarray, np.ndarray]:
+    """Течения жёсткого вращения v = ω×r на центрах ячеек сетки (ny, nx)."""
+    from .velocity import velocity_at
+
+    spin = {
+        "periodSeconds": float(ctx.params.rotation_period_seconds),
+        "axisTiltDeg": float(ctx.params.rotation_axis_tilt_deg),
+        "axisAzimuthDeg": float(ctx.params.rotation_axis_azimuth_deg),
+        "retrograde": bool(ctx.params.rotation_retrograde),
+    }
+    radius_km = float(ctx.params.planet_radius_km)
+    ny, nx = ctx.ny, ctx.nx
+    u = np.zeros((ny, nx), dtype=float)
+    v = np.zeros((ny, nx), dtype=float)
+    for j in range(ny):
+        lat = 90.0 - 180.0 * (j + 0.5) / ny
+        for i in range(nx):
+            lon = -180.0 + 360.0 * (i + 0.5) / nx
+            uu, vv, _speed = velocity_at(lon, lat, spin, radius_km)
+            u[j, i] = uu
+            v[j, i] = vv
+    return u, v
+
+
+def _field_source(ctx: FieldContext, field_id: str) -> tuple[str, object]:
+    """Возвращает (kind, значения): скаляр — ndarray (ny, nx), вектор — (u, v)."""
+    climate = ctx.climate
+    if field_id == "relief.height":
+        return "scalar", np.asarray(ctx.height_m, dtype=float)
+    if field_id == "temperature.annual":
+        return "scalar", np.asarray(climate["surface"]["t_sfc"], dtype=float)
+    if field_id.startswith("temperature.month."):
+        return "scalar", np.asarray(climate["surface"]["t_month"][ctx._month_index(field_id)], dtype=float)
+    if field_id == "albedo.annual":
+        return "scalar", _effective_albedo(ctx)
+    if field_id == "precipitation.annual":
+        return "scalar", np.asarray(climate["moisture"]["precip_mm_year"], dtype=float)
+    if field_id.startswith("precipitation.month."):
+        return "scalar", np.asarray(climate["precip_month"][ctx._month_index(field_id)], dtype=float)
+    if field_id == "evaporation.annual":
+        return "scalar", np.asarray(climate["moisture"]["evap_mm_year"], dtype=float)
+    if field_id == "moisture.W.annual":
+        return "scalar", np.asarray(climate["moisture"]["w"], dtype=float)
+    if field_id == "cloudiness.annual":
+        return "scalar", np.asarray(climate["moisture"]["cloudiness"], dtype=float)
+    if field_id == "currents.tAnomaly":
+        return "scalar", np.asarray(climate["ocean"]["t_anomaly"], dtype=float)
+    if field_id == "wind.annual":
+        return "vector", (np.asarray(climate["wind"]["u"], dtype=float),
+                          np.asarray(climate["wind"]["v"], dtype=float))
+    if field_id.startswith("wind.month."):
+        idx = ctx._month_index(field_id)
+        return "vector", (np.asarray(climate["wind_month"][0][idx], dtype=float),
+                          np.asarray(climate["wind_month"][1][idx], dtype=float))
+    if field_id == "currents.annual":
+        return "vector", (np.asarray(climate["ocean"]["u"], dtype=float),
+                          np.asarray(climate["ocean"]["v"], dtype=float))
+    if field_id == "spin.velocity":
+        return "vector", _spin_velocity_pair(ctx)
+    entry = registry_entry(field_id)
+    raise ValueError(f"field_export: источник не реализован для {field_id!r}")
+
+
+# ── документ ────────────────────────────────────────────────────────────────
+
+
+def _to_grid(values: object, ny: int, nx: int) -> list[list[float]]:
+    """ndarray (ny, nx) → список [ny][nx] чисел float32 (repr-точность, без null)."""
+    array = np.asarray(values, dtype=float)
+    if array.ndim == 0:
+        array = np.full((ny, nx), float(array), dtype=float)
+    if array.shape != (ny, nx):
+        raise ValueError(f"field_export: форма источника {array.shape} не совпадает с сеткой "
+                         f"({ny}, {nx}) для экспорта")
+    if not np.all(np.isfinite(array)):
+        raise ValueError("field_export: источник содержит NaN/inf")
+    casted = array.astype(np.float32)
+    rows: list[list[float]] = []
+    for j in range(ny):
+        row: list[float] = []
+        for i in range(nx):
+            value = float(casted[j, i])
+            if value != value or value in (float("inf"), float("-inf")):
+                raise ValueError("field_export: источник содержит NaN/inf")
+            row.append(value)
+        rows.append(row)
+    return rows
+
+
+def build_field_document(ctx: FieldContext, field_id: str) -> dict:
+    """Собирает документ `planet.field/1` для зарегистрированного поля."""
+    entry = registry_entry(field_id)
+    kind, values = _field_source(ctx, field_id)
+    ny, nx = ctx.ny, ctx.nx
+    if kind != entry["kind"]:
+        raise ValueError(f"field_export: kind {kind!r} источника не совпадает с реестром "
+                         f"для {field_id!r} (ожидался {entry['kind']!r})")
+    if kind == "scalar":
+        data = {SCALAR_VALUE_KEY: _to_grid(values, ny, nx)}
+    else:
+        u, v = values
+        data = {VECTOR_U_KEY: _to_grid(u, ny, nx), VECTOR_V_KEY: _to_grid(v, ny, nx)}
+    return {
+        "schema": FIELD_SCHEMA,
+        "fieldId": field_id,
+        "kind": kind,
+        "grid": {
+            "nx": nx,
+            "ny": ny,
+            "spacingDeg": 360.0 / nx,
+            "originLon": -180.0,
+            "originLat": 90.0,
+            "coverage": ctx.coverage,
+        },
+        "units": entry["units"],
+        "dtype": DTYPE,
+        "precision": PRECISION,
+        "provenance": {
+            "seed": ctx.seed_text,
+            "rng": ctx.rng_algorithm,
+            "climateVersion": CLIMATE_VERSION,
+            "producer": PRODUCER,
+            "inputsDigest": ctx.inputs_digest,
+            "epoch": ctx.epoch,
+        },
+        "data": data,
+    }
+
+
+# ── сериализация ───────────────────────────────────────────────────────────
+
+
+def field_json_text(doc: dict) -> str:
+    """JSON с фиксированным порядком ключей и repr()-точностью чисел."""
+    return json.dumps(doc, ensure_ascii=False, separators=(",", ":")) + "\n"
+
+
+def field_yaml_text(doc: dict) -> str:
+    """YAML: та же структура, без якорей/алиасов; без PyYAML — честная ошибка."""
+    try:
+        import yaml
+    except ImportError as error:  # pragma: no cover - зависит от среды
+        raise RuntimeError(
+            "field_export: для --field-format yaml требуется PyYAML; "
+            "pip install pyyaml"
+        ) from error
+    return yaml.safe_dump(doc, sort_keys=False, allow_unicode=True,
+                          default_flow_style=False)
+
+
+def serialize_field(doc: dict, fmt: str) -> str:
+    fmt = (fmt or DEFAULT_FIELD_FORMAT).strip().lower()
+    if fmt == "json":
+        return field_json_text(doc)
+    if fmt == "yaml":
+        return field_yaml_text(doc)
+    raise ValueError(f"field_export: ожидается json|yaml, получено {fmt!r}")
+
+
+def field_filename(field_id: str, epoch: str, fmt: str) -> str:
+    return f"{field_id}@{epoch}{'.yaml' if fmt == 'yaml' else '.json'}"
+
+
+def write_field_document(target: Path, doc: dict, fmt: str) -> dict:
+    """Пишет файл поля; возвращает запись блока `report.fields`."""
+    text = serialize_field(doc, fmt)
+    target = Path(target)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(text, encoding="utf-8", newline="\n")
+    return {
+        "fieldId": doc["fieldId"],
+        "file": f"maps/{FIELD_DIRECTORY}/{target.name}",
+        "bytes": len(text.encode("utf-8")),
+        "sha256": _sha256_file(target),
+    }
+
+
+# ── набор полей и блок отчёта ─────────────────────────────────────────────────
+
+
+def export_field_documents(ctx: FieldContext, selection: str) -> list[tuple[str, dict]]:
+    """Документы выбранных полей (fieldId, doc) в порядке реестра."""
+    documents: list[tuple[str, dict]] = []
+    for field_id in select_field_ids(selection):
+        documents.append((field_id, build_field_document(ctx, field_id)))
+    return documents
+
+
+def build_fields_block(written: list[dict]) -> list[dict]:
+    """Блок `report.fields`: список `{fieldId, file, bytes, sha256}`."""
+    return [dict(entry) for entry in written]
