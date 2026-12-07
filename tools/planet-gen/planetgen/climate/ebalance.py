@@ -148,7 +148,9 @@ def energy_balance(annual_flux: np.ndarray,
                    ocean_flux: np.ndarray | None = None,
                    steps: int = DEFAULT_STEPS,
                    dt_s: float = DEFAULT_DT_S,
-                   initial_c: float = 0.0) -> np.ndarray:
+                   initial_c: float = 0.0,
+                   checkpoint_every: int = 0,
+                   step_callback=None) -> np.ndarray:
     """Стадия ENERGY_BALANCE: стационарная температура T, °C, форма (ny, nx).
 
     Входы:
@@ -222,8 +224,14 @@ def energy_balance(annual_flux: np.ndarray,
     denom = c_over_dt + B_CONSTANT + D_H * k2   # > 0 всегда: безусловно устойчиво
 
     t_hat = np.fft.rfft2(np.full((ny, nx), float(initial_c)))
-    for _ in range(steps):                      # ровно steps, без сходимости
+    for _step in range(1, steps + 1):                      # ровно steps, без сходимости
         t_hat = (c_over_dt * t_hat + f_hat) / denom
+        if checkpoint_every > 0 and step_callback is not None and (_step % checkpoint_every == 0 or _step == steps):
+            _state = {"t_hat": t_hat}
+            try:
+                step_callback(_step, steps, _state)
+            except TypeError:
+                step_callback(_step, steps)
 
     t_c = np.fft.irfft2(t_hat, s=(ny, nx))
     if not np.all(np.isfinite(t_c)):

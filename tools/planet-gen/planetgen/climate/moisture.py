@@ -253,19 +253,17 @@ def orographic_rate(u: np.ndarray, v: np.ndarray, height_m: np.ndarray,
     return RHO_AIR * q * ORO_COLUMN_M * up_slope
 
 
-def _sample_bilinear(field: np.ndarray, dj: np.ndarray,
-                     di: np.ndarray) -> np.ndarray:
-    """Билинейная выборка с заворотом: g(j, i) = f(j − dj, i − di).
+def _make_bilinear_sampler(ny: int, nx: int, dj: np.ndarray,
+                           di: np.ndarray):
+    """Precompute bilinear indices/weights for constant (dj, di).
 
-    Смещения в ячейках, формы как у field; оба направления замыкаются
-    (тор §2.2). Конвенция та же, что в адвекции температуры стадии
-    OCEAN: строки идут с севера на юг, dj = −v·dt/dy, di = +u·dt/dx.
+    D3: wind is constant across the moisture step loop, so index/weight
+    computation is hoisted out of the 4800-step iteration.
     """
-    ny, nx = field.shape
-    rows = np.arange(ny)[:, None]
-    cols = np.arange(nx)[None, :]
-    sj = rows - dj
-    si = cols - di
+    rows = np.arange(ny, dtype=np.int64)[:, None]
+    cols = np.arange(nx, dtype=np.int64)[None, :]
+    sj = rows - np.asarray(dj, dtype=float)
+    si = cols - np.asarray(di, dtype=float)
     j0 = np.floor(sj).astype(np.int64)
     i0 = np.floor(si).astype(np.int64)
     aj = sj - j0
@@ -274,12 +272,32 @@ def _sample_bilinear(field: np.ndarray, dj: np.ndarray,
     j1m = (j0 + 1) % ny
     i0m = i0 % nx
     i1m = (i0 + 1) % nx
+    w00 = (1.0 - aj) * (1.0 - ai)
+    w10 = aj * (1.0 - ai)
+    w01 = (1.0 - aj) * ai
+    w11 = aj * ai
+    return j0m, j1m, i0m, i1m, w00, w10, w01, w11
+
+
+def _sample_bilinear_precomputed(field: np.ndarray, sampler) -> np.ndarray:
+    """Sample field using precomputed bilinear indices/weights."""
+    j0m, j1m, i0m, i1m, w00, w10, w01, w11 = sampler
     f00 = field[j0m, i0m]
     f10 = field[j1m, i0m]
     f01 = field[j0m, i1m]
     f11 = field[j1m, i1m]
-    return ((1.0 - aj) * (1.0 - ai) * f00 + aj * (1.0 - ai) * f10
-            + (1.0 - aj) * ai * f01 + aj * ai * f11)
+    return w00 * f00 + w10 * f10 + w01 * f01 + w11 * f11
+
+
+def _sample_bilinear(field: np.ndarray, dj: np.ndarray,
+                     di: np.ndarray) -> np.ndarray:
+    """Bilinear sample g(j,i)=f(j-dj,i-di) with periodic wrap (both axes).
+
+    Kept as compatibility wrapper; hot loop uses precomputed sampler.
+    """
+    ny, nx = field.shape
+    sampler = _make_bilinear_sampler(ny, nx, dj, di)
+    return _sample_bilinear_precomputed(field, sampler)
 
 
 def moisture_budget(u: np.ndarray,
@@ -294,7 +312,9 @@ def moisture_budget(u: np.ndarray,
                     steps: int = STEPS_DEFAULT,
                     dt_seconds: float = DT_DEFAULT_S,
                     w_max_mm: float = W_MAX_MM,
-                    convergence_k: float = CONVERGENCE_K) -> dict:
+                    convergence_k: float = CONVERGENCE_K,
+                    checkpoint_every: int = 0,
+                    step_callback=None) -> dict:
     """Стадия MOISTURE (§7.6): влага, осадки и испарение.
 
     Входы:
@@ -389,10 +409,13 @@ def moisture_budget(u: np.ndarray,
     p_oro_total = np.zeros((ny, nx))
     e_total = np.zeros((ny, nx))
 
-    for _ in range(steps):                      # ровно steps, без сходимости
-        # Шаг 1: полулагранжева адвекция (обратная траектория).
-        w_dep = _sample_bilinear(w, -v_in * dt_seconds / dy_m,
-                                 u_in * dt_seconds / dx_m)
+    # D3: ветер постоянен — предвычислить индексы/веса bilinear один раз.
+    adv_sampler = _make_bilinear_sampler(
+        ny, nx, -v_in * dt_seconds / dy_m, u_in * dt_seconds / dx_m)
+
+    for _step in range(1, steps + 1):                                            # ровно steps, без сходимости
+        # Шаг 1: лагранжева адвекция (обратная траектория).
+        w_dep = _sample_bilinear_precomputed(w, adv_sampler)
         # Шаг 6: затухание тени по пути, по маске ячейки прибытия.
         w_adv = np.where(water, w_sat + (w_dep - w_sat) * ocean_f,
                          w_dep * land_f)
@@ -413,6 +436,12 @@ def moisture_budget(u: np.ndarray,
         p_conv_total += dt_seconds * p_conv
         p_oro_total += dt_seconds * oro_rate
         e_total += dt_seconds * e_rate
+        if checkpoint_every > 0 and step_callback is not None and (_step % checkpoint_every == 0 or _step == steps):
+            _state = {"w": w, "p_ls_total": p_ls_total, "p_conv_total": p_conv_total, "p_oro_total": p_oro_total, "e_total": e_total}
+            try:
+                step_callback(_step, steps, _state)
+            except TypeError:
+                step_callback(_step, steps)
 
     # Финальный зажим состояния (решение 8 конца [Г]: W ≥ 0 на выходе).
     w = np.clip(w, 0.0, w_max_mm)

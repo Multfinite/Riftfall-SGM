@@ -245,11 +245,17 @@ def streamfunction(zeta_tau: np.ndarray, dx_m: float, dy_m: float,
     psi = np.where(water, psi, 0.0)
     source = zeta / friction_rate
     denom = 2.0 / dx_m ** 2 + 2.0 / dy_m ** 2
+    inv_dx2 = 1.0 / dx_m ** 2
+    inv_dy2 = 1.0 / dy_m ** 2
     for _ in range(jacobi_iterations):
-        neighbours = ((np.roll(psi, 1, axis=1) + np.roll(psi, -1, axis=1))
-                      / dx_m ** 2
-                      + (np.roll(psi, 1, axis=0) + np.roll(psi, -1, axis=0))
-                      / dy_m ** 2)
+        # Periodic wrap (torus) with explicit slices (no np.roll copies).
+        neighbours = (np.empty_like(psi))
+        neighbours[:, 1:-1] = (psi[:, :-2] + psi[:, 2:]) * inv_dx2
+        neighbours[:, 0] = (psi[:, -1] + psi[:, 1]) * inv_dx2
+        neighbours[:, -1] = (psi[:, -2] + psi[:, 0]) * inv_dx2
+        neighbours[1:-1, :] += (psi[:-2, :] + psi[2:, :]) * inv_dy2
+        neighbours[0, :] += (psi[-1, :] + psi[1, :]) * inv_dy2
+        neighbours[-1, :] += (psi[-2, :] + psi[0, :]) * inv_dy2
         psi_new = (neighbours - source) / denom
         psi = np.where(water, psi_new, 0.0)
     return psi
@@ -305,8 +311,9 @@ def advect_temperature(t_sfc: np.ndarray, u: np.ndarray, v: np.ndarray,
                        dx_m: float, dy_m: float, steps: int,
                        dt_seconds: float = DT_SECONDS,
                        relax_seconds: float = RELAX_SECONDS,
-                       diffusivity_m2s: float = DIFFUSIVITY_M2S
-                       ) -> np.ndarray:
+                       diffusivity_m2s: float = DIFFUSIVITY_M2S,
+                       checkpoint_every: int = 0,
+                       step_callback=None) -> np.ndarray:
     """Шаг 6 §7.7: температура воды после переноса течением, °C.
 
     Ровно `steps` шагов (§4 pipeline.steps.ocean) полулагранжевой адвекции
@@ -331,16 +338,26 @@ def advect_temperature(t_sfc: np.ndarray, u: np.ndarray, v: np.ndarray,
     dt = dt_seconds
     relax_w = dt / relax_seconds
     diff_w = dt * diffusivity_m2s
-    for _ in range(steps):
+    for _step in range(1, steps + 1):
         # Обратная траектория: источник севернее цели при v > 0 — это
         # БОЛЬШИЙ индекс строки (строки идут с севера на юг), поэтому
         # dj = −v·dt/dy; по долготе — di = +u·dt/dx.
         t_dep = _shift_bilinear(t, -v_a * dt / dy_m, u_a * dt / dx_m)
-        lap = ((np.roll(t_dep, 1, axis=1) - 2.0 * t_dep
-                + np.roll(t_dep, -1, axis=1)) / dx_m ** 2
-               + (np.roll(t_dep, 1, axis=0) - 2.0 * t_dep
-                  + np.roll(t_dep, -1, axis=0)) / dy_m ** 2)
+        # Periodic Laplacian (torus) without np.roll copies.
+        lap = np.empty_like(t_dep)
+        lap[:, 1:-1] = (t_dep[:, 2:] - 2.0 * t_dep[:, 1:-1] + t_dep[:, :-2]) / dx_m ** 2
+        lap[:, 0] = (t_dep[:, 1] - 2.0 * t_dep[:, 0] + t_dep[:, -1]) / dx_m ** 2
+        lap[:, -1] = (t_dep[:, 0] - 2.0 * t_dep[:, -1] + t_dep[:, -2]) / dx_m ** 2
+        lap[1:-1, :] += (t_dep[2:, :] - 2.0 * t_dep[1:-1, :] + t_dep[:-2, :]) / dy_m ** 2
+        lap[0, :] += (t_dep[1, :] - 2.0 * t_dep[0, :] + t_dep[-1, :]) / dy_m ** 2
+        lap[-1, :] += (t_dep[0, :] - 2.0 * t_dep[-1, :] + t_dep[-2, :]) / dy_m ** 2
         t = (t_dep + diff_w * lap + relax_w * t_sfc) / (1.0 + relax_w)
+        if checkpoint_every > 0 and step_callback is not None and (_step % checkpoint_every == 0 or _step == steps):
+            _state = {"t_ocean": t}
+            try:
+                step_callback(_step, steps, _state)
+            except TypeError:
+                step_callback(_step, steps)
     return t
 
 
@@ -383,8 +400,9 @@ def ocean_circulation(u_wind: np.ndarray,
                       salinity_ppt: float = SALINITY_REF_PPT,
                       e_minus_p_kgm2: float | np.ndarray = 0.0,
                       friction_rate: float = FRICTION_RATE_PER_S,
-                      jacobi_iterations: int = JACOBI_ITERATIONS
-                      ) -> dict:
+                      jacobi_iterations: int = JACOBI_ITERATIONS,
+                      checkpoint_every: int = 0,
+                      step_callback=None) -> dict:
     """Стадия OCEAN (§7.7): поверхностные течения и температура воды.
 
     Входы:
@@ -481,7 +499,9 @@ def ocean_circulation(u_wind: np.ndarray,
     v_total = np.where(water, v_total, 0.0)
     # Шаг 6: перенос тепла суммарным течением (фиксированное число шагов).
     t_ocean = advect_temperature(t_in, u_total, v_total, dx_m, dy_m, steps,
-                                 dt_seconds, relax_seconds, diffusivity_m2s)
+                                 dt_seconds, relax_seconds, diffusivity_m2s,
+                                 checkpoint_every=checkpoint_every,
+                                 step_callback=step_callback)
     t_ocean = np.where(water, t_ocean, t_in)
     t_anomaly = t_ocean - t_in
     # Шаг 7: классификация.

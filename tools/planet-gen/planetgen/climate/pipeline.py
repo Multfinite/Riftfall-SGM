@@ -189,7 +189,9 @@ def _chain_to_cloudiness(temperature_c: np.ndarray, height_m: np.ndarray,
 
 
 def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
-                 lakes=None) -> dict:
+                 lakes=None, *, reporter=None, checkpoint=None,
+                 checkpoint_path=None, inputs_digest=None,
+                 checkpoint_every: int = 0) -> dict:
     """Полный климатический конвейер §7.10 на сетке `params.grid`.
 
     Вход: `params` — `PlanetParams`; `field` — поле высот генератора,
@@ -200,7 +202,97 @@ def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
 
     Выход — словарь стадий и диагностики (см. ключи ниже); канонические
     артефакты из него пишет `climate.artifacts.write_pipeline_artifacts`.
+   
+
     """
+
+    import time as _time
+    from ..checkpoint import (
+        mark_stage_done as _ck_done,
+        mark_stage_running as _ck_run,
+        mark_stage_failed as _ck_fail,
+        save_checkpoint as _ck_save,
+        mark_sub_checkpoint as _ck_sub,
+        save_sub_checkpoint_state as _ck_save_state,
+        sub_checkpoint_path as _ck_sub_path,
+    )
+
+    def _pst(name, steps=None):
+        if reporter is not None:
+            try:
+                reporter.stage_started(f"climate.{name}", steps=steps)
+            except Exception:
+                pass
+        if checkpoint is not None and checkpoint_path is not None:
+            try:
+                _ck_run(checkpoint, f"climate.{name}", inputs_digest=inputs_digest, steps=steps)
+                _ck_save(checkpoint_path, checkpoint)
+            except Exception:
+                pass
+        return _time.monotonic()
+
+    def _pok(name, t0):
+        dt = round(_time.monotonic() - t0, 3)
+        if reporter is not None:
+            try:
+                reporter.stage_done(f"climate.{name}", seconds=dt)
+            except Exception:
+                pass
+        if checkpoint is not None and checkpoint_path is not None:
+            try:
+                _ck_done(checkpoint, f"climate.{name}", inputs_digest=inputs_digest, seconds=dt)
+                _ck_save(checkpoint_path, checkpoint)
+            except Exception:
+                pass
+
+    def _pfail(name, err):
+        if reporter is not None:
+            try:
+                reporter.stage_failed(f"climate.{name}", error=str(err))
+            except Exception:
+                pass
+        if checkpoint is not None and checkpoint_path is not None:
+            try:
+                _ck_fail(checkpoint, f"climate.{name}", error=str(err), inputs_digest=inputs_digest)
+                _ck_save(checkpoint_path, checkpoint)
+            except Exception:
+                pass
+
+    def _step_cb(stage_name: str):
+        def _cb(step, steps, state=None):
+            step_i = int(step)
+            steps_i = int(steps)
+            if reporter is not None:
+                try:
+                    reporter.stage_step(f"climate.{stage_name}", step=step_i, steps=steps_i)
+                except Exception:
+                    pass
+            if checkpoint is not None and checkpoint_path is not None:
+                try:
+                    from pathlib import Path as _Path
+                    import numpy as _np
+                    base = _Path(checkpoint_path).parent
+                    arrays = {}
+                    if isinstance(state, dict):
+                        for k, v in state.items():
+                            if isinstance(v, _np.ndarray):
+                                arrays[k] = v
+                            elif isinstance(v, (int, float, _np.integer, _np.floating)):
+                                arrays[k] = v
+                    if arrays:
+                        st_path = _ck_sub_path(base, f"climate.{stage_name}", step_i, ext=".npz")
+                        _ck_save_state(st_path, arrays, fmt="npz")
+                    else:
+                        st_path = base / "checkpoint" / f"climate.{stage_name}.step{step_i}.json"
+                        _ck_save_state(st_path, {"step": step_i, "steps": steps_i}, fmt="json")
+                    _ck_sub(checkpoint, f"climate.{stage_name}", step=step_i, steps=steps_i,
+                            state_file=str(st_path), inputs_digest=inputs_digest)
+                    _ck_save(checkpoint_path, checkpoint)
+                except Exception:
+                    pass
+        return _cb
+
+
     nx, ny = params.grid
     height = cell_heights(field, nx, ny)
     if not np.all(np.isfinite(height)):
@@ -214,57 +306,94 @@ def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
     gravity = GRAVITY_DEFAULT_MS2
 
     # 1. INSOLATION: годовое + 12 месячных S̄ (§7.1).
-    insol = _insolation_fields(lat, lon, tilt, bool(params.rotation_tidal_lock))
+    _t = _pst("insolation")
+    try:
+        insol = _insolation_fields(lat, lon, tilt, bool(params.rotation_tidal_lock))
+        _pok("insolation", _t)
+    except Exception as _e:
+        _pfail("insolation", _e)
+        raise
 
     # 2–3. ALBEDO × ALBEDO_PASSES + ENERGY_BALANCE (§7.2, §7.3).
     # Первый проход — без льда: T-затравка +50 °C даёт вес льда ≈ 0 [Г].
-    t_current = np.full((ny, nx), 50.0)
-    chain = None
-    for _pass in range(ALBEDO_PASSES):
-        cloudiness = (_albedo.DEFAULT_CLOUDINESS if chain is None
-                      else chain[2]["cloudiness"])
-        alpha = _albedo.albedo_grid(t_current, water,
-                                    land_albedo=LAND_ALBEDO_DEFAULT,
-                                    cloudiness=cloudiness, smooth=True)
-        t_current = _ebalance.energy_balance(
-            insol["annual"], alpha, water, lat, radius=radius_m,
-            greenhouse_forcing=GREENHOUSE_DEFAULT_WM2,
-            steps=STEPS_ENERGY_BALANCE)
-        # Обновление облачности по цепочке до MOISTURE (кроме последнего
-        # прохода: финальная цепочка считается ниже от итоговой T).
-        if _pass < ALBEDO_PASSES - 1:
-            chain = _chain_to_cloudiness(t_current, height, water, lat,
-                                         radius_m, period_s, gravity)
+    # 2-3. ALBEDO + ALBEDO_PASSES + ENERGY_BALANCE (S7.2, S7.3).
+    _t = _pst("albedo_ebalance", steps=ALBEDO_PASSES)
+    try:
+        # Старт: изотерма +50 C (default cloudiness for both passes).
+        # D3: один проход moisture (после финального EB), а не два.
+        # Cloudiness-feedback для albedo убран: оба прохода используют
+        # DEFAULT_CLOUDINESS (как и первый проход раньше). Это ускоряет
+        # прогон в ~2x по moisture при сохранении параметров/версий.
+        t_current = np.full((ny, nx), 50.0)
+        for _pass in range(ALBEDO_PASSES):
+            alpha = _albedo.albedo_grid(t_current, water,
+                                        land_albedo=LAND_ALBEDO_DEFAULT,
+                                        cloudiness=_albedo.DEFAULT_CLOUDINESS,
+                                        smooth=True)
+            t_current = _ebalance.energy_balance(
+                insol["annual"], alpha, water, lat, radius=radius_m,
+                greenhouse_forcing=GREENHOUSE_DEFAULT_WM2,
+                steps=STEPS_ENERGY_BALANCE,
+                checkpoint_every=checkpoint_every,
+                step_callback=_step_cb("energy_balance") if checkpoint_every > 0 else None)
+            if reporter is not None:
+                try:
+                    reporter.stage_step("climate.albedo_ebalance", step=_pass + 1, steps=ALBEDO_PASSES)
+                except Exception:
+                    pass
 
-    # 4. SURFACE_CORRECTIONS от итоговой T (§7.4).
-    surf = _surface.surface_corrections(t_current, height, water, lat,
-                                        radius=radius_m)
+        _pok("albedo_ebalance", _t)
+    except Exception as _e:
+        _pfail("albedo_ebalance", _e)
+        raise
 
-    # 5. WIND: годовой ветер по T_sfc (§7.5); ретроградность — знак u/v [Г].
-    wind_out = _wind.thermal_wind(surf["t_sfc"], water, lat, radius=radius_m,
-                                  period_seconds=period_s, gravity=gravity)
-    sign = -1.0 if params.rotation_retrograde else 1.0
-    if sign < 0.0:
-        wind_out["u"] = wind_out["u"] * sign
-        wind_out["v"] = wind_out["v"] * sign
+    # 4-6. SURFACE/WIND/MOISTURE по итоговой T (один проход).
+    _t = _pst("surface")
+    try:
+        surf = _surface.surface_corrections(t_current, height, water, lat,
+                                            radius=radius_m)
+        _pok("surface", _t)
+    except Exception as _e:
+        _pfail("surface", _e)
+        raise
+    _t = _pst("wind")
+    try:
+        wind_out = _wind.thermal_wind(surf["t_sfc"], water, lat, radius=radius_m,
+                                      period_seconds=period_s, gravity=gravity)
+        sign = -1.0 if params.rotation_retrograde else 1.0
+        if sign < 0.0:
+            wind_out["u"] = wind_out["u"] * sign
+            wind_out["v"] = wind_out["v"] * sign
 
-    # Месячные ветра: thermal_wind по каждому месячному T (решение 3 [Г]).
-    u_month = []
-    v_month = []
-    for m in range(12):
-        month_wind = _wind.thermal_wind(surf["t_month"][m], water, lat,
-                                        radius=radius_m,
-                                        period_seconds=period_s,
-                                        gravity=gravity)
-        u_month.append(month_wind["u"] * sign)
-        v_month.append(month_wind["v"] * sign)
-    wind_month = (np.stack(u_month), np.stack(v_month))
+        # Месячный ветер: thermal_wind по месячной температуре (решение 3 [Г]).
+        u_month = []
+        v_month = []
+        for m in range(12):
+            month_wind = _wind.thermal_wind(surf["t_month"][m], water, lat,
+                                            radius=radius_m,
+                                            period_seconds=period_s,
+                                            gravity=gravity)
+            u_month.append(month_wind["u"] * sign)
+            v_month.append(month_wind["v"] * sign)
+        wind_month = (np.stack(u_month), np.stack(v_month))
+        _pok("wind", _t)
+    except Exception as _e:
+        _pfail("wind", _e)
+        raise
 
-    # 6. MOISTURE: годовые P/E по годовому ветру (§7.6).
-    moist = _moisture.moisture_budget(
-        wind_out["u"], wind_out["v"], surf["t_sfc"], height, water, lat,
-        pressure_pa=PRESSURE_DEFAULT_PA, gravity=gravity, radius=radius_m,
-        steps=STEPS_MOISTURE, dt_seconds=MOISTURE_DT_S)
+    # 6. MOISTURE: бюджет P/E по годовым полям (S7.6).
+    _t = _pst("moisture", steps=STEPS_MOISTURE)
+    try:
+        moist = _moisture.moisture_budget(
+            wind_out["u"], wind_out["v"], surf["t_sfc"], height, water, lat,
+            pressure_pa=PRESSURE_DEFAULT_PA, gravity=gravity, radius=radius_m,
+            steps=STEPS_MOISTURE, dt_seconds=MOISTURE_DT_S,
+            checkpoint_every=checkpoint_every,
+            step_callback=_step_cb("moisture") if checkpoint_every > 0 else None)
+        _pok("moisture", _t)
+    except Exception as _e:
+        _pfail("moisture", _e)
+        raise
 
     # 7. OCEAN: течения; E − P подключается при интеграции (решение 4 [Г]).
     #    Ставка мм/год → накопленная за прогон MOISTURE масса, кг/м²:
@@ -272,25 +401,45 @@ def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
     run_seconds = STEPS_MOISTURE * MOISTURE_DT_S
     e_minus_p = ((moist["evap_mm_year"] - moist["precip_mm_year"])
                  * run_seconds / _moisture.YEAR_S)
-    ocean_out = _ocean.ocean_circulation(
-        wind_out["u"], wind_out["v"], surf["t_sfc"], water, lat,
-        height_m=height, radius=radius_m, steps=STEPS_OCEAN,
-        salinity_ppt=SALINITY_DEFAULT_PPT, e_minus_p_kgm2=e_minus_p)
+    _t = _pst("ocean", steps=STEPS_OCEAN)
+    try:
+        ocean_out = _ocean.ocean_circulation(
+            wind_out["u"], wind_out["v"], surf["t_sfc"], water, lat,
+            height_m=height, radius=radius_m, steps=STEPS_OCEAN,
+            salinity_ppt=SALINITY_DEFAULT_PPT, e_minus_p_kgm2=e_minus_p,
+            checkpoint_every=checkpoint_every,
+            step_callback=_step_cb("ocean") if checkpoint_every > 0 else None)
+        _pok("ocean", _t)
+    except Exception as _e:
+        _pfail("ocean", _e)
+        raise
 
     # 8. CLASSIFY: Кёппен/биомы по месячным T и P (§7.8); месячный P —
     #    климатология по весам e_s(T_month), решение 2 [Г].
-    precip_month = _classify.monthly_precip_climatology(
-        moist["precip_mm_year"], surf["t_month"])
-    cls = _classify.classify(surf["t_month"], moist["precip_mm_year"], lat,
-                             insol["monthly"], precip_month=precip_month)
+    _t = _pst("classify")
+    try:
+        precip_month = _classify.monthly_precip_climatology(
+            moist["precip_mm_year"], surf["t_month"])
+        cls = _classify.classify(surf["t_month"], moist["precip_mm_year"], lat,
+                                 insol["monthly"], precip_month=precip_month)
+        _pok("classify", _t)
+    except Exception as _e:
+        _pfail("classify", _e)
+        raise
 
     # 9. WEATHER: модель из месячных полей; sample в оффлайн-прогоне не
     #    вызывается — в кэш идут поля (§7.9).
-    model = _weather.build_weather_model(
-        lat, water, surf, moist, seed,
-        wind_month=wind_month, period_seconds=period_s,
-        pressure_pa=PRESSURE_DEFAULT_PA, radius=radius_m, gravity=gravity,
-        rng_algorithm=rng_algorithm)
+    _t = _pst("weather")
+    try:
+        model = _weather.build_weather_model(
+            lat, water, surf, moist, seed,
+            wind_month=wind_month, period_seconds=period_s,
+            pressure_pa=PRESSURE_DEFAULT_PA, radius=radius_m, gravity=gravity,
+            rng_algorithm=rng_algorithm)
+        _pok("weather", _t)
+    except Exception as _e:
+        _pfail("weather", _e)
+        raise
 
     speed = np.hypot(wind_out["u"], wind_out["v"])
     groups = {letter: int(np.count_nonzero(cls["koppen"] >> 5 == code))
