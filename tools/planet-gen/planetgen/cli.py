@@ -477,6 +477,16 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
             stages.pop(_sn, None)
             clear_stage_artifact(out_dir, _sn)
 
+    graph_viz = None
+    _gv_url = os.environ.get("GRAPH_PROCESS_VIZ_URL") or os.environ.get("PLANETGEN_GRAPH_VIZ_URL")
+    if _gv_url:
+        try:
+            from .graph_viz import GraphProcessVizSink
+            _gv_id = os.environ.get("GRAPH_PROCESS_VIZ_PROCESS_ID") or os.environ.get("PLANETGEN_GRAPH_VIZ_ID") or f"planetgen-{seed:#x}"
+            graph_viz = GraphProcessVizSink(_gv_url, _gv_id, name=f"planet-gen {seed:#x}")
+            graph_viz.ensure_process(list(stage_order), direction="LR", meta={"seed": seed, "grid": [nx, ny]})
+        except Exception:
+            graph_viz = None
     reporter = ProgressReporter(
         out_dir=out_dir,
         target="generator",
@@ -486,6 +496,52 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
         port=(progress_port or None),
         stage_weights=_pipeline_stage_weights(),
     )
+    if graph_viz is not None:
+        _gv = graph_viz
+        _orig_ss = reporter.stage_started
+        _orig_st = reporter.stage_step
+        _orig_sd = reporter.stage_done
+        _orig_sf = reporter.stage_failed
+        _orig_done = reporter.done
+        _orig_fail = reporter.fail
+        def _ss(name, *a, **k):
+            r = _orig_ss(name, *a, **k)
+            try: _gv.state(name, status="running", progress=0, message=k.get("message") or f"{name} started")
+            except Exception: pass
+            return r
+        def _stp(name, *a, **k):
+            r = _orig_st(name, *a, **k)
+            step=k.get("step"); steps=k.get("steps") or 0
+            pct = (100.0*float(step)/float(steps)) if steps else None
+            try: _gv.state(name, status="running", progress=pct, message=k.get("message"))
+            except Exception: pass
+            return r
+        def _sd(name, *a, **k):
+            r = _orig_sd(name, *a, **k)
+            try: _gv.mark_done(name, k.get("message") or "done")
+            except Exception: pass
+            return r
+        def _sf(name, *a, **k):
+            r = _orig_sf(name, *a, **k)
+            try: _gv.mark_failed(name, k.get("error"))
+            except Exception: pass
+            return r
+        def _dn(*a, **k):
+            r = _orig_done(*a, **k)
+            return r
+        def _fl(*a, **k):
+            r = _orig_fail(*a, **k)
+            stg = k.get("stage")
+            if stg:
+                try: _gv.mark_failed(stg, k.get("error"))
+                except Exception: pass
+            return r
+        reporter.stage_started = _ss
+        reporter.stage_step = _stp
+        reporter.stage_done = _sd
+        reporter.stage_failed = _sf
+        reporter.done = _dn
+        reporter.fail = _fl
     reporter.start()
     for _sn in stage_order:
         reporter._state["stages"].setdefault(_sn, {"status": "pending"})  # noqa: SLF001
@@ -1060,6 +1116,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="режим вычислений: cpu (native CPU/python fallback), gpu (Vulkan, требует рабочий GPU backend), auto (по умолчанию)")
     parser.add_argument("--cpu", action="store_true", help="алиас --compute cpu")
     parser.add_argument("--gpu", action="store_true", help="алиас --compute gpu")
+    parser.add_argument("--graph-viz-url", default=os.environ.get("GRAPH_PROCESS_VIZ_URL",""), help="URL graph-process-visualizer (например http://localhost:8787) для live-графа стадий")
+    parser.add_argument("--graph-viz-id", default=os.environ.get("GRAPH_PROCESS_VIZ_PROCESS_ID",""), help="ID процесса в graph-process-visualizer")
     parser.add_argument("--progress-port", type=int, default=0,
                         help="HTTP-порт для /progress и /progress/events (0 = выключено)")
     parser.add_argument("--checkpoint-every", type=int, default=500,
@@ -1156,6 +1214,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.gpu:
         compute = "gpu"
     os.environ["PLANETGEN_COMPUTE_BACKEND"] = compute
+    if args.graph_viz_url:
+        os.environ["GRAPH_PROCESS_VIZ_URL"] = str(args.graph_viz_url)
+    if args.graph_viz_id:
+        os.environ["GRAPH_PROCESS_VIZ_PROCESS_ID"] = str(args.graph_viz_id)
     report = generate(seed, Path(args.out), params, args.width, args.height, args.rng,
                      export_fields=args.export_fields, field_format=args.field_format,
                      progress_port=args.progress_port,
