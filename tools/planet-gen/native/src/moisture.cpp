@@ -376,6 +376,9 @@ extern "C" PG_API int32_t pg_moisture_step_range(
     std::vector<double> du_dx(n, 0.0);
     std::vector<double> dv_dy(n, 0.0);
     std::vector<double> div_out(n, 0.0);
+    /* Fixed per-row partials for deterministic pairwise/tree reduction (independent of thread count). */
+    std::vector<double> row_mass_in(static_cast<size_t>(ny), 0.0);
+    std::vector<double> row_mass_out(static_cast<size_t>(ny), 0.0);
 
     const bool use_avx2 = cpu_has_avx2();
 
@@ -400,16 +403,40 @@ extern "C" PG_API int32_t pg_moisture_step_range(
             w_adv[k] = wa;
         }
 
-        /* Mass rebalance: SERIAL fixed-order reduction for bit-identical result. */
-        double mass_in = 0.0;
-        double mass_out = 0.0;
+        /* Mass rebalance: deterministic fixed pairwise/tree reduction.
+         * Per-row sums computed in parallel (fixed row decomposition),
+         * then combined in fixed pairwise tree order (independent of thread count). */
+#if defined(_OPENMP)
+#pragma omp parallel for schedule(static)
+#endif
         for (int32_t j = 0; j < ny; ++j) {
+            double rin = 0.0;
+            double rout = 0.0;
+            const size_t row = static_cast<size_t>(j) * static_cast<size_t>(nx);
             for (int32_t i = 0; i < nx; ++i) {
-                const size_t idx = static_cast<size_t>(j) * static_cast<size_t>(nx) + static_cast<size_t>(i);
-                mass_in += w_cur[idx] * area[idx];
-                mass_out += w_adv[idx] * area[idx];
+                const size_t idx = row + static_cast<size_t>(i);
+                rin += w_cur[idx] * area[idx];
+                rout += w_adv[idx] * area[idx];
             }
+            row_mass_in[static_cast<size_t>(j)] = rin;
+            row_mass_out[static_cast<size_t>(j)] = rout;
         }
+        /* Fixed tree reduction over rows (pairwise collapse, deterministic). */
+        int32_t m = ny;
+        while (m > 1) {
+            const int32_t half = (m + 1) / 2;
+            for (int32_t k = 0; k < m / 2; ++k) {
+                row_mass_in[static_cast<size_t>(k)] = row_mass_in[static_cast<size_t>(2 * k)] + row_mass_in[static_cast<size_t>(2 * k + 1)];
+                row_mass_out[static_cast<size_t>(k)] = row_mass_out[static_cast<size_t>(2 * k)] + row_mass_out[static_cast<size_t>(2 * k + 1)];
+            }
+            if (m % 2 == 1) {
+                row_mass_in[static_cast<size_t>(half - 1)] = row_mass_in[static_cast<size_t>(m - 1)];
+                row_mass_out[static_cast<size_t>(half - 1)] = row_mass_out[static_cast<size_t>(m - 1)];
+            }
+            m = half;
+        }
+        const double mass_in = row_mass_in[0];
+        const double mass_out = row_mass_out[0];
         if (mass_out > MASS_TINY) {
             const double scale = mass_in / mass_out;
 #if defined(_OPENMP)
