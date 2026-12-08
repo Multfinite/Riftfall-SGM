@@ -100,11 +100,14 @@
 from __future__ import annotations
 
 import math
+import os
 
 import numpy as np
 
 from .surface import EARTH_RADIUS_M
 from .wind import GRAVITY_DEFAULT, derivatives, divergence
+
+MOISTURE_BACKEND = os.getenv("PLANETGEN_MOISTURE_BACKEND", "auto")
 
 MAGNUS_A_PA = 611.2            # a, Па (Alduchov & Eskridge 1996) [В]
 MAGNUS_B = 17.625              # b, безразмерный [В]
@@ -409,39 +412,79 @@ def moisture_budget(u: np.ndarray,
     p_oro_total = np.zeros((ny, nx))
     e_total = np.zeros((ny, nx))
 
-    # D3: ветер постоянен — предвычислить индексы/веса bilinear один раз.
-    adv_sampler = _make_bilinear_sampler(
-        ny, nx, -v_in * dt_seconds / dy_m, u_in * dt_seconds / dx_m)
+    # D4: native kernel (range-split), fallback to original python loop.
+    backend = MOISTURE_BACKEND
+    if backend not in {"auto", "native", "python"}:
+        backend = "auto"
+    _nk = None
+    try:
+        from .. import native_kernels as _nk
+    except Exception:
+        if backend == "native":
+            raise
+        _nk = None
 
-    for _step in range(1, steps + 1):                                            # ровно steps, без сходимости
-        # Шаг 1: лагранжева адвекция (обратная траектория).
-        w_dep = _sample_bilinear_precomputed(w, adv_sampler)
-        # Шаг 6: затухание тени по пути, по маске ячейки прибытия.
-        w_adv = np.where(water, w_sat + (w_dep - w_sat) * ocean_f,
-                         w_dep * land_f)
-        # Шаг 1: clamp(0, W_max) и глобальная нормировка массы.
-        w_adv = np.clip(w_adv, 0.0, w_max_mm)
-        mass_in = float((w * area).sum())
-        mass_out = float((w_adv * area).sum())
-        if mass_out > _MASS_TINY:
-            w_adv = w_adv * (mass_in / mass_out)
-        # Члены бюджета — на W(n), явная схема (формула спеки).
-        p_ls, p_conv_th = condensation_rates(w, w_sat)
-        conv = np.maximum(0.0, -divergence(w * u_in, w * v_in, dx_m, dy_m))
-        p_conv = p_conv_th + convergence_k * conv
-        e_rate = evaporation_rate(w, w_sat, water)
-        w = w_adv + dt_seconds * (e_rate - p_ls - p_conv - oro_rate)
-        # Накопление источников/стоков (мм).
-        p_ls_total += dt_seconds * p_ls
-        p_conv_total += dt_seconds * p_conv
-        p_oro_total += dt_seconds * oro_rate
-        e_total += dt_seconds * e_rate
-        if checkpoint_every > 0 and step_callback is not None and (_step % checkpoint_every == 0 or _step == steps):
-            _state = {"w": w, "p_ls_total": p_ls_total, "p_conv_total": p_conv_total, "p_oro_total": p_oro_total, "e_total": e_total}
-            try:
-                step_callback(_step, steps, _state)
-            except TypeError:
-                step_callback(_step, steps)
+    if _nk is not None:
+        # Chunk by checkpoint_every to preserve step_callback/progress.
+        cb_every = checkpoint_every if (checkpoint_every > 0 and step_callback is not None) else 0
+        step_from = 0
+        while step_from < steps:
+            if cb_every > 0:
+                next_boundary = ((step_from // cb_every) + 1) * cb_every
+                step_to = min(next_boundary, steps)
+            else:
+                step_to = steps
+            _nk.moisture_step_range(
+                w, u_in, v_in, t_in, h, water, lat,
+                dt_seconds=dt_seconds, pressure_pa=pressure_pa, gravity=gravity,
+                radius_m=radius, w_max_mm=w_max_mm, convergence_k=convergence_k,
+                step_from=step_from, step_to=step_to,
+                p_ls=p_ls_total, p_conv=p_conv_total, p_oro=p_oro_total, evap=e_total,
+                backend=backend,
+            )
+            if cb_every > 0 and (step_to % cb_every == 0 or step_to == steps):
+                _state = {"w": w, "p_ls_total": p_ls_total, "p_conv_total": p_conv_total,
+                          "p_oro_total": p_oro_total, "e_total": e_total}
+                try:
+                    step_callback(step_to, steps, _state)
+                except TypeError:
+                    step_callback(step_to, steps)
+            step_from = step_to
+    else:
+        # Original python loop (fallback when native_kernels import fails).
+        # D3: ���� ����ﭥ� - �।���᫨�� �������/��� bilinear ���� ࠧ.
+        adv_sampler = _make_bilinear_sampler(
+            ny, nx, -v_in * dt_seconds / dy_m, u_in * dt_seconds / dx_m)
+
+        for _step in range(1, steps + 1):                                            # ஢�� steps, ��� �室�����
+            # ��� 1: ���࠭���� ������� (���⭠� �ࠥ����).
+            w_dep = _sample_bilinear_precomputed(w, adv_sampler)
+            # ��� 6: ����堭�� ⥭� �� ���, �� ��᪥ �祩�� �ਡ���.
+            w_adv = np.where(water, w_sat + (w_dep - w_sat) * ocean_f,
+                             w_dep * land_f)
+            # ��� 1: clamp(0, W_max) � ������쭠� ��ନ஢�� �����.
+            w_adv = np.clip(w_adv, 0.0, w_max_mm)
+            mass_in = float((w * area).sum())
+            mass_out = float((w_adv * area).sum())
+            if mass_out > _MASS_TINY:
+                w_adv = w_adv * (mass_in / mass_out)
+            # ����� ��� - �� W(n), �� �奬� (��㫠 ᯥ��).
+            p_ls, p_conv_th = condensation_rates(w, w_sat)
+            conv = np.maximum(0.0, -divergence(w * u_in, w * v_in, dx_m, dy_m))
+            p_conv = p_conv_th + convergence_k * conv
+            e_rate = evaporation_rate(w, w_sat, water)
+            w = w_adv + dt_seconds * (e_rate - p_ls - p_conv - oro_rate)
+            # ���������� ���筨���/�⮪�� (��).
+            p_ls_total += dt_seconds * p_ls
+            p_conv_total += dt_seconds * p_conv
+            p_oro_total += dt_seconds * oro_rate
+            e_total += dt_seconds * e_rate
+            if checkpoint_every > 0 and step_callback is not None and (_step % checkpoint_every == 0 or _step == steps):
+                _state = {"w": w, "p_ls_total": p_ls_total, "p_conv_total": p_conv_total, "p_oro_total": p_oro_total, "e_total": e_total}
+                try:
+                    step_callback(_step, steps, _state)
+                except TypeError:
+                    step_callback(_step, steps)
 
     # Финальный зажим состояния (решение 8 конца [Г]: W ≥ 0 на выходе).
     w = np.clip(w, 0.0, w_max_mm)
