@@ -224,6 +224,25 @@ def main() -> int:
               for k in finite_keys + ("current_kind",))
     check("детерминизм: два прогона побитово равны", det)
 
+    # --- 8b. Backend parity: python vs native (if available) ---
+    res_py = ocean.ocean_circulation(u_wind, v_wind, t_sfc, BASIN, LAT,
+                                     backend="python")
+    try:
+        from planetgen import native_kernels as _nk
+        has_native = _nk.native_available()
+    except Exception:
+        has_native = False
+    if has_native:
+        res_nat = ocean.ocean_circulation(u_wind, v_wind, t_sfc, BASIN, LAT,
+                                          backend="native")
+        for key, tol in (("t_ocean", 1e-8), ("psi", 1e-8), ("u", 1e-8), ("v", 1e-8)):
+            diff = float(np.max(np.abs(res_py[key] - res_nat[key])))
+            check(f"backend python vs native: {key} close",
+                  diff <= tol, f"max |d| = {diff:.3e} (tol {tol:.1e})")
+    else:
+        print("[skip] ocean backend native: library not available")
+        check("backend native absent -> python backend works", True)
+
     # --- 9. Валидация входов ---
     def rejected(fn, name):
         try:

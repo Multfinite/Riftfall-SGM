@@ -100,11 +100,13 @@
 from __future__ import annotations
 
 import math
+import os
 
 import numpy as np
 
 from .surface import EARTH_RADIUS_M
 from .wind import derivatives, divergence, poisson_eigenvalues
+from .. import native_kernels as _native_kernels
 
 RHO_AIR = 1.2                   # кг/м³, плотность воздуха (§7.7.1)
 DRAG_COEFF = 1.3e-3             # C_D (§7.7.1)
@@ -130,6 +132,8 @@ CURRENT_KIND_WARM = 1
 CURRENT_KIND_COLD = 2
 CURRENT_KIND_MIXED = 3
 _NULL_RELATIVE = 1.0e-15        # порог нуль-мод (решение 2 [Г])
+
+OCEAN_BACKEND = os.getenv("PLANETGEN_OCEAN_BACKEND", "auto")
 
 
 def wind_stress(u: np.ndarray, v: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -385,6 +389,27 @@ def classify_current_kind(speed_ms: np.ndarray, delta_t_k: np.ndarray,
     return kind
 
 
+def _ocean_native_params_compatible(salinity_ppt: float,
+                                    e_minus_p_kgm2: float | np.ndarray,
+                                    k_th: float) -> bool:
+    """Native kernel ABI фиксирует S=S0, E-P=0, k_th=K_TH_DEFAULT."""
+    if float(salinity_ppt) != float(SALINITY_REF_PPT):
+        return False
+    if float(k_th) != float(K_TH_DEFAULT):
+        return False
+    emp = np.asarray(e_minus_p_kgm2, dtype=float)
+    if emp.ndim == 0:
+        return float(emp) == 0.0
+    return bool(np.all(emp == 0.0))
+
+
+def _resolve_ocean_backend(backend: str | None) -> str:
+    name = OCEAN_BACKEND if backend is None else backend
+    if name not in {"auto", "native", "python"}:
+        raise ValueError(f"unknown ocean backend: {name!r}")
+    return name
+
+
 def ocean_circulation(u_wind: np.ndarray,
                       v_wind: np.ndarray,
                       t_sfc: np.ndarray,
@@ -402,7 +427,8 @@ def ocean_circulation(u_wind: np.ndarray,
                       friction_rate: float = FRICTION_RATE_PER_S,
                       jacobi_iterations: int = JACOBI_ITERATIONS,
                       checkpoint_every: int = 0,
-                      step_callback=None) -> dict:
+                      step_callback=None,
+                      backend: str | None = None) -> dict:
     """Стадия OCEAN (§7.7): поверхностные течения и температура воды.
 
     Входы:
@@ -479,30 +505,79 @@ def ocean_circulation(u_wind: np.ndarray,
     dx_m = 2.0 * math.pi * radius / nx
     dy_m = math.pi * radius / ny
 
+    backend_used = _resolve_ocean_backend(backend)
+    use_native = False
+    if backend_used != "python" and _ocean_native_params_compatible(salinity_ppt, emp, k_th):
+        if backend_used == "native" or _native_kernels.native_available():
+            use_native = True
+    # Preserve python-side validation semantics for both paths.
+    if steps <= 0:
+        raise ValueError(f"steps {steps} <= 0")
+    if dt_seconds <= 0.0 or relax_seconds <= 0.0 or diffusivity_m2s < 0.0:
+        raise ValueError("dt_seconds, relax_seconds должны быть > 0, "
+                         "diffusivity_m2s >= 0")
+
     # Шаги 1–2: напряжение и его завихрённость (над сушей — нуль).
     tau_x, tau_y = wind_stress(u_in, v_in)
     zeta_tau = stress_vorticity(tau_x, tau_y, dx_m, dy_m, water)
-    # Шаги 3–4: функция тока с трением и обтеканием берегов.
-    psi = streamfunction(zeta_tau, dx_m, dy_m, water, friction_rate,
-                         jacobi_iterations)
-    _, dpsi_dy = derivatives(psi, dx_m, dy_m)
-    dpsi_dx, _ = derivatives(psi, dx_m, dy_m)
-    u_cur = -dpsi_dy
-    v_cur = dpsi_dx
-    # Шаг 5: термохалинная добавка (S — из E − P, по умолчанию однородная).
-    salinity = salinity_from_forcing(salinity_ppt, emp)
-    u_hal, v_hal = thermohaline_current(t_in, salinity, dx_m, dy_m, k_th)
-    u_total = u_cur + u_hal
-    v_total = v_cur + v_hal
-    # Берега: скорость обнуляется (§7.7.4, «поле обнуляется на суше»).
-    u_total = np.where(water, u_total, 0.0)
-    v_total = np.where(water, v_total, 0.0)
-    # Шаг 6: перенос тепла суммарным течением (фиксированное число шагов).
-    t_ocean = advect_temperature(t_in, u_total, v_total, dx_m, dy_m, steps,
-                                 dt_seconds, relax_seconds, diffusivity_m2s,
-                                 checkpoint_every=checkpoint_every,
-                                 step_callback=step_callback)
-    t_ocean = np.where(water, t_ocean, t_in)
+
+    if use_native:
+        # Native kernel (D4): psi + temperature advection over step ranges.
+        # ABI supports default salinity (S0), e_minus_p==0, k_th default.
+        psi = np.zeros((ny, nx), dtype=np.float64)
+        t_ocean = np.array(t_in, dtype=np.float64, copy=True)
+        water_u8 = np.ascontiguousarray(water, dtype=np.uint8)
+        s0 = 0
+        while s0 < steps:
+            e = min(s0 + checkpoint_every, steps) if (checkpoint_every > 0 and step_callback is not None) else steps
+            _native_kernels.ocean_step_range(
+                psi, t_ocean, t_in, u_in, v_in, water_u8,
+                dx_m=dx_m, dy_m=dy_m, dt_seconds=dt_seconds,
+                relax_seconds=relax_seconds, diffusivity_m2s=diffusivity_m2s,
+                friction_rate=friction_rate, jacobi_iterations=jacobi_iterations,
+                step_from=s0, step_to=e, backend=("native" if backend_used == "native" else "auto"))
+            s0 = e
+            if checkpoint_every > 0 and step_callback is not None and (s0 % checkpoint_every == 0 or s0 == steps):
+                _state = {"t_ocean": t_ocean}
+                try:
+                    step_callback(s0, steps, _state)
+                except TypeError:
+                    step_callback(s0, steps)
+        # Recompute cheap derived fields for full result dict.
+        _, dpsi_dy = derivatives(psi, dx_m, dy_m)
+        dpsi_dx, _ = derivatives(psi, dx_m, dy_m)
+        u_cur = -dpsi_dy
+        v_cur = dpsi_dx
+        salinity = salinity_from_forcing(salinity_ppt, emp)
+        u_hal, v_hal = thermohaline_current(t_in, salinity, dx_m, dy_m, k_th)
+        u_total = u_cur + u_hal
+        v_total = v_cur + v_hal
+        # Берега: скорость обнуляется (§7.7.4, «поле обнуляется на суше»).
+        u_total = np.where(water, u_total, 0.0)
+        v_total = np.where(water, v_total, 0.0)
+        t_ocean = np.where(water, t_ocean, t_in)
+    else:
+        # Шаги 3–4: функция тока с трением и обтеканием берегов.
+        psi = streamfunction(zeta_tau, dx_m, dy_m, water, friction_rate,
+                             jacobi_iterations)
+        _, dpsi_dy = derivatives(psi, dx_m, dy_m)
+        dpsi_dx, _ = derivatives(psi, dx_m, dy_m)
+        u_cur = -dpsi_dy
+        v_cur = dpsi_dx
+        # Шаг 5: термохалинная добавка (S — из E − P, по умолчанию однородная).
+        salinity = salinity_from_forcing(salinity_ppt, emp)
+        u_hal, v_hal = thermohaline_current(t_in, salinity, dx_m, dy_m, k_th)
+        u_total = u_cur + u_hal
+        v_total = v_cur + v_hal
+        # Берега: скорость обнуляется (§7.7.4, «поле обнуляется на суше»).
+        u_total = np.where(water, u_total, 0.0)
+        v_total = np.where(water, v_total, 0.0)
+        # Шаг 6: перенос тепла суммарным течением (фиксированное число шагов).
+        t_ocean = advect_temperature(t_in, u_total, v_total, dx_m, dy_m, steps,
+                                     dt_seconds, relax_seconds, diffusivity_m2s,
+                                     checkpoint_every=checkpoint_every,
+                                     step_callback=step_callback)
+        t_ocean = np.where(water, t_ocean, t_in)
     t_anomaly = t_ocean - t_in
     # Шаг 7: классификация.
     speed = np.hypot(u_total, v_total)
