@@ -179,7 +179,9 @@ def _chain_to_cloudiness(temperature_c: np.ndarray, height_m: np.ndarray,
                          gravity: float, *,
                          pressure_pa: float = PRESSURE_DEFAULT_PA,
                          moisture_checkpoint_every: int = 0,
-                         moisture_step_callback=None) -> tuple:
+                         moisture_step_callback=None,
+                         moisture_start_step: int = 0,
+                         moisture_initial_state: dict | None = None) -> tuple:
     """Цепочка SURFACE→WIND→MOISTURE от текущей T EBM: облачность итерации.
 
     Используется в первом albedo-проходе для получения cloudiness
@@ -195,7 +197,9 @@ def _chain_to_cloudiness(temperature_c: np.ndarray, height_m: np.ndarray,
         pressure_pa=pressure_pa, gravity=gravity, radius=radius_m,
         steps=STEPS_MOISTURE, dt_seconds=MOISTURE_DT_S,
         checkpoint_every=moisture_checkpoint_every,
-        step_callback=moisture_step_callback)
+        step_callback=moisture_step_callback,
+        start_step=moisture_start_step,
+        initial_state=moisture_initial_state)
     return surf, wind_out, moist
 
 
@@ -225,7 +229,9 @@ def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
         save_checkpoint as _ck_save,
         mark_sub_checkpoint as _ck_sub,
         save_sub_checkpoint_state as _ck_save_state,
+        load_sub_checkpoint_state as _ck_load_state,
         sub_checkpoint_path as _ck_sub_path,
+        should_run_stage as _ck_should_run,
     )
 
     def _pst(name, steps=None):
@@ -303,6 +309,35 @@ def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
                     pass
         return _cb
 
+    def _resume_sub(stage_name: str, expected_steps: int):
+        """Return (start_step, initial_state) for partial step-resume, or (0, None)."""
+        if checkpoint is None or not inputs_digest:
+            return 0, None
+        st = (checkpoint.get("stages") or {}).get(f"climate.{stage_name}") or {}
+        # Resume only an interrupted (running) stage with matching digest.
+        if st.get("status") != "running":
+            return 0, None
+        if st.get("inputsDigest") != inputs_digest:
+            return 0, None
+        state_file = st.get("stateFile")
+        step = st.get("step")
+        if not state_file or step is None:
+            return 0, None
+        try:
+            from pathlib import Path as _Path
+            p = _Path(state_file)
+            if not p.is_absolute() and checkpoint_path is not None:
+                p = _Path(checkpoint_path).parent / p
+            if not p.exists():
+                return 0, None
+            state = _ck_load_state(p)
+            step_i = int(step)
+            if step_i <= 0 or step_i > int(expected_steps):
+                return 0, None
+            return step_i, state
+        except Exception:
+            return 0, None
+
 
     nx, ny = params.grid
     height = cell_heights(field, nx, ny)
@@ -371,12 +406,15 @@ def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
             if _pass < ALBEDO_PASSES - 1:
                 _t_pre = _pst("moisture_prepass", steps=STEPS_MOISTURE)
                 try:
+                    _mp_start, _mp_state = _resume_sub("moisture_prepass", STEPS_MOISTURE)
                     chain = _chain_to_cloudiness(
                         t_current, height, water, lat,
                         radius_m, period_s, gravity,
                         pressure_pa=p0_pa,
                         moisture_checkpoint_every=checkpoint_every,
-                        moisture_step_callback=_step_cb("moisture_prepass") if checkpoint_every > 0 else None)
+                        moisture_step_callback=_step_cb("moisture_prepass") if checkpoint_every > 0 else None,
+                        moisture_start_step=_mp_start,
+                        moisture_initial_state=_mp_state)
                     _pok("moisture_prepass", _t_pre)
                 except Exception as _e:
                     _pfail("moisture_prepass", _e)
@@ -425,12 +463,20 @@ def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
     # 6. MOISTURE: годовые P/E по годовому ветру (§7.6).
     _t = _pst("moisture", steps=STEPS_MOISTURE)
     try:
+        _moist_start, _moist_state = _resume_sub("moisture", STEPS_MOISTURE)
+        if _moist_start > 0 and reporter is not None:
+            try:
+                reporter.stage_step("climate.moisture", step=_moist_start, steps=STEPS_MOISTURE)
+            except Exception:
+                pass
         moist = _moisture.moisture_budget(
             wind_out["u"], wind_out["v"], surf["t_sfc"], height, water, lat,
             pressure_pa=p0_pa, gravity=gravity, radius=radius_m,
             steps=STEPS_MOISTURE, dt_seconds=MOISTURE_DT_S,
             checkpoint_every=checkpoint_every,
-            step_callback=_step_cb("moisture") if checkpoint_every > 0 else None)
+            step_callback=_step_cb("moisture") if checkpoint_every > 0 else None,
+            start_step=_moist_start,
+            initial_state=_moist_state)
         _pok("moisture", _t)
     except Exception as _e:
         _pfail("moisture", _e)

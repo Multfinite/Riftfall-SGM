@@ -317,7 +317,9 @@ def moisture_budget(u: np.ndarray,
                     w_max_mm: float = W_MAX_MM,
                     convergence_k: float = CONVERGENCE_K,
                     checkpoint_every: int = 0,
-                    step_callback=None) -> dict:
+                    step_callback=None,
+                    start_step: int = 0,
+                    initial_state: dict | None = None) -> dict:
     """Стадия MOISTURE (§7.6): влага, осадки и испарение.
 
     Входы:
@@ -385,6 +387,9 @@ def moisture_budget(u: np.ndarray,
         raise ValueError(f"w_max_mm {w_max_mm} <= 0")
     if convergence_k < 0.0:
         raise ValueError(f"convergence_k {convergence_k} < 0")
+    start_step = int(start_step)
+    if start_step < 0 or start_step > steps:
+        raise ValueError(f"start_step {start_step} out of range 0..{steps}")
 
     dx_m = 2.0 * math.pi * radius / nx
     dy_m = math.pi * radius / ny
@@ -405,12 +410,27 @@ def moisture_budget(u: np.ndarray,
     ocean_f = np.exp(-speed * dt_seconds / SHADOW_OCEAN_M)
 
     # Начальное условие: W₀ = 0,5·W_sat (решение 5 [Г]).
-    w = 0.5 * w_sat.copy()
-
-    p_ls_total = np.zeros((ny, nx))
-    p_conv_total = np.zeros((ny, nx))
-    p_oro_total = np.zeros((ny, nx))
-    e_total = np.zeros((ny, nx))
+    # Step-resume: восстановление из sub-checkpoint state (w + накопленные суммы).
+    if initial_state is not None and start_step > 0:
+        def _arr(name: str) -> np.ndarray:
+            if name not in initial_state:
+                raise ValueError(f"initial_state missing key {name!r}")
+            arr = np.array(initial_state[name], dtype=float)
+            if arr.shape != (ny, nx):
+                raise ValueError(
+                    f"initial_state[{name!r}]: shape {arr.shape} != grid {(ny, nx)}")
+            return arr
+        w = _arr("w")
+        p_ls_total = _arr("p_ls_total")
+        p_conv_total = _arr("p_conv_total")
+        p_oro_total = _arr("p_oro_total")
+        e_total = _arr("e_total")
+    else:
+        w = 0.5 * w_sat.copy()
+        p_ls_total = np.zeros((ny, nx))
+        p_conv_total = np.zeros((ny, nx))
+        p_oro_total = np.zeros((ny, nx))
+        e_total = np.zeros((ny, nx))
 
     # D4: native kernel (range-split), fallback to original python loop.
     backend = MOISTURE_BACKEND
@@ -427,7 +447,7 @@ def moisture_budget(u: np.ndarray,
     if _nk is not None:
         # Chunk by checkpoint_every to preserve step_callback/progress.
         cb_every = checkpoint_every if (checkpoint_every > 0 and step_callback is not None) else 0
-        step_from = 0
+        step_from = start_step
         while step_from < steps:
             if cb_every > 0:
                 next_boundary = ((step_from // cb_every) + 1) * cb_every
@@ -456,7 +476,7 @@ def moisture_budget(u: np.ndarray,
         adv_sampler = _make_bilinear_sampler(
             ny, nx, -v_in * dt_seconds / dy_m, u_in * dt_seconds / dx_m)
 
-        for _step in range(1, steps + 1):                                            # ஢�� steps, ��� �室�����
+        for _step in range(start_step + 1, steps + 1):                                            # ஢�� steps, ��� �室�����
             # ��� 1: ���࠭���� ������� (���⭠� �ࠥ����).
             w_dep = _sample_bilinear_precomputed(w, adv_sampler)
             # ��� 6: ����堭�� ⥭� �� ���, �� ��᪥ �祩�� �ਡ���.

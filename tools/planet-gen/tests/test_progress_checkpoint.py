@@ -257,6 +257,47 @@ class ProgressCheckpointTests(unittest.TestCase):
             finally:
                 reporter.stop()
 
+    def test_moisture_step_resume_matches_continuous(self) -> None:
+        from planetgen.climate.moisture import moisture_budget
+
+        ny, nx = 8, 16
+        lat = np.linspace(90 - 180 / (2 * ny), -90 + 180 / (2 * ny), ny)
+        rng = np.random.default_rng(42)
+        u = 5.0 * np.ones((ny, nx))
+        v = 0.5 * np.sin(np.deg2rad(lat))[:, None] * np.ones((1, nx))
+        t_sfc = 20.0 - 40.0 * (np.abs(lat)[:, None] / 90.0) * np.ones((1, nx))
+        height = 100.0 * rng.standard_normal((ny, nx))
+        is_water = np.zeros((ny, nx), dtype=bool)
+        is_water[::2, ::2] = True
+
+        kwargs = dict(u=u, v=v, t_sfc=t_sfc, height_m=height, is_water=is_water,
+                      lat_deg=lat, steps=20, dt_seconds=6 * 3600)
+        full = moisture_budget(**kwargs)
+
+        captured: dict = {}
+
+        def cb(step, steps, state):
+            if step == 8:
+                captured["step"] = step
+                captured["state"] = {k: (v.copy() if hasattr(v, "copy") else v)
+                                     for k, v in state.items()}
+
+        part = moisture_budget(**kwargs, checkpoint_every=4, step_callback=cb)
+        self.assertEqual(captured.get("step"), 8)
+        # interrupted run that continued to the end must still match continuous
+        np.testing.assert_allclose(part["precip_mm_year"], full["precip_mm_year"], rtol=1e-12, atol=1e-12)
+
+        resumed = moisture_budget(**kwargs, start_step=8, initial_state=captured["state"])
+        for key in ("w", "precip_mm_year", "evap_mm_year", "p_ls_mm_year",
+                    "p_conv_mm_year", "p_oro_mm_year", "rh", "cloudiness"):
+            np.testing.assert_allclose(resumed[key], full[key], rtol=1e-12, atol=1e-12)
+        self.assertAlmostEqual(resumed["evap_scale"], full["evap_scale"], places=12)
+        self.assertAlmostEqual(resumed["balance_ratio"], full["balance_ratio"], places=12)
+
+        # start_step=0 / no state => identical to default
+        again = moisture_budget(**kwargs, start_step=0, initial_state=None)
+        np.testing.assert_allclose(again["precip_mm_year"], full["precip_mm_year"], rtol=0, atol=0)
+
 
 if __name__ == "__main__":
     unittest.main()
