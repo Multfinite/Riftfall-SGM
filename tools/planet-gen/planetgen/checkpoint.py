@@ -17,6 +17,39 @@ from typing import Any, Mapping
 SCHEMA = "planet.checkpoint/1"
 
 
+def _replace_file(tmp: Path, path: Path) -> None:
+    try:
+        os.replace(tmp, path)
+    except PermissionError:
+        # Windows/SMB can deny atomic rename over an existing target.
+        if path.exists():
+            bak = path.with_name(path.name + '.bak')
+            try:
+                if bak.exists():
+                    bak.unlink()
+            except Exception:
+                pass
+            try:
+                os.replace(path, bak)
+            except Exception:
+                # last resort: direct overwrite
+                path.write_bytes(Path(tmp).read_bytes())
+                try:
+                    tmp.unlink()
+                except Exception:
+                    pass
+                return
+            try:
+                os.replace(tmp, path)
+            finally:
+                try:
+                    if bak.exists():
+                        bak.unlink()
+                except Exception:
+                    pass
+        else:
+            raise
+
 def _utc_now() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
@@ -30,7 +63,7 @@ def _atomic_write_json(path: Path, data: dict[str, Any]) -> None:
         fh.write(payload)
         fh.flush()
         os.fsync(fh.fileno())
-    os.replace(tmp, path)
+    _replace_file(tmp, path)
 
 
 def canonical_json(data: Any) -> str:
@@ -247,7 +280,7 @@ def save_sub_checkpoint_state(
             np.savez_compressed(fh, **{k: v for k, v in state.items()})
             fh.flush()
             os.fsync(fh.fileno())
-        os.replace(tmp, path)
+        _replace_file(tmp, path)
         return path
     if fmt == "json":
         def _default(obj: Any) -> Any:
@@ -268,7 +301,7 @@ def save_sub_checkpoint_state(
             fh.write(payload)
             fh.flush()
             os.fsync(fh.fileno())
-        os.replace(tmp, path)
+        _replace_file(tmp, path)
         return path
     raise ValueError(f"unsupported sub-checkpoint format: {fmt!r}")
 
@@ -329,7 +362,7 @@ def save_stage_artifact(
         pickle.dump(envelope, fh, protocol=4)
         fh.flush()
         os.fsync(fh.fileno())
-    os.replace(tmp, path)
+    _replace_file(tmp, path)
     return path
 
 
