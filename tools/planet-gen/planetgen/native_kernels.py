@@ -55,16 +55,22 @@ def _candidate_paths() -> list[Path]:
     pkg_dir = here.parent            # tools/planet-gen/planetgen
     planetgen_dir = pkg_dir.parent   # tools/planet-gen
     native_dir = planetgen_dir / "native"
+    repo_root = planetgen_dir.parent.parent  # repo root (contains tools/)
 
     names = _library_names()
     for name in names:
+        # Stable in-repo location (preferred for local builds).
+        candidates.append(native_dir / "bin" / name)
+        # Legacy / build-tree locations.
         candidates.append(native_dir / name)
         candidates.append(native_dir / "build" / name)
         candidates.append(native_dir / "build" / "Release" / name)
         candidates.append(native_dir / "build" / "Debug" / name)
         candidates.append(native_dir / "build" / "lib" / name)
         candidates.append(native_dir / "build" / "bin" / name)
+        # Next to the package and repo-relative fallback.
         candidates.append(pkg_dir / name)
+        candidates.append(repo_root / "tools" / "planet-gen" / "native" / "bin" / name)
         candidates.append(Path.cwd() / name)
 
     # Unique, preserve order.

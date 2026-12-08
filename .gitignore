@@ -9,3 +9,7 @@ cmake-build-*/
 *.out
 *.log
 *.shm
+
+# planet-gen native kernel local build output
+tools/planet-gen/native/bin/
+
