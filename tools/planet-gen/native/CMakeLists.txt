@@ -10,6 +10,8 @@ option(PLANETGEN_BUILD_TESTS "Build native smoke tests" OFF)
 add_library(planetgen_kernels SHARED
     src/kernels.cpp
     src/point_in_polygon.cpp
+    src/moisture.cpp
+    src/ocean.cpp
 )
 
 target_include_directories(planetgen_kernels
