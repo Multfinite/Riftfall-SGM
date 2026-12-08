@@ -431,6 +431,7 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
              algorithm: str = DEFAULT_ALGORITHM,
              export_fields: str = "annual",
              field_format: str = "json",
+             export_on_ready: bool = False,
              *,
              progress_port: int = 0,
              checkpoint_every: int = 500,
@@ -623,6 +624,29 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
             source_art_name = _save_stage("source", {"field": field, "plates": plates, "extras": extras})
             _stage_ok("source", seconds=round(time.monotonic() - t0, 3),
                       artifacts=[source_art_name] if source_art_name else [])
+
+        # --- eager layer export (source/spin ready) ---
+        _ready_written: set[str] = set()
+        if export_on_ready and export_fields and export_fields != "none":
+            try:
+                import numpy as _np
+                _nx, _ny = params.grid
+                _lat = 90.0 - (_np.arange(_ny, dtype=float) + 0.5) * 180.0 / _ny
+                _lon = -180.0 + (_np.arange(_nx, dtype=float) + 0.5) * 360.0 / _nx
+                _field_arr = _np.asarray(field, dtype=float)
+                if _field_arr.shape == (_ny + 1, _nx + 1):
+                    _hm = 0.25 * (_field_arr[:-1, :-1] + _field_arr[1:, :-1] + _field_arr[:-1, 1:] + _field_arr[1:, 1:])
+                elif _field_arr.shape == (_ny, _nx):
+                    _hm = _field_arr
+                else:
+                    _hm = _np.resize(_field_arr, (_ny, _nx))
+                _stub = {"nx": _nx, "ny": _ny, "height_m": _hm, "is_water": (_hm <= 0.0), "lat": _lat, "lon": _lon}
+                _ctx_early = field_export.FieldContext(_stub, params, field, seed, rng_algorithm=algorithm)
+                _new = field_export.export_ready_fields(_ctx_early, export_fields, maps_dir=maps, fmt=field_format, already_written=_ready_written)
+                if _new and reporter is not None:
+                    reporter.stage_step("source", message=f"exported {len(_new)} layer(s) on-ready")
+            except Exception:
+                pass
 
         # --- relief ---
         relief_art_name = None
@@ -880,13 +904,22 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
         if not _climate_loaded:
             _stage_start("climate", message="climate pipeline")
             t_climate = time.monotonic()
+            _on_layer_ready = None
+            if export_on_ready and export_fields and export_fields != "none":
+                def _on_layer_ready(stage_name, partial_climate):
+                    try:
+                        _ctxp = field_export.FieldContext(partial_climate, params, field, seed, rng_algorithm=algorithm)
+                        field_export.export_ready_fields(_ctxp, export_fields, maps_dir=maps, fmt=field_format, already_written=_ready_written)
+                    except Exception:
+                        pass
             climate = run_pipeline(params, field, seed, rng_algorithm=algorithm,
                                    lakes=lakes,
                                    reporter=reporter,
                                    checkpoint=ck,
                                    checkpoint_path=checkpoint_path,
                                    inputs_digest=inputs_digest,
-                                   checkpoint_every=checkpoint_every)
+                                   checkpoint_every=checkpoint_every,
+                                   on_layer_ready=_on_layer_ready)
             climate_art_name = _save_stage("climate", {"climate": climate})
             _stage_ok("climate", seconds=round(time.monotonic() - t_climate, 3),
                       artifacts=[climate_art_name] if climate_art_name else [])
@@ -908,11 +941,25 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
             ctx = field_export.FieldContext(
                 climate, params, field, seed, rng_algorithm=algorithm)
             written: list[dict] = []
-            for field_id, doc in field_export.export_field_documents(ctx, export_fields):
-                filename = field_export.field_filename(field_id, ctx.epoch, field_format)
-                entry = field_export.write_field_document(
-                    maps / field_export.FIELD_DIRECTORY / filename, doc, field_format)
-                written.append(entry)
+            if export_on_ready and '_ready_written' in locals() and _ready_written:
+                # remaining layers ready after climate; export them now
+                written.extend(field_export.export_ready_fields(ctx, export_fields, maps_dir=maps, fmt=field_format, already_written=_ready_written))
+                # include already-exported early layers in report (deterministic order)
+                for field_id in field_export.select_field_ids(export_fields):
+                    filename = field_export.field_filename(field_id, ctx.epoch, field_format)
+                    fpath = maps / field_export.FIELD_DIRECTORY / filename
+                    if fpath.exists() and not any(w.get('fieldId') == field_id for w in written):
+                        from .overlays import _sha256_file as _sha
+                        written.append({"fieldId": field_id, "file": f"maps/{field_export.FIELD_DIRECTORY}/{filename}",
+                                        "bytes": fpath.stat().st_size, "sha256": _sha(fpath)})
+                _order = {fid: i for i, fid in enumerate(field_export.select_field_ids(export_fields))}
+                written.sort(key=lambda e: _order.get(e.get('fieldId'), 10**9))
+            else:
+                for field_id, doc in field_export.export_field_documents(ctx, export_fields):
+                    filename = field_export.field_filename(field_id, ctx.epoch, field_format)
+                    entry = field_export.write_field_document(
+                        maps / field_export.FIELD_DIRECTORY / filename, doc, field_format)
+                    written.append(entry)
             fields_block = field_export.build_fields_block(written)
         report["fields"] = fields_block
         (out_dir / "report.json").write_text(

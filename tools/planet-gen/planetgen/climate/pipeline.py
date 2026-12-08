@@ -208,7 +208,8 @@ def _chain_to_cloudiness(temperature_c: np.ndarray, height_m: np.ndarray,
 def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
                  lakes=None, *, reporter=None, checkpoint=None,
                  checkpoint_path=None, inputs_digest=None,
-                 checkpoint_every: int = 0) -> dict:
+                 checkpoint_every: int = 0,
+                 on_layer_ready=None) -> dict:
     """Полный климатический конвейер §7.10 на сетке `params.grid`.
 
     Вход: `params` — `PlanetParams`; `field` — поле высот генератора,
@@ -235,6 +236,14 @@ def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
         sub_checkpoint_path as _ck_sub_path,
         should_run_stage as _ck_should_run,
     )
+
+    def _notify_layer_ready(stage_name: str, partial: dict) -> None:
+        if on_layer_ready is None:
+            return
+        try:
+            on_layer_ready(stage_name, partial)
+        except Exception:
+            pass
 
     def _pst(name, steps=None):
         if reporter is not None:
@@ -499,6 +508,8 @@ def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
             surf = _surface.surface_corrections(t_current, height, water, lat,
                                                 radius=radius_m)
             _save_sub_result("surface", surf)
+        _notify_layer_ready("surface", {"nx": nx, "ny": ny, "height_m": height, "is_water": water, "lat": lat,
+                                        "surface": surf, "temperature_c": t_current})
         _pok("surface", _t)
     except Exception as _e:
         _pfail("surface", _e)
@@ -529,6 +540,9 @@ def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
                 v_month.append(month_wind["v"] * sign)
             wind_month = (np.stack(u_month), np.stack(v_month))
             _save_sub_result("wind", {"wind_out": wind_out, "wind_month": wind_month})
+        _notify_layer_ready("wind", {"nx": nx, "ny": ny, "height_m": height, "is_water": water, "lat": lat,
+                                     "surface": surf, "temperature_c": t_current,
+                                     "wind": wind_out, "wind_month": wind_month})
         _pok("wind", _t)
     except Exception as _e:
         _pfail("wind", _e)
@@ -556,6 +570,10 @@ def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
                 start_step=_moist_start,
                 initial_state=_moist_state)
             _save_sub_result("moisture", {"moist": moist})
+        _notify_layer_ready("moisture", {"nx": nx, "ny": ny, "height_m": height, "is_water": water, "lat": lat,
+                                         "surface": surf, "temperature_c": t_current,
+                                         "wind": wind_out, "wind_month": wind_month,
+                                         "moisture": moist})
         _pok("moisture", _t)
     except Exception as _e:
         _pfail("moisture", _e)
@@ -588,6 +606,10 @@ def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
                 start_step=_ocean_start,
                 initial_state=_ocean_state)
             _save_sub_result("ocean", {"ocean_out": ocean_out})
+        _notify_layer_ready("ocean", {"nx": nx, "ny": ny, "height_m": height, "is_water": water, "lat": lat,
+                                      "surface": surf, "temperature_c": t_current,
+                                      "wind": wind_out, "wind_month": wind_month,
+                                      "moisture": moist, "ocean": ocean_out})
         _pok("ocean", _t)
     except Exception as _e:
         _pfail("ocean", _e)

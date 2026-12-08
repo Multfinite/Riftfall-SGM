@@ -367,6 +367,61 @@ def export_field_documents(ctx: FieldContext, selection: str) -> list[tuple[str,
     return documents
 
 
+def _field_is_ready(ctx: FieldContext, field_id: str) -> bool:
+    """Проверяет, есть ли в контексте данные для поля (для eager-экспорта)."""
+    c = ctx.climate or {}
+    if field_id == "relief.height":
+        return ctx.field is not None
+    if field_id == "spin.velocity":
+        return ctx.params is not None
+    if field_id == "temperature.annual":
+        return isinstance(c.get("surface"), dict) and c["surface"].get("t_sfc") is not None
+    if field_id.startswith("temperature.month."):
+        return c.get("surface", {}).get("t_month") is not None
+    if field_id == "albedo.annual":
+        # вычисляется из temperature_c + moisture.cloudiness
+        return c.get("temperature_c") is not None and isinstance(c.get("moisture"), dict) and c["moisture"].get("cloudiness") is not None
+    if field_id == "precipitation.annual":
+        return isinstance(c.get("moisture"), dict) and c["moisture"].get("precip_mm_year") is not None
+    if field_id.startswith("precipitation.month."):
+        return c.get("precip_month") is not None
+    if field_id == "evaporation.annual":
+        return isinstance(c.get("moisture"), dict) and c["moisture"].get("evap_mm_year") is not None
+    if field_id == "moisture.W.annual":
+        return isinstance(c.get("moisture"), dict) and c["moisture"].get("w") is not None
+    if field_id == "cloudiness.annual":
+        return isinstance(c.get("moisture"), dict) and c["moisture"].get("cloudiness") is not None
+    if field_id == "wind.annual":
+        return isinstance(c.get("wind"), dict) and c["wind"].get("u") is not None
+    if field_id.startswith("wind.month."):
+        return c.get("wind_month") is not None
+    if field_id == "currents.annual":
+        return isinstance(c.get("ocean"), dict) and c["ocean"].get("u") is not None
+    if field_id == "currents.tAnomaly":
+        return isinstance(c.get("ocean"), dict) and c["ocean"].get("t_anomaly") is not None
+    return False
+
+
+def export_ready_fields(ctx: FieldContext, selection: str, *, maps_dir: Path, fmt: str,
+                        already_written: set[str] | None = None) -> list[dict]:
+    """Экспортирует только те выбранные поля, чьи данные уже готовы.
+    Возвращает записи report.fields для вновь записанных полей.
+    """
+    written: list[dict] = []
+    seen = already_written if already_written is not None else set()
+    for field_id in select_field_ids(selection):
+        if field_id in seen:
+            continue
+        if not _field_is_ready(ctx, field_id):
+            continue
+        doc = build_field_document(ctx, field_id)
+        filename = field_filename(field_id, ctx.epoch, fmt)
+        entry = write_field_document(Path(maps_dir) / FIELD_DIRECTORY / filename, doc, fmt)
+        written.append(entry)
+        seen.add(field_id)
+    return written
+
+
 def build_fields_block(written: list[dict]) -> list[dict]:
     """Блок `report.fields`: список `{fieldId, file, bytes, sha256}`."""
     return [dict(entry) for entry in written]
