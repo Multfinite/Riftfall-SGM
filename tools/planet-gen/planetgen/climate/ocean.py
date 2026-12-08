@@ -317,7 +317,9 @@ def advect_temperature(t_sfc: np.ndarray, u: np.ndarray, v: np.ndarray,
                        relax_seconds: float = RELAX_SECONDS,
                        diffusivity_m2s: float = DIFFUSIVITY_M2S,
                        checkpoint_every: int = 0,
-                       step_callback=None) -> np.ndarray:
+                       step_callback=None,
+                       start_step: int = 0,
+                       initial_state: dict | None = None) -> np.ndarray:
     """Шаг 6 §7.7: температура воды после переноса течением, °C.
 
     Ровно `steps` шагов (§4 pipeline.steps.ocean) полулагранжевой адвекции
@@ -326,12 +328,17 @@ def advect_temperature(t_sfc: np.ndarray, u: np.ndarray, v: np.ndarray,
     поле течений (есть u_th) массу не сохраняет намеренно: релаксация
     возвращает T к T_sfc, накапливаться дрейфу некуда.
     """
-    t = np.asarray(t_sfc, dtype=float).copy()
+    t_sfc_arr = np.asarray(t_sfc, dtype=float)
+    t = t_sfc_arr.copy()
     if steps <= 0:
         raise ValueError(f"steps {steps} <= 0")
     if dt_seconds <= 0.0 or relax_seconds <= 0.0 or diffusivity_m2s < 0.0:
         raise ValueError("dt_seconds, relax_seconds должны быть > 0, "
                          "diffusivity_m2s >= 0")
+    start_step = int(start_step)
+    if start_step < 0 or start_step > steps:
+        raise ValueError(f"start_step {start_step} out of range 0..{steps}")
+
     u_a = np.asarray(u, dtype=float)
     v_a = np.asarray(v, dtype=float)
     if u_a.shape != t.shape or v_a.shape != t.shape:
@@ -339,10 +346,18 @@ def advect_temperature(t_sfc: np.ndarray, u: np.ndarray, v: np.ndarray,
                          f"с сеткой {t.shape}")
     if not (np.all(np.isfinite(u_a)) and np.all(np.isfinite(v_a))):
         raise ValueError("u/v: содержат NaN/inf")
+    if initial_state is not None and start_step > 0:
+        if "t_ocean" not in initial_state:
+            raise ValueError("initial_state missing key 't_ocean'")
+        t = np.array(initial_state["t_ocean"], dtype=float)
+        if t.shape != t_sfc_arr.shape:
+            raise ValueError(
+                f"initial_state['t_ocean']: shape {t.shape} != grid {t_sfc_arr.shape}")
+
     dt = dt_seconds
     relax_w = dt / relax_seconds
     diff_w = dt * diffusivity_m2s
-    for _step in range(1, steps + 1):
+    for _step in range(start_step + 1, steps + 1):
         # Обратная траектория: источник севернее цели при v > 0 — это
         # БОЛЬШИЙ индекс строки (строки идут с севера на юг), поэтому
         # dj = −v·dt/dy; по долготе — di = +u·dt/dx.
@@ -428,7 +443,9 @@ def ocean_circulation(u_wind: np.ndarray,
                       jacobi_iterations: int = JACOBI_ITERATIONS,
                       checkpoint_every: int = 0,
                       step_callback=None,
-                      backend: str | None = None) -> dict:
+                      backend: str | None = None,
+                      start_step: int = 0,
+                      initial_state: dict | None = None) -> dict:
     """Стадия OCEAN (§7.7): поверхностные течения и температура воды.
 
     Входы:
@@ -518,6 +535,19 @@ def ocean_circulation(u_wind: np.ndarray,
                          "diffusivity_m2s >= 0")
 
     # Шаги 1–2: напряжение и его завихрённость (над сушей — нуль).
+
+    start_step = int(start_step)
+    if start_step < 0 or start_step > steps:
+        raise ValueError(f"start_step {start_step} out of range 0..{steps}")
+    _resume_t_ocean = None
+    if initial_state is not None and start_step > 0:
+        if "t_ocean" not in initial_state:
+            raise ValueError("initial_state missing key 't_ocean'")
+        _resume_t_ocean = np.array(initial_state["t_ocean"], dtype=float)
+        if _resume_t_ocean.shape != (ny, nx):
+            raise ValueError(
+                f"initial_state['t_ocean']: shape {_resume_t_ocean.shape} != grid {(ny, nx)}")
+
     tau_x, tau_y = wind_stress(u_in, v_in)
     zeta_tau = stress_vorticity(tau_x, tau_y, dx_m, dy_m, water)
 
@@ -525,9 +555,12 @@ def ocean_circulation(u_wind: np.ndarray,
         # Native kernel (D4): psi + temperature advection over step ranges.
         # ABI supports default salinity (S0), e_minus_p==0, k_th default.
         psi = np.zeros((ny, nx), dtype=np.float64)
-        t_ocean = np.array(t_in, dtype=np.float64, copy=True)
+        if _resume_t_ocean is not None:
+            t_ocean = np.array(_resume_t_ocean, dtype=np.float64, copy=True)
+        else:
+            t_ocean = np.array(t_in, dtype=np.float64, copy=True)
         water_u8 = np.ascontiguousarray(water, dtype=np.uint8)
-        s0 = 0
+        s0 = start_step
         while s0 < steps:
             e = min(s0 + checkpoint_every, steps) if (checkpoint_every > 0 and step_callback is not None) else steps
             _native_kernels.ocean_step_range(
@@ -576,7 +609,9 @@ def ocean_circulation(u_wind: np.ndarray,
         t_ocean = advect_temperature(t_in, u_total, v_total, dx_m, dy_m, steps,
                                      dt_seconds, relax_seconds, diffusivity_m2s,
                                      checkpoint_every=checkpoint_every,
-                                     step_callback=step_callback)
+                                     step_callback=step_callback,
+                                     start_step=start_step,
+                                     initial_state=initial_state)
         t_ocean = np.where(water, t_ocean, t_in)
     t_anomaly = t_ocean - t_in
     # Шаг 7: классификация.

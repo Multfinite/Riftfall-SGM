@@ -152,7 +152,9 @@ def energy_balance(annual_flux: np.ndarray,
                    checkpoint_every: int = 0,
                    step_callback=None,
                    transport_b_w_m2_k: float | None = None,
-                   transport_d_w_m2_k: float | None = None) -> np.ndarray:
+                   transport_d_w_m2_k: float | None = None,
+                   start_step: int = 0,
+                   initial_state: dict | None = None) -> np.ndarray:
     """Стадия ENERGY_BALANCE: стационарная температура T, °C, форма (ny, nx).
 
     Входы:
@@ -229,8 +231,20 @@ def energy_balance(annual_flux: np.ndarray,
     k2 = wavenumber_squared(ny, nx, radius)
     denom = c_over_dt + b_coeff + d_h * k2   # > 0 всегда: безусловно устойчиво   # > 0 всегда: безусловно устойчиво
 
-    t_hat = np.fft.rfft2(np.full((ny, nx), float(initial_c)))
-    for _step in range(1, steps + 1):                      # ровно steps, без сходимости
+    start_step = int(start_step)
+    if start_step < 0 or start_step > steps:
+        raise ValueError(f"start_step {start_step} out of range 0..{steps}")
+    if initial_state is not None and start_step > 0:
+        if "t_hat" not in initial_state:
+            raise ValueError("initial_state missing key 't_hat'")
+        t_hat = np.array(initial_state["t_hat"], dtype=np.complex128)
+        expected_shape = (ny, nx // 2 + 1)
+        if t_hat.shape != expected_shape:
+            raise ValueError(
+                f"initial_state['t_hat']: shape {t_hat.shape} != expected {expected_shape}")
+    else:
+        t_hat = np.fft.rfft2(np.full((ny, nx), float(initial_c)))
+    for _step in range(start_step + 1, steps + 1):        # ровно steps, без сходимости
         t_hat = (c_over_dt * t_hat + f_hat) / denom
         if checkpoint_every > 0 and step_callback is not None and (_step % checkpoint_every == 0 or _step == steps):
             _state = {"t_hat": t_hat}

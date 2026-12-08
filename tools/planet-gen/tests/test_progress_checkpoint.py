@@ -298,6 +298,75 @@ class ProgressCheckpointTests(unittest.TestCase):
         again = moisture_budget(**kwargs, start_step=0, initial_state=None)
         np.testing.assert_allclose(again["precip_mm_year"], full["precip_mm_year"], rtol=0, atol=0)
 
+    def test_ebalance_step_resume_matches_continuous(self) -> None:
+        from planetgen.climate.ebalance import energy_balance
+
+        ny, nx = 8, 16
+        lat = np.linspace(90 - 180 / (2 * ny), -90 + 180 / (2 * ny), ny)
+        rng = np.random.default_rng(7)
+        annual_flux = 340.0 + 60.0 * np.cos(np.deg2rad(lat))[:, None] * np.ones((1, nx))
+        alpha = np.clip(0.25 + 0.05 * rng.standard_normal((ny, nx)), 0.05, 0.8)
+        is_water = np.zeros((ny, nx), dtype=bool)
+        is_water[::2, :] = True
+
+        kwargs = dict(annual_flux=annual_flux, alpha=alpha, is_water=is_water,
+                      lat_deg=lat, steps=20, dt_s=30 * 86400)
+        full = energy_balance(**kwargs)
+
+        captured: dict = {}
+
+        def cb(step, steps, state):
+            if step == 8:
+                captured["step"] = step
+                captured["state"] = {k: (v.copy() if hasattr(v, "copy") else v)
+                                     for k, v in state.items()}
+
+        part = energy_balance(**kwargs, checkpoint_every=4, step_callback=cb)
+        self.assertEqual(captured.get("step"), 8)
+        np.testing.assert_allclose(part, full, rtol=1e-12, atol=1e-12)
+
+        resumed = energy_balance(**kwargs, start_step=8, initial_state=captured["state"])
+        np.testing.assert_allclose(resumed, full, rtol=1e-12, atol=1e-12)
+
+        again = energy_balance(**kwargs, start_step=0, initial_state=None)
+        np.testing.assert_allclose(again, full, rtol=0, atol=0)
+
+    def test_ocean_step_resume_matches_continuous(self) -> None:
+        from planetgen.climate.ocean import ocean_circulation
+
+        ny, nx = 8, 16
+        lat = np.linspace(90 - 180 / (2 * ny), -90 + 180 / (2 * ny), ny)
+        rng = np.random.default_rng(11)
+        u = 5.0 * np.ones((ny, nx))
+        v = 0.5 * np.sin(np.deg2rad(lat))[:, None] * np.ones((1, nx))
+        t_sfc = 20.0 - 40.0 * (np.abs(lat)[:, None] / 90.0) * np.ones((1, nx))
+        is_water = np.zeros((ny, nx), dtype=bool)
+        is_water[1:-1, 1:-1] = True
+
+        kwargs = dict(u_wind=u, v_wind=v, t_sfc=t_sfc, is_water=is_water,
+                      lat_deg=lat, steps=20, backend="python")
+        full = ocean_circulation(**kwargs)
+
+        captured: dict = {}
+
+        def cb(step, steps, state):
+            if step == 8:
+                captured["step"] = step
+                captured["state"] = {k: (v.copy() if hasattr(v, "copy") else v)
+                                     for k, v in state.items()}
+
+        part = ocean_circulation(**kwargs, checkpoint_every=4, step_callback=cb)
+        self.assertEqual(captured.get("step"), 8)
+        np.testing.assert_allclose(part["t_ocean"], full["t_ocean"], rtol=1e-12, atol=1e-12)
+
+        resumed = ocean_circulation(**kwargs, start_step=8, initial_state=captured["state"])
+        for key in ("u", "v", "t_ocean", "t_anomaly", "psi"):
+            np.testing.assert_allclose(resumed[key], full[key], rtol=1e-12, atol=1e-12)
+        np.testing.assert_array_equal(resumed["current_kind"], full["current_kind"])
+
+        again = ocean_circulation(**kwargs, start_step=0, initial_state=None)
+        np.testing.assert_allclose(again["t_ocean"], full["t_ocean"], rtol=0, atol=0)
+
 
 if __name__ == "__main__":
     unittest.main()

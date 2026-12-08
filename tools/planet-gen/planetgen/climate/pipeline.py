@@ -332,7 +332,7 @@ def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
                 return 0, None
             state = _ck_load_state(p)
             step_i = int(step)
-            if step_i <= 0 or step_i > int(expected_steps):
+            if step_i <= 0 or step_i >= int(expected_steps):
                 return 0, None
             return step_i, state
         except Exception:
@@ -388,14 +388,18 @@ def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
                                         cloudiness=cloudiness, smooth=True,
                                         ocean_albedo=ocean_albedo,
                                         ice_albedo=ice_albedo)
+            _eb_stage = f"energy_balance_pass{_pass + 1}"
+            _eb_start, _eb_state = _resume_sub(_eb_stage, STEPS_ENERGY_BALANCE)
             t_current = _ebalance.energy_balance(
                 insol["annual"], alpha, water, lat, radius=radius_m,
                 greenhouse_forcing=greenhouse_forcing,
                 steps=STEPS_ENERGY_BALANCE,
                 checkpoint_every=checkpoint_every,
-                step_callback=_step_cb("energy_balance") if checkpoint_every > 0 else None,
+                step_callback=_step_cb(_eb_stage) if checkpoint_every > 0 else None,
                 transport_b_w_m2_k=transport_b,
-                transport_d_w_m2_k=transport_d)
+                transport_d_w_m2_k=transport_d,
+                start_step=_eb_start,
+                initial_state=_eb_state)
             if reporter is not None:
                 try:
                     reporter.stage_step("climate.albedo_ebalance", step=_pass + 1, steps=ALBEDO_PASSES)
@@ -490,12 +494,20 @@ def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
                  * run_seconds / _moisture.YEAR_S)
     _t = _pst("ocean", steps=STEPS_OCEAN)
     try:
+        _ocean_start, _ocean_state = _resume_sub("ocean", STEPS_OCEAN)
+        if _ocean_start > 0 and reporter is not None:
+            try:
+                reporter.stage_step("climate.ocean", step=_ocean_start, steps=STEPS_OCEAN)
+            except Exception:
+                pass
         ocean_out = _ocean.ocean_circulation(
             wind_out["u"], wind_out["v"], surf["t_sfc"], water, lat,
             height_m=height, radius=radius_m, steps=STEPS_OCEAN,
             salinity_ppt=SALINITY_DEFAULT_PPT, e_minus_p_kgm2=e_minus_p,
             checkpoint_every=checkpoint_every,
-            step_callback=_step_cb("ocean") if checkpoint_every > 0 else None)
+            step_callback=_step_cb("ocean") if checkpoint_every > 0 else None,
+            start_step=_ocean_start,
+            initial_state=_ocean_state)
         _pok("ocean", _t)
     except Exception as _e:
         _pfail("ocean", _e)
