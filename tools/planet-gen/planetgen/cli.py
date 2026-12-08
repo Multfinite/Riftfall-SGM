@@ -49,11 +49,14 @@ from .progress import ProgressReporter
 from .checkpoint import (
     compute_inputs_digest,
     load_checkpoint,
+    load_stage_artifact,
     mark_stage_done,
     mark_stage_failed,
     mark_stage_running,
     new_checkpoint,
     save_checkpoint,
+    save_stage_artifact,
+    clear_stage_artifact,
     should_run_stage,
 )
 
@@ -442,6 +445,7 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
 
     rerun_set = {s.strip() for s in str(rerun or "").split(",") if s.strip()}
     from_stage_name = (from_stage or "").strip() or None
+    stage_order = ["source", "relief", "climate", "artifacts", "finalize"]
     inputs_digest = _build_inputs_digest(
         seed=seed, width=width, height=height, algorithm=algorithm,
         params=params, export_fields=export_fields, field_format=field_format)
@@ -458,6 +462,20 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
         ck["inputsDigest"] = inputs_digest
         ck.setdefault("schema", "planet.checkpoint/1")
 
+    # Invalidate dependent stages for --from-stage / --rerun (downstream must rerun).
+    invalidated: set[str] = set()
+    if from_stage_name and from_stage_name in stage_order:
+        idx = stage_order.index(from_stage_name)
+        invalidated.update(stage_order[idx:])
+    for _rs in rerun_set:
+        if _rs in stage_order:
+            invalidated.update(stage_order[stage_order.index(_rs):])
+    if invalidated:
+        stages = ck.setdefault("stages", {})
+        for _sn in invalidated:
+            stages.pop(_sn, None)
+            clear_stage_artifact(out_dir, _sn)
+
     reporter = ProgressReporter(
         out_dir=out_dir,
         target="generator",
@@ -468,7 +486,7 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
         stage_weights=_pipeline_stage_weights(),
     )
     reporter.start()
-    for _sn in ("source", "relief", "climate", "artifacts", "finalize"):
+    for _sn in stage_order:
         reporter._state["stages"].setdefault(_sn, {"status": "pending"})  # noqa: SLF001
     reporter._write_locked()  # noqa: SLF001
 
@@ -491,26 +509,32 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
         reporter.fail(error=str(err), stage=name)
 
     def _should_run(name: str, artifacts: list[str] | None = None, *, force: bool = False) -> bool:
-        force_stage = force or (name in rerun_set) or (from_stage_name == name)
-        if from_stage_name:
-            order = ["source", "relief", "climate", "artifacts", "finalize"]
-            if name in order and from_stage_name in order:
-                if order.index(name) >= order.index(from_stage_name):
-                    force_stage = True
-        if force_stage:
+        if name in invalidated:
+            return True
+        if force:
             return True
         return should_run_stage(ck, name, inputs_digest=inputs_digest,
                                 artifacts_base_dir=out_dir,
-                                force=False, rerun=rerun_set)
+                                force=False, rerun=None)
+
+    def _load_stage(name: str):
+        return load_stage_artifact(out_dir, name, inputs_digest=inputs_digest)
+
+    def _save_stage(name: str, payload: dict) -> str:
+        p = save_stage_artifact(out_dir, name, payload, inputs_digest=inputs_digest)
+        try:
+            return str(p.relative_to(out_dir))
+        except Exception:
+            return str(p)
 
     final_artifacts = ["report.json", "cache.pkl"]
-    if (resume and not rerun_set and not from_stage_name
+    if (resume and not invalidated
             and not _should_run("finalize", final_artifacts)):
         report_path = out_dir / "report.json"
         if report_path.exists():
             try:
                 report = json.loads(report_path.read_text(encoding="utf-8"))
-                for _sn in ("source", "relief", "climate", "artifacts", "finalize"):
+                for _sn in stage_order:
                     reporter._state["stages"].setdefault(_sn, {"status": "done"})  # noqa: SLF001
                 reporter.done(message="resume: all stages up-to-date")
                 reporter.stop()
@@ -522,236 +546,293 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
     try:
         # --- source ---
         extras: dict = {}
-        _stage_start("source", message="solve planet field/plates")
-        t0 = time.monotonic()
-        plates, field = solve_planet(seed, width, height, params, algorithm, extras)
-        _stage_ok("source", seconds=round(time.monotonic() - t0, 3), artifacts=[])
+        source_art_name = None
+        if not _should_run("source"):
+            _src = _load_stage("source")
+            if isinstance(_src, dict) and "field" in _src and "plates" in _src:
+                field = _src["field"]
+                plates = _src["plates"]
+                extras = _src.get("extras") or {}
+                source_art_name = _src.get("_artifact")
+                reporter._state["stages"]["source"] = {"status": "done"}  # noqa: SLF001
+                reporter._write_locked()  # noqa: SLF001
+            else:
+                # stale/missing artifact -> recompute
+                ck.setdefault("stages", {}).pop("source", None)
+        if 'field' not in locals():
+            _stage_start("source", message="solve planet field/plates")
+            t0 = time.monotonic()
+            plates, field = solve_planet(seed, width, height, params, algorithm, extras)
+            source_art_name = _save_stage("source", {"field": field, "plates": plates, "extras": extras})
+            _stage_ok("source", seconds=round(time.monotonic() - t0, 3),
+                      artifacts=[source_art_name] if source_art_name else [])
 
-        _stage_start("relief", message="maps/relief/water/geojson/hillshade")
+        # --- relief ---
+        relief_art_name = None
+        _relief_loaded = False
+        if not _should_run("relief"):
+            _rel = _load_stage("relief")
+            if isinstance(_rel, dict) and "report" in _rel and "coast" in _rel:
+                # restore relief outputs
+                coast = _rel["coast"]
+                lakes = _rel["lakes"]
+                rivers = _rel["rivers"]
+                rivers_geo = _rel["rivers_geo"]
+                mask = _rel["mask"]
+                report = _rel["report"]
+                textures = _rel["textures"]
+                relief_art_name = _rel.get("_artifact")
+                _relief_loaded = True
+                reporter._state["stages"]["relief"] = {"status": "done"}  # noqa: SLF001
+                reporter._write_locked()  # noqa: SLF001
+            else:
+                ck.setdefault("stages", {}).pop("relief", None)
+        if not _relief_loaded:
+            _stage_start("relief", message="maps/relief/water/geojson/hillshade")
 
-        # Контуры плит уже посчитаны на сфере в `build_plates` (трассировка карты
-        # меток), поэтому здесь их пересчитывать не нужно: иначе документ и рельеф
-        # разойдутся по разным картам.
+            # Контуры плит уже посчитаны на сфере в `build_plates` (трассировка карты
+            # меток), поэтому здесь их пересчитывать не нужно: иначе документ и рельеф
+            # разойдутся по разным картам.
 
-        # Векторные карты считаются по полю с зажатой широтой: дефолт 90° —
-        # полная сфера [А] (FULLSPHERE-01), зажим no-op; --set
-        # vectorLatClampDeg=85 возвращает старое поведение для потребителей,
-        # не рисующих полюса. Обрезку делает только этот зажим: чем ниже,
-        # тем больше строк поля копируется с кромки.
-        vector_field = vector.clamp_latitudes(field, *params.grid,
-                                              clamp_deg=params.vector_lat_clamp_deg)
-        # Берег нужен и в отчёт (метрика угловатости), и в превью.
-        coast = vector.coastlines(vector_field, *params.grid, width, height,
-                                  tolerance_deg=params.coast_simplify_deg)
+            # Векторные карты считаются по полю с зажатой широтой: дефолт 90° —
+            # полная сфера [А] (FULLSPHERE-01), зажим no-op; --set
+            # vectorLatClampDeg=85 возвращает старое поведение для потребителей,
+            # не рисующих полюса. Обрезку делает только этот зажим: чем ниже,
+            # тем больше строк поля копируется с кромки.
+            vector_field = vector.clamp_latitudes(field, *params.grid,
+                                                  clamp_deg=params.vector_lat_clamp_deg)
+            # Берег нужен и в отчёт (метрика угловатости), и в превью.
+            coast = vector.coastlines(vector_field, *params.grid, width, height,
+                                      tolerance_deg=params.coast_simplify_deg)
 
-        svg = build_tectonics_svg(seed, plates, width, height, algorithm)
-        target = maps / "tectonics.svg"
-        target.write_text(svg, encoding="utf-8", newline="\n")
+            svg = build_tectonics_svg(seed, plates, width, height, algorithm)
+            target = maps / "tectonics.svg"
+            target.write_text(svg, encoding="utf-8", newline="\n")
 
-        # Пояса высот считаются один раз: и в SVG, и в GeoJSON идёт один и тот же
-        # набор полигонов, поэтому карты не могут разойтись.
-        relief_bands = None
-        if params.band_geometry != "rectangles":
-            relief_bands = isobands.build_bands(
-                vector_field, *params.grid,
-                band_levels(params.band_range_low_m, params.band_range_high_m,
-                            params.band_step_m),
-                width, height,
-                tolerance_deg=params.band_tolerance_deg,
-                step=params.band_grid_step,
-                lat_limit_deg=params.vector_lat_clamp_deg,
+            # Пояса высот считаются один раз: и в SVG, и в GeoJSON идёт один и тот же
+            # набор полигонов, поэтому карты не могут разойтись.
+            relief_bands = None
+            if params.band_geometry != "rectangles":
+                relief_bands = isobands.build_bands(
+                    vector_field, *params.grid,
+                    band_levels(params.band_range_low_m, params.band_range_high_m,
+                                params.band_step_m),
+                    width, height,
+                    tolerance_deg=params.band_tolerance_deg,
+                    step=params.band_grid_step,
+                    lat_limit_deg=params.vector_lat_clamp_deg,
+                )
+            relief_svg, relief_info = build_relief_svg(
+                seed, plates, field, width, height, algorithm, params, bands=relief_bands
             )
-        relief_svg, relief_info = build_relief_svg(
-            seed, plates, field, width, height, algorithm, params, bands=relief_bands
-        )
-        # Высота ровно в полюсах и профиль шапки: строка поля в полюсе — точка,
-        # край диска шапки на странице — pole_cap_limit_deg().
-        relief_info["poleHeightsM"] = [round(field[0][0], 1), round(field[-1][0], 1)]
-        relief_info["polarProfiles"] = polar_profile(
-            field, *params.grid, limit_deg=params.pole_cap_limit_deg())
-        pole_caps = write_pole_caps(maps, field, *params.grid, params=params)
-        # Блок отчёта `poleRelief` собирается позже, после `report = {...}`:
-        # векторы шапок требуют сглаженного поля тени, которое считается ниже.
-        pole_relief_raster = {
-            "source": "field+shade",
-            "limitLatDeg": params.pole_cap_limit_deg(),
-            "bandStepM": params.band_step_m,
-            "palette": "svgout.band_color(level*step)",
-            "shadeAlpha": 0.45,
-            "north": pole_caps["north"],
-            "south": pole_caps["south"],
-        }
-        relief_target = maps / "relief.svg"
-        relief_target.write_text(relief_svg, encoding="utf-8", newline="\n")
+            # Высота ровно в полюсах и профиль шапки: строка поля в полюсе — точка,
+            # край диска шапки на странице — pole_cap_limit_deg().
+            relief_info["poleHeightsM"] = [round(field[0][0], 1), round(field[-1][0], 1)]
+            relief_info["polarProfiles"] = polar_profile(
+                field, *params.grid, limit_deg=params.pole_cap_limit_deg())
+            pole_caps = write_pole_caps(maps, field, *params.grid, params=params)
+            # Блок отчёта `poleRelief` собирается позже, после `report = {...}`:
+            # векторы шапок требуют сглаженного поля тени, которое считается ниже.
+            pole_relief_raster = {
+                "source": "field+shade",
+                "limitLatDeg": params.pole_cap_limit_deg(),
+                "bandStepM": params.band_step_m,
+                "palette": "svgout.band_color(level*step)",
+                "shadeAlpha": 0.45,
+                "north": pole_caps["north"],
+                "south": pole_caps["south"],
+            }
+            relief_target = maps / "relief.svg"
+            relief_target.write_text(relief_svg, encoding="utf-8", newline="\n")
 
-        water_svg, water_info, lakes, rivers = build_water_svg(
-            seed, plates, field, width, height, algorithm, params
-        )
-        water_target = maps / "water.svg"
-        water_target.write_text(water_svg, encoding="utf-8", newline="\n")
+            water_svg, water_info, lakes, rivers = build_water_svg(
+                seed, plates, field, width, height, algorithm, params
+            )
+            water_target = maps / "water.svg"
+            water_target.write_text(water_svg, encoding="utf-8", newline="\n")
 
-        geojson_info = write_geojson_maps(
-            maps, plates, relief_bands, coast, lakes, rivers, params, width, height
-        )
+            geojson_info = write_geojson_maps(
+                maps, plates, relief_bands, coast, lakes, rivers, params, width, height
+            )
 
-        nx, ny = params.grid
-        mask = [[0] * nx for _ in range(ny)]
-        for lake in lakes:
-            for ci, cj in lake["cells"]:
-                mask[cj][ci] = 1
-        # Реки в растр не запекаются: одна клетка маски — это 0.5°, и линия
-        # выглядит блочными штрихами. Они рисуются вектором на глобусе.
-        relief_png = write_png(maps / "relief.png", *params.relief_texture, field, nx, ny, mask)
-        hillshade_path = maps / "relief-hillshade.png"
-        hillshade_info = {
-            "file": str(hillshade_path),
-            "bytes": write_hillshade_png(
-                hillshade_path, field, nx, ny, *params.relief_texture,
+            nx, ny = params.grid
+            mask = [[0] * nx for _ in range(ny)]
+            for lake in lakes:
+                for ci, cj in lake["cells"]:
+                    mask[cj][ci] = 1
+            # Реки в растр не запекаются: одна клетка маски — это 0.5°, и линия
+            # выглядит блочными штрихами. Они рисуются вектором на глобусе.
+            relief_png = write_png(maps / "relief.png", *params.relief_texture, field, nx, ny, mask)
+            hillshade_path = maps / "relief-hillshade.png"
+            hillshade_info = {
+                "file": str(hillshade_path),
+                "bytes": write_hillshade_png(
+                    hillshade_path, field, nx, ny, *params.relief_texture,
+                    light=(params.hillshade_azimuth_deg, params.hillshade_zenith_deg),
+                    planet_radius_km=params.planet_radius_km),
+                "size": list(params.relief_texture),
+                "light": [params.hillshade_azimuth_deg, params.hillshade_zenith_deg],
+            }
+            # Поле тени считается один раз: им пользуются и векторный слой, и шапки.
+            shade = smooth_shade(
+                shade_grid(field, nx, ny,
+                           (params.hillshade_azimuth_deg, params.hillshade_zenith_deg),
+                           params.planet_radius_km),
+                nx, ny, params.hillshade_vector_smoothing_cells)
+            hillshade_vector_info = write_hillshade_vector(
+                maps / "relief-hillshade.geojson", field, nx, ny,
+                levels=params.hillshade_levels,
                 light=(params.hillshade_azimuth_deg, params.hillshade_zenith_deg),
-                planet_radius_km=params.planet_radius_km),
-            "size": list(params.relief_texture),
-            "light": [params.hillshade_azimuth_deg, params.hillshade_zenith_deg],
-        }
-        # Поле тени считается один раз: им пользуются и векторный слой, и шапки.
-        shade = smooth_shade(
-            shade_grid(field, nx, ny,
-                       (params.hillshade_azimuth_deg, params.hillshade_zenith_deg),
-                       params.planet_radius_km),
-            nx, ny, params.hillshade_vector_smoothing_cells)
-        hillshade_vector_info = write_hillshade_vector(
-            maps / "relief-hillshade.geojson", field, nx, ny,
-            levels=params.hillshade_levels,
-            light=(params.hillshade_azimuth_deg, params.hillshade_zenith_deg),
-            planet_radius_km=params.planet_radius_km,
-            lat_limit_deg=params.vector_lat_clamp_deg,
-            grid_step=params.hillshade_vector_grid_step,
-            smoothing_cells=params.hillshade_vector_smoothing_cells,
-            tolerance_deg=params.band_tolerance_deg,
-            shade=shade,
-        )
-        pole_hillshade_info = write_pole_hillshades(
-            maps, shade, nx, ny,
-            limit_deg=params.pole_cap_limit_deg(),
-            size=params.pole_cap_texture,
-            light=(params.hillshade_azimuth_deg, params.hillshade_zenith_deg),
-        )
-        pole_coast_info = write_pole_coasts(
-            maps, coast_lines_from_geojson(maps / "coast.geojson"),
-            limit_deg=params.pole_cap_limit_deg(),
-            size=params.pole_cap_texture,
-        )
-        # Векторные шапки из тех же field/shade, что глобальные слои: пояса 250 м
-        # с band_color, тени по shade_levels, берег (юг — окно 82..90° по данным).
-        cap_levels = band_levels(params.band_range_low_m, params.band_range_high_m,
-                                 params.band_step_m)
-        pole_relief_raster["vectors"] = write_cap_vectors(
-            maps, field, shade, nx, ny, cap_levels,
-            band_tolerance_deg=params.band_tolerance_deg,
-            coast_tolerance_deg=params.coast_simplify_deg,
-            hillshade_levels_count=params.hillshade_levels,
-        )
+                planet_radius_km=params.planet_radius_km,
+                lat_limit_deg=params.vector_lat_clamp_deg,
+                grid_step=params.hillshade_vector_grid_step,
+                smoothing_cells=params.hillshade_vector_smoothing_cells,
+                tolerance_deg=params.band_tolerance_deg,
+                shade=shade,
+            )
+            pole_hillshade_info = write_pole_hillshades(
+                maps, shade, nx, ny,
+                limit_deg=params.pole_cap_limit_deg(),
+                size=params.pole_cap_texture,
+                light=(params.hillshade_azimuth_deg, params.hillshade_zenith_deg),
+            )
+            pole_coast_info = write_pole_coasts(
+                maps, coast_lines_from_geojson(maps / "coast.geojson"),
+                limit_deg=params.pole_cap_limit_deg(),
+                size=params.pole_cap_texture,
+            )
+            # Векторные шапки из тех же field/shade, что глобальные слои: пояса 250 м
+            # с band_color, тени по shade_levels, берег (юг — окно 82..90° по данным).
+            cap_levels = band_levels(params.band_range_low_m, params.band_range_high_m,
+                                     params.band_step_m)
+            pole_relief_raster["vectors"] = write_cap_vectors(
+                maps, field, shade, nx, ny, cap_levels,
+                band_tolerance_deg=params.band_tolerance_deg,
+                coast_tolerance_deg=params.coast_simplify_deg,
+                hillshade_levels_count=params.hillshade_levels,
+            )
 
-        total_area = width * height
-        covered = sum(plate.area() for plate in plates)
-        check = coverage(plates, width, height)
-        areas = [plate.area() for plate in plates]
-        spread_ratio = (max(areas) / min(areas)) if areas and min(areas) > 0 else None
-        points = [max((len(piece) for piece in (plate.outline or plate.cells)), default=0)
-                  for plate in plates]
-        traced = sum(1 for plate in plates if plate.outline)
-        report = {
-            "seed": f"{seed:#x}",
-            "rng": algorithm,
-            "params": params.to_dict(),
-            "plates": [
-                {
-                    "plateId": plate.plate_id,
-                    "crust": plate.crust,
-                    "poleLat": round(plate.pole_lat, 3),
-                    "poleLon": round(plate.pole_lon, 3),
-                    "omegaDegMy": round(plate.omega_deg_my, 3),
-                    "areaFraction": round(plate.area() / total_area, 4),
-                    "points": plate.target_points,
-                }
-                for plate in plates
-            ],
-            "plateCount": len(plates),
-            "plateAreaSpread": {
-                "requested": [params.plate_area_spread_min, params.plate_area_spread_max],
-                "achievedRatio": round(spread_ratio, 3) if spread_ratio is not None else None,
-            },
-            "platePoints": {
-                "requested": [params.plate_points_min, params.plate_points_max],
-                "min": min(points) if points else 0,
-                "max": max(points) if points else 0,
-            },
-            "areaFraction": round(covered / total_area, 6),
-            "landFraction": round(land_fraction_of(field), 4),
-            "plateGeometry": ("traced" if traced >= max(1, int(0.9 * len(plates))) else
-                              "raster" if sum(len(p.cells) for p in plates) > len(plates) * 4
-                              else "analytic"),
-            "tracedPlates": traced,
-            "coast": vector.coast_statistics(coast),
-            "plugins": extras.get("pluginsApplied", []),
-            "pluginSummaries": extras.get("pluginSummaries", []),
-            "landFreeboardM": round(extras.get("landFreeboardM", 0.0), 1),
-            "coverage": check,
-            "file": str(target),
-            "bytes": len(svg.encode("utf-8")),
-            "relief": {**relief_info, "file": str(relief_target),
-                       "bytes": len(relief_svg.encode("utf-8"))},
-            "water": {**water_info, "file": str(water_target),
-                      "bytes": len(water_svg.encode("utf-8"))},
-            "hillshade": hillshade_info,
-            "hillshadeVector": hillshade_vector_info,
-            "poleHillshade": pole_hillshade_info,
-            "poleCoast": pole_coast_info,
-            "poleRelief": pole_relief_raster,
-            "platePoles": {
-                "file": str(maps / "plate-poles.geojson"),
-                "bytes": geojson_info["platePoles"],
-                "features": len(plates),
-            },
-        }
-        textures = {
-            "relief": relief_png,
-            "tectonics": plate_png(
-                *params.plate_texture,
-                [plate.seed_point for plate in plates],
-                [plate.crust for plate in plates],
-                width, height,
-                labels=extras.get("labels"),
-            ),
-        }
-        with open(maps / "tectonics.png", "wb") as handle:
-            handle.write(textures["tectonics"])
-        # Берег в вектор: на глобусе он рисуется геометрией и не мылится при
-        # приближении, в отличие от текстуры.
-        rivers_geo = vector.river_lines(rivers, nx, ny, width, height,
-                                        tolerance_deg=params.river_simplify_deg)
-        spin_data = write_spin_json(maps / "spin.json", params)
-        # Поле скоростей — жёсткое вращение (v = ω × r): сетка-канон + стрелки.
-        report["velocityField"] = write_velocity_artifacts(
-            maps, spin_data, params.planet_radius_km,
-            palette_from_params(params))
-        # Климат §7: полный конвейер (CLIMATE-07) вместо MVP. Порядок стадий —
-        # таблица §7.10; канонические артефакты деривируются из новых полей.
-        _stage_ok("relief", seconds=None, artifacts=[
-            "maps/tectonics.svg", "maps/relief.svg", "maps/water.svg",
-            "maps/relief.geojson", "maps/coast.geojson", "maps/water.geojson",
-        ])
+            total_area = width * height
+            covered = sum(plate.area() for plate in plates)
+            check = coverage(plates, width, height)
+            areas = [plate.area() for plate in plates]
+            spread_ratio = (max(areas) / min(areas)) if areas and min(areas) > 0 else None
+            points = [max((len(piece) for piece in (plate.outline or plate.cells)), default=0)
+                      for plate in plates]
+            traced = sum(1 for plate in plates if plate.outline)
+            report = {
+                "seed": f"{seed:#x}",
+                "rng": algorithm,
+                "params": params.to_dict(),
+                "plates": [
+                    {
+                        "plateId": plate.plate_id,
+                        "crust": plate.crust,
+                        "poleLat": round(plate.pole_lat, 3),
+                        "poleLon": round(plate.pole_lon, 3),
+                        "omegaDegMy": round(plate.omega_deg_my, 3),
+                        "areaFraction": round(plate.area() / total_area, 4),
+                        "points": plate.target_points,
+                    }
+                    for plate in plates
+                ],
+                "plateCount": len(plates),
+                "plateAreaSpread": {
+                    "requested": [params.plate_area_spread_min, params.plate_area_spread_max],
+                    "achievedRatio": round(spread_ratio, 3) if spread_ratio is not None else None,
+                },
+                "platePoints": {
+                    "requested": [params.plate_points_min, params.plate_points_max],
+                    "min": min(points) if points else 0,
+                    "max": max(points) if points else 0,
+                },
+                "areaFraction": round(covered / total_area, 6),
+                "landFraction": round(land_fraction_of(field), 4),
+                "plateGeometry": ("traced" if traced >= max(1, int(0.9 * len(plates))) else
+                                  "raster" if sum(len(p.cells) for p in plates) > len(plates) * 4
+                                  else "analytic"),
+                "tracedPlates": traced,
+                "coast": vector.coast_statistics(coast),
+                "plugins": extras.get("pluginsApplied", []),
+                "pluginSummaries": extras.get("pluginSummaries", []),
+                "landFreeboardM": round(extras.get("landFreeboardM", 0.0), 1),
+                "coverage": check,
+                "file": str(target),
+                "bytes": len(svg.encode("utf-8")),
+                "relief": {**relief_info, "file": str(relief_target),
+                           "bytes": len(relief_svg.encode("utf-8"))},
+                "water": {**water_info, "file": str(water_target),
+                          "bytes": len(water_svg.encode("utf-8"))},
+                "hillshade": hillshade_info,
+                "hillshadeVector": hillshade_vector_info,
+                "poleHillshade": pole_hillshade_info,
+                "poleCoast": pole_coast_info,
+                "poleRelief": pole_relief_raster,
+                "platePoles": {
+                    "file": str(maps / "plate-poles.geojson"),
+                    "bytes": geojson_info["platePoles"],
+                    "features": len(plates),
+                },
+            }
+            textures = {
+                "relief": relief_png,
+                "tectonics": plate_png(
+                    *params.plate_texture,
+                    [plate.seed_point for plate in plates],
+                    [plate.crust for plate in plates],
+                    width, height,
+                    labels=extras.get("labels"),
+                ),
+            }
+            with open(maps / "tectonics.png", "wb") as handle:
+                handle.write(textures["tectonics"])
+            # Берег в вектор: на глобусе он рисуется геометрией и не мылится при
+            # приближении, в отличие от текстуры.
+            rivers_geo = vector.river_lines(rivers, nx, ny, width, height,
+                                            tolerance_deg=params.river_simplify_deg)
+            spin_data = write_spin_json(maps / "spin.json", params)
+            # Поле скоростей — жёсткое вращение (v = ω × r): сетка-канон + стрелки.
+            report["velocityField"] = write_velocity_artifacts(
+                maps, spin_data, params.planet_radius_km,
+                palette_from_params(params))
+            # Климат §7: полный конвейер (CLIMATE-07) вместо MVP. Порядок стадий —
+            # таблица §7.10; канонические артефакты деривируются из новых полей.
+            relief_art_name = _save_stage("relief", {
+                "coast": coast, "lakes": lakes, "rivers": rivers,
+                "rivers_geo": rivers_geo, "mask": mask, "report": report,
+                "textures": textures,
+            })
+            _stage_ok("relief", seconds=None, artifacts=[
+                "maps/tectonics.svg", "maps/relief.svg", "maps/water.svg",
+                "maps/relief.geojson", "maps/coast.geojson", "maps/water.geojson",
+            ] + ([relief_art_name] if relief_art_name else []))
 
         # Блок 7: базовая генерация (CLIMATE-07) поверх MVP.
-        _stage_start("climate", message="climate pipeline")
-        t_climate = time.monotonic()
-        climate = run_pipeline(params, field, seed, rng_algorithm=algorithm,
-                               lakes=lakes,
-                               reporter=reporter,
-                               checkpoint=ck,
-                               checkpoint_path=checkpoint_path,
-                               inputs_digest=inputs_digest,
-                               checkpoint_every=checkpoint_every)
-        _stage_ok("climate", seconds=round(time.monotonic() - t_climate, 3), artifacts=[])
+        climate_art_name = None
+        _climate_loaded = False
+        if not _should_run("climate"):
+            _cl = _load_stage("climate")
+            if isinstance(_cl, dict) and "climate" in _cl:
+                climate = _cl["climate"]
+                climate_art_name = _cl.get("_artifact")
+                _climate_loaded = True
+                reporter._state["stages"]["climate"] = {"status": "done"}  # noqa: SLF001
+                reporter._write_locked()  # noqa: SLF001
+            else:
+                ck.setdefault("stages", {}).pop("climate", None)
+        if not _climate_loaded:
+            _stage_start("climate", message="climate pipeline")
+            t_climate = time.monotonic()
+            climate = run_pipeline(params, field, seed, rng_algorithm=algorithm,
+                                   lakes=lakes,
+                                   reporter=reporter,
+                                   checkpoint=ck,
+                                   checkpoint_path=checkpoint_path,
+                                   inputs_digest=inputs_digest,
+                                   checkpoint_every=checkpoint_every)
+            climate_art_name = _save_stage("climate", {"climate": climate})
+            _stage_ok("climate", seconds=round(time.monotonic() - t_climate, 3),
+                      artifacts=[climate_art_name] if climate_art_name else [])
         _stage_start("artifacts", message="write climate artifacts/export/report")
         t_art = time.monotonic()
         wind_block, temp_block, climate_layers = write_pipeline_artifacts(

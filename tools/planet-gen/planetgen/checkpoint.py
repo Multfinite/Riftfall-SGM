@@ -293,3 +293,76 @@ def clear_sub_checkpoint_state(path: str | Path) -> None:
         path.unlink()
     except FileNotFoundError:
         return
+
+
+# --- stage artifact persistence (MVP) --------------------------------------
+
+def stage_artifact_path(out_dir: str | Path, stage: str, ext: str = ".pkl") -> Path:
+    safe = "".join(ch if ch.isalnum() or ch in ("-", "_") else "_" for ch in stage)
+    ext = ext if ext.startswith(".") else "." + ext
+    return Path(out_dir) / "checkpoint" / "stages" / f"{safe}{ext}"
+
+
+def save_stage_artifact(
+    out_dir: str | Path,
+    stage: str,
+    payload: Any,
+    *,
+    inputs_digest: str | None = None,
+    ext: str = ".pkl",
+) -> Path:
+    """Atomically save a stage artifact (pickle) with digest metadata."""
+    import pickle
+
+    path = stage_artifact_path(out_dir, stage, ext=ext)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    envelope = {
+        "schema": SCHEMA,
+        "kind": "stage-artifact",
+        "stage": str(stage),
+        "inputsDigest": inputs_digest,
+        "savedAt": _utc_now(),
+        "payload": payload,
+    }
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    with open(tmp, "wb") as fh:
+        pickle.dump(envelope, fh, protocol=4)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, path)
+    return path
+
+
+def load_stage_artifact(
+    out_dir: str | Path,
+    stage: str,
+    *,
+    inputs_digest: str | None = None,
+    ext: str = ".pkl",
+) -> Any | None:
+    """Load stage artifact payload if present and digest matches (when given)."""
+    import pickle
+
+    path = stage_artifact_path(out_dir, stage, ext=ext)
+    if not path.exists():
+        return None
+    try:
+        with open(path, "rb") as fh:
+            env = pickle.load(fh)
+    except Exception:
+        return None
+    if not isinstance(env, dict) or env.get("kind") != "stage-artifact":
+        return None
+    if env.get("stage") != str(stage):
+        return None
+    if inputs_digest is not None and env.get("inputsDigest") != inputs_digest:
+        return None
+    return env.get("payload")
+
+
+def clear_stage_artifact(out_dir: str | Path, stage: str, ext: str = ".pkl") -> None:
+    path = stage_artifact_path(out_dir, stage, ext=ext)
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        return
