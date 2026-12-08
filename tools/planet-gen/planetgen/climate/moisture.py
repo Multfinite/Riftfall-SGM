@@ -107,7 +107,7 @@ import numpy as np
 from .surface import EARTH_RADIUS_M
 from .wind import GRAVITY_DEFAULT, derivatives, divergence
 
-MOISTURE_BACKEND = os.getenv("PLANETGEN_MOISTURE_BACKEND", "auto")
+MOISTURE_BACKEND = os.getenv("PLANETGEN_MOISTURE_BACKEND", os.getenv("PLANETGEN_COMPUTE_BACKEND", "auto"))
 
 MAGNUS_A_PA = 611.2            # a, Па (Alduchov & Eskridge 1996) [В]
 MAGNUS_B = 17.625              # b, безразмерный [В]
@@ -433,9 +433,13 @@ def moisture_budget(u: np.ndarray,
         e_total = np.zeros((ny, nx))
 
     # D4: native kernel (range-split), fallback to original python loop.
-    backend = MOISTURE_BACKEND
-    if backend not in {"auto", "native", "python"}:
+    backend = str(MOISTURE_BACKEND).lower().strip()
+    aliases = {"cpu": "native", "gpu": "vulkan", "vulkan": "vulkan"}
+    backend = aliases.get(backend, backend)
+    if backend not in {"auto", "native", "python", "vulkan"}:
         backend = "auto"
+    if backend == "vulkan":
+        raise RuntimeError("moisture backend gpu/vulkan requested but Vulkan kernel is not implemented (scaffold only); use --compute cpu/auto")
     _nk = None
     try:
         from .. import native_kernels as _nk

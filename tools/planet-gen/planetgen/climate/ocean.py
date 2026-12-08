@@ -133,7 +133,7 @@ CURRENT_KIND_COLD = 2
 CURRENT_KIND_MIXED = 3
 _NULL_RELATIVE = 1.0e-15        # порог нуль-мод (решение 2 [Г])
 
-OCEAN_BACKEND = os.getenv("PLANETGEN_OCEAN_BACKEND", "auto")
+OCEAN_BACKEND = os.getenv("PLANETGEN_OCEAN_BACKEND", os.getenv("PLANETGEN_COMPUTE_BACKEND", "auto"))
 
 
 def wind_stress(u: np.ndarray, v: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -420,6 +420,11 @@ def _ocean_native_params_compatible(salinity_ppt: float,
 
 def _resolve_ocean_backend(backend: str | None) -> str:
     name = OCEAN_BACKEND if backend is None else backend
+    name = str(name).lower().strip()
+    aliases = {"cpu": "native", "gpu": "vulkan", "vulkan": "vulkan"}
+    name = aliases.get(name, name)
+    if name == "vulkan":
+        raise RuntimeError("ocean backend gpu/vulkan requested but Vulkan kernel is not implemented (scaffold only); use --compute cpu/auto")
     if name not in {"auto", "native", "python"}:
         raise ValueError(f"unknown ocean backend: {name!r}")
     return name
