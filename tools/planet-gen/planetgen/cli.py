@@ -802,9 +802,12 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
                     "relief": list(params.relief_texture),
                     "plates": list(params.plate_texture),
                 },
+                "params": params.to_dict(),
                 # Поля конвейера климата (CLIMATE-07): по ним архивное превью
                 # строит WeatherModel без пересчёта мира (сетка 1°, float32).
                 "climate": cache_climate_fields(climate, seed, algorithm),
+                # Полный результат конвейера для --export-only/--from-cache (MVP).
+                "climate_full": climate,
             }, handle, protocol=4)
         _stage_ok("artifacts", seconds=round(time.monotonic() - t_art, 3), artifacts=[
             "maps/climate/temperature-annual.json",
@@ -839,6 +842,72 @@ def dump_params(params: PlanetParams) -> int:
 
     for item in dataclasses.fields(params):
         print(f"{item.name} = {getattr(params, item.name)!r}")
+    return 0
+
+
+def export_only(out_dir: Path, *, source_dir: Path, export_fields: str,
+                 field_format: str) -> int:
+    """Экспорт полей из готового cache.pkl без пересчёта конвейера (MVP)."""
+    from .cache_store import CacheLoadError, load_export_source
+
+    out_dir = Path(out_dir)
+    source_dir = Path(source_dir)
+    try:
+        src = load_export_source(source_dir)
+    except CacheLoadError as err:
+        print(f"ошибка export-only: {err}")
+        return 2
+
+    if not export_fields or export_fields == "none":
+        print("ошибка export-only: --export-fields=none, нечего экспортировать")
+        return 2
+
+    maps = out_dir / "maps"
+    maps.mkdir(parents=True, exist_ok=True)
+
+    climate = src["climate"]
+    field = src["field"]
+    params = src["params"]
+    seed = src["seed"]
+    rng_algorithm = src["rng_algorithm"]
+
+    ctx = field_export.FieldContext(climate, params, field, seed,
+                                    rng_algorithm=rng_algorithm)
+    written: list[dict] = []
+    for field_id, doc in field_export.export_field_documents(ctx, export_fields):
+        filename = field_export.field_filename(field_id, ctx.epoch, field_format)
+        entry = field_export.write_field_document(
+            maps / field_export.FIELD_DIRECTORY / filename, doc, field_format)
+        written.append(entry)
+    fields_block = field_export.build_fields_block(written)
+
+    # Минимальный report: фиксируем источник и экспорт. Полный climate report
+    # не пересчитывается (export-only).
+    report = {
+        "seed": f"{seed:#x}",
+        "rng": rng_algorithm,
+        "params": params.to_dict(),
+        "exportOnly": True,
+        "sourceCacheDir": str(source_dir),
+        "fields": fields_block,
+    }
+    # Если есть исходный report — переносим полезные метаданные без пересчёта.
+    src_report = src.get("report")
+    if isinstance(src_report, dict):
+        for key in ("climate", "climatePipeline", "grid", "width", "height",
+                    "landFraction", "coverage", "relief", "water"):
+            if key in src_report and key not in report:
+                report[key] = src_report[key]
+
+    (out_dir / "report.json").write_text(
+        json.dumps(report, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8", newline="\n")
+
+    print(f"export-only: источник {source_dir}")
+    print(f"сид {report['seed']} ({report['rng']}), полей {len(fields_block)}")
+    for entry in written:
+        print(f"  - {entry['fieldId']}: {entry['file']} ({entry['bytes']} байт)")
+    print(f"записано: {out_dir / 'report.json'}")
     return 0
 
 
@@ -917,6 +986,10 @@ def main(argv: list[str] | None = None) -> int:
                         help="Путь к progress.json (default: <out>/progress.json)")
     parser.add_argument("--checkpoint", default=None,
                         help="Путь к checkpoint.json (default: <out>/checkpoint.json)")
+    parser.add_argument("--export-only", action="store_true",
+                        help="не считать конвейер: загрузить climate/field из cache.pkl и выполнить только экспорт полей")
+    parser.add_argument("--from-cache", default=None, metavar="DIR",
+                        help="каталог-источник cache.pkl/report.json для --export-only (default: --out)")
     parser.add_argument("--band-step", type=float, default=250.0, help="шаг поясов высот, метры")
     parser.add_argument("--plugins", default="plugins", metavar="DIR",
                         help="каталог плагинов рельефа (.py и .dll/.so)")
@@ -926,6 +999,15 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.dump_params:
         return dump_params(PlanetParams())
+    if args.export_only or args.from_cache:
+        if not args.out:
+            parser.error("для --export-only/--from-cache нужен --out")
+        return export_only(
+            Path(args.out),
+            source_dir=Path(args.from_cache) if args.from_cache else Path(args.out),
+            export_fields=args.export_fields,
+            field_format=args.field_format,
+        )
     if not args.seed or not args.out:
         parser.error("нужны --seed и --out (кроме --dump-params)")
     seed = parse_seed(args.seed)
