@@ -1118,6 +1118,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--gpu", action="store_true", help="алиас --compute gpu")
     parser.add_argument("--graph-viz-url", default=os.environ.get("GRAPH_PROCESS_VIZ_URL",""), help="URL graph-process-visualizer (например http://localhost:8787) для live-графа стадий")
     parser.add_argument("--graph-viz-id", default=os.environ.get("GRAPH_PROCESS_VIZ_PROCESS_ID",""), help="ID процесса в graph-process-visualizer")
+    parser.add_argument("--threads", type=int, default=int(os.environ.get("PLANETGEN_THREADS","0")), help="число потоков для native/OpenMP (0 = auto/по окружению)")
     parser.add_argument("--progress-port", type=int, default=0,
                         help="HTTP-порт для /progress и /progress/events (0 = выключено)")
     parser.add_argument("--checkpoint-every", type=int, default=500,
@@ -1214,6 +1215,14 @@ def main(argv: list[str] | None = None) -> int:
     if args.gpu:
         compute = "gpu"
     os.environ["PLANETGEN_COMPUTE_BACKEND"] = compute
+    if args.threads and int(args.threads) > 0:
+        os.environ["PLANETGEN_THREADS"] = str(int(args.threads))
+        os.environ["OMP_NUM_THREADS"] = str(int(args.threads))
+        try:
+            from . import native_kernels as _nk
+            _nk.set_num_threads(int(args.threads))
+        except Exception:
+            pass
     if args.graph_viz_url:
         os.environ["GRAPH_PROCESS_VIZ_URL"] = str(args.graph_viz_url)
     if args.graph_viz_id:

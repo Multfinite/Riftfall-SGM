@@ -98,6 +98,9 @@ PG_API int32_t pg_ocean_step_range(
     int32_t step_from,
     int32_t step_to);
 
+/* Установить число потоков OpenMP (n<=0 -> игнор). */
+PG_API void pg_set_num_threads(int32_t n);
+
 #ifdef __cplusplus
 } /* extern "C" */
 #endif

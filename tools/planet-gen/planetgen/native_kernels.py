@@ -183,6 +183,26 @@ def native_available() -> bool:
     return get_lib() is not None
 
 
+def set_num_threads(n: int) -> bool:
+    """Set native/OpenMP thread count. Returns True if applied."""
+    if n is None or int(n) <= 0:
+        return False
+    os.environ["OMP_NUM_THREADS"] = str(int(n))
+    lib = get_lib()
+    if lib is None:
+        return False
+    fn = getattr(lib, "pg_set_num_threads", None)
+    if fn is None:
+        return False
+    try:
+        fn.argtypes = [ctypes.c_int]
+        fn.restype = None
+        fn(int(n))
+        return True
+    except Exception:
+        return False
+
+
 def _status_name(code: int) -> str:
     return _STATUS_NAMES.get(int(code), f"PG_ERR_{int(code)}")
 
