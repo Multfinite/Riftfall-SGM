@@ -42,7 +42,7 @@ if errorlevel 1 (
 )
 
 pushd "%OUT%"
-cl /nologo /std:c++17 /O2 /EHsc /LD /DPLANETGEN_KERNELS_EXPORTS /I"%SRC%include" "%SRC%src\kernels.cpp" "%SRC%src\point_in_polygon.cpp" "%SRC%src\moisture.cpp" "%SRC%src\ocean.cpp" /Fe:planetgen_kernels.dll
+cl /nologo /std:c++17 /O2 /EHsc /openmp /LD /DPLANETGEN_KERNELS_EXPORTS /I"%SRC%include" "%SRC%src\kernels.cpp" "%SRC%src\point_in_polygon.cpp" "%SRC%src\moisture.cpp" "%SRC%src\ocean.cpp" /Fe:planetgen_kernels.dll
 set "RC=%ERRORLEVEL%"
 popd
 
