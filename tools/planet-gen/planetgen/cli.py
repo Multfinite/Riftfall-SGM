@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import json
 import math
 import sys
@@ -1053,6 +1054,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="экспортируемые климатические поля: годовой набор annual, все (включая месячные) all, без экспорта none; default: annual")
     parser.add_argument("--field-format", choices=["json", "yaml"], default="json",
                         help="формат экспортного файла поля: json (default) или yaml")
+    parser.add_argument("--moisture-prepass", choices=["full", "fast", "skip"], default=os.environ.get("PLANETGEN_MOISTURE_PREPASS", "full"),
+                        help="prepass облачности: full (2 прогона moisture, идентично) | fast/skip (1 прогон, быстрее, НЕ идентично)")
     parser.add_argument("--progress-port", type=int, default=0,
                         help="HTTP-порт для /progress и /progress/events (0 = выключено)")
     parser.add_argument("--checkpoint-every", type=int, default=500,
@@ -1142,6 +1145,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.preview_only:
         return render_preview_only(Path(args.out), params)
 
+    os.environ["PLANETGEN_MOISTURE_PREPASS"] = str(args.moisture_prepass)
     report = generate(seed, Path(args.out), params, args.width, args.height, args.rng,
                      export_fields=args.export_fields, field_format=args.field_format,
                      progress_port=args.progress_port,

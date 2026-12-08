@@ -57,6 +57,8 @@ INSOLATION → ALBEDO → ENERGY_BALANCE → SURFACE_CORRECTIONS → WIND
 
 from __future__ import annotations
 
+import os
+
 import numpy as np
 
 from .. import hydro
@@ -384,6 +386,9 @@ def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
     land_albedo = float(getattr(params, 'land_albedo', _albedo.ALBEDO_LAND_DEFAULT))
     ice_albedo = float(getattr(params, 'ice_albedo', _albedo.ALBEDO_ICE))
     cloudiness_default = float(getattr(params, 'cloudiness_default', _albedo.DEFAULT_CLOUDINESS))
+    moisture_prepass_mode = str(os.environ.get('PLANETGEN_MOISTURE_PREPASS', 'full')).lower().strip()
+    if moisture_prepass_mode not in ('full', 'fast', 'skip'):
+        moisture_prepass_mode = 'full'
     transport_d = float(getattr(params, 'transport_d_w_m2_k', 1.1e13 / max(radius_m * radius_m, 1.0)))
     transport_b = float(getattr(params, 'transport_b_w_m2_k', _ebalance.B_CONSTANT))
     greenhouse_forcing = float(getattr(params, 'greenhouse_forcing_w_m2', GREENHOUSE_DEFAULT_WM2))
@@ -453,21 +458,28 @@ def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
                 if _pass < ALBEDO_PASSES - 1:
                     _t_pre = _pst("moisture_prepass", steps=STEPS_MOISTURE)
                     try:
-                        _mp_cached = _load_sub_result("moisture_prepass") if _sub_done("moisture_prepass") else None
-                        if isinstance(_mp_cached, dict) and "chain" in _mp_cached:
-                            chain = _mp_cached["chain"]
+                        if moisture_prepass_mode in ('fast', 'skip'):
+                            # Explicit opt-in: skip expensive prepass, keep constant cloudiness.
+                            # NOT bit-identical to full mode; recorded in report provenance.
+                            chain = None
+                            _save_sub_result("moisture_prepass", {"chain": chain, "mode": moisture_prepass_mode})
+                            _pok("moisture_prepass", _t_pre, seconds=0.0)
                         else:
-                            _mp_start, _mp_state = _resume_sub("moisture_prepass", STEPS_MOISTURE)
-                            chain = _chain_to_cloudiness(
-                                t_current, height, water, lat,
-                                radius_m, period_s, gravity,
-                                pressure_pa=p0_pa,
-                                moisture_checkpoint_every=checkpoint_every,
-                                moisture_step_callback=_step_cb("moisture_prepass") if checkpoint_every > 0 else None,
-                                moisture_start_step=_mp_start,
-                                moisture_initial_state=_mp_state)
-                            _save_sub_result("moisture_prepass", {"chain": chain})
-                        _pok("moisture_prepass", _t_pre)
+                            _mp_cached = _load_sub_result("moisture_prepass") if _sub_done("moisture_prepass") else None
+                            if isinstance(_mp_cached, dict) and "chain" in _mp_cached:
+                                chain = _mp_cached["chain"]
+                            else:
+                                _mp_start, _mp_state = _resume_sub("moisture_prepass", STEPS_MOISTURE)
+                                chain = _chain_to_cloudiness(
+                                    t_current, height, water, lat,
+                                    radius_m, period_s, gravity,
+                                    pressure_pa=p0_pa,
+                                    moisture_checkpoint_every=checkpoint_every,
+                                    moisture_step_callback=_step_cb("moisture_prepass") if checkpoint_every > 0 else None,
+                                    moisture_start_step=_mp_start,
+                                    moisture_initial_state=_mp_state)
+                                _save_sub_result("moisture_prepass", {"chain": chain, "mode": "full"})
+                            _pok("moisture_prepass", _t_pre)
                     except Exception as _e:
                         _pfail("moisture_prepass", _e)
                         raise
@@ -646,6 +658,7 @@ def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
             "oceanAlbedo": float(ocean_albedo),
             "iceAlbedo": float(ice_albedo),
             "cloudinessDefault": float(cloudiness_default),
+            "moisturePrepassMode": moisture_prepass_mode,
             "transportDWm2K": float(transport_d),
             "transportBWm2K": float(transport_b),
             "radiusKm": float(params.planet_radius_km),
