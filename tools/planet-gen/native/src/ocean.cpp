@@ -4,6 +4,10 @@
 #include <cstdint>
 #include <vector>
 
+#if defined(_OPENMP)
+#include <omp.h>
+#endif
+
 /*
  * CPU scalar reference: ocean step range (D4).
  *
@@ -257,8 +261,12 @@ static void sample_bilinear(
         const BilinearSampler& s,
         std::vector<double>& out) {
     const size_t n = field.size();
-    out.assign(n, 0.0);
-    for (size_t idx = 0; idx < n; ++idx) {
+    if (out.size() != n) out.resize(n);
+#if defined(_OPENMP)
+#pragma omp parallel for schedule(static)
+#endif
+    for (int32_t ii = 0; ii < static_cast<int32_t>(n); ++ii) {
+        const size_t idx = static_cast<size_t>(ii);
         const double f00 = field[static_cast<size_t>(s.j0m[idx]) * static_cast<size_t>(nx) + static_cast<size_t>(s.i0m[idx])];
         const double f10 = field[static_cast<size_t>(s.j1m[idx]) * static_cast<size_t>(nx) + static_cast<size_t>(s.i0m[idx])];
         const double f01 = field[static_cast<size_t>(s.j0m[idx]) * static_cast<size_t>(nx) + static_cast<size_t>(s.i1m[idx])];
@@ -306,7 +314,11 @@ extern "C" PG_API int32_t pg_ocean_step_range(
     /* Step 1: wind stress. */
     std::vector<double> tau_x(n, 0.0);
     std::vector<double> tau_y(n, 0.0);
-    for (size_t k = 0; k < n; ++k) {
+#if defined(_OPENMP)
+#pragma omp parallel for schedule(static)
+#endif
+    for (int32_t kk = 0; kk < static_cast<int32_t>(n); ++kk) {
+        const size_t k = static_cast<size_t>(kk);
         const double uw = u_wind[k];
         const double vw = v_wind[k];
         const double speed = std::hypot(uw, vw);
@@ -324,7 +336,11 @@ extern "C" PG_API int32_t pg_ocean_step_range(
     derivatives(tau_x, ny, nx, dx_m, dy_m, dtau_x_dx_unused, dtau_x_dy);
     std::vector<double> zeta(n, 0.0);
     const double denom_z = RHO_WATER * MIXED_LAYER_M;
-    for (size_t k = 0; k < n; ++k) {
+#if defined(_OPENMP)
+#pragma omp parallel for schedule(static)
+#endif
+    for (int32_t kk = 0; kk < static_cast<int32_t>(n); ++kk) {
+        const size_t k = static_cast<size_t>(kk);
         const double z = (dtau_y_dx[k] - dtau_x_dy[k]) / denom_z;
         zeta[k] = (is_water[k] != 0) ? z : 0.0;
     }
@@ -342,8 +358,11 @@ extern "C" PG_API int32_t pg_ocean_step_range(
     const double inv_dx2 = 1.0 / (dx_m * dx_m);
     const double inv_dy2 = 1.0 / (dy_m * dy_m);
     const double denom_j = 2.0 * inv_dx2 + 2.0 * inv_dy2;
+    std::vector<double> psi_new(n, 0.0);
     for (int32_t it = 0; it < jacobi_iterations; ++it) {
-        std::vector<double> psi_new(n, 0.0);
+#if defined(_OPENMP)
+#pragma omp parallel for schedule(static)
+#endif
         for (int32_t j = 0; j < ny; ++j) {
             const int32_t jp = wrap_index(j + 1, ny);
             const int32_t jm = wrap_index(j - 1, ny);
@@ -413,6 +432,9 @@ extern "C" PG_API int32_t pg_ocean_step_range(
         (void)step;
         sample_bilinear(t_cur, nx, sampler, t_dep);
         /* Periodic Laplacian (same stencil as python). */
+#if defined(_OPENMP)
+#pragma omp parallel for schedule(static)
+#endif
         for (int32_t j = 0; j < ny; ++j) {
             const int32_t jp = wrap_index(j + 1, ny);
             const int32_t jm = wrap_index(j - 1, ny);
@@ -428,7 +450,11 @@ extern "C" PG_API int32_t pg_ocean_step_range(
                          + (t_dep[idx_jp] - 2.0 * t_dep[idx] + t_dep[idx_jm]) * inv_dy2;
             }
         }
-        for (size_t k = 0; k < n; ++k) {
+#if defined(_OPENMP)
+#pragma omp parallel for schedule(static)
+#endif
+        for (int32_t kk = 0; kk < static_cast<int32_t>(n); ++kk) {
+            const size_t k = static_cast<size_t>(kk);
             t_cur[k] = (t_dep[k] + diff_w * lap[k] + relax_w * t_sfc[k]) / (1.0 + relax_w);
         }
     }

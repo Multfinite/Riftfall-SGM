@@ -42,12 +42,32 @@ if errorlevel 1 (
 )
 
 pushd "%OUT%"
-cl /nologo /std:c++17 /O2 /EHsc /openmp /LD /DPLANETGEN_KERNELS_EXPORTS /I"%SRC%include" "%SRC%src\kernels.cpp" "%SRC%src\point_in_polygon.cpp" "%SRC%src\moisture.cpp" "%SRC%src\ocean.cpp" /Fe:planetgen_kernels.dll
+del /q *.obj 2>nul
+
+REM Compile common sources (scalar + OpenMP). /O2 /EHsc /openmp.
+cl /nologo /std:c++17 /O2 /EHsc /openmp /c /DPLANETGEN_KERNELS_EXPORTS /I"%SRC%include" "%SRC%src\kernels.cpp" "%SRC%src\point_in_polygon.cpp" "%SRC%src\moisture.cpp" "%SRC%src\ocean.cpp"
+if errorlevel 1 (
+  set "RC=%ERRORLEVEL%"
+  popd
+  echo ERROR: build failed (common sources, rc=%RC%)
+  exit /b %RC%
+)
+
+REM Compile AVX2 translation unit separately (runtime-dispatched from scalar code).
+cl /nologo /std:c++17 /O2 /EHsc /openmp /arch:AVX2 /c /DPLANETGEN_KERNELS_EXPORTS /I"%SRC%include" /Fo:moisture_avx2.obj "%SRC%src\moisture_avx2.cpp"
+if errorlevel 1 (
+  set "RC=%ERRORLEVEL%"
+  popd
+  echo ERROR: build failed (avx2 source, rc=%RC%)
+  exit /b %RC%
+)
+
+link /nologo /DLL /OUT:planetgen_kernels.dll kernels.obj point_in_polygon.obj moisture.obj ocean.obj moisture_avx2.obj
 set "RC=%ERRORLEVEL%"
 popd
 
 if not "%RC%"=="0" (
-  echo ERROR: build failed (rc=%RC%)
+  echo ERROR: link failed (rc=%RC%)
   exit /b %RC%
 )
 

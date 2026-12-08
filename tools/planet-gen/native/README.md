@@ -63,3 +63,29 @@ cmake --build Q:\Temp\Multfinite\opencode\pg-native-build --config Release
   - Сравнение native vs python reference (24x48, 20 шагов): `max_abs_diff <= 1e-8`
     по `psi,t_ocean` (допуск учитывает DFT-vs-FFT округление; обычно ~1e-12..1e-10).
     Range-split native (0..k + k..N) идентичен full (0..N).
+
+
+## D4 acceleration (this branch)
+
+- **OpenMP**: hot per-element loops in moisture.cpp / ocean.cpp are parallelized with
+  #pragma omp parallel for schedule(static) (guarded by _OPENMP). The mass-rebalance
+  reduction in moisture stays serial (fixed-order, j outer / i inner) to preserve
+  bit-identical results. Build with /openmp (default in uild_native.cmd).
+- **AVX2**: moisture_avx2.cpp (compiled with /arch:AVX2) provides an AVX2
+  rate/update loop for moisture; moisture.cpp dispatches to it via runtime CPUID
+  (AVX2+OSXSAVE+XMM/YMM) with scalar fallback. Same arithmetic per element; bit-identical
+  expected with /fp:precise.
+- **Precompute/alloc**: moisture step reuses buffers (no per-step derivative/divergence
+  allocations); divergence computes only du_dx + dv_dy in one pass.
+- **Vulkan scaffold (optional, not in default build)**: src/vulkan_moisture.cpp +
+  src/moisture_step.comp.glsl provide a minimal host-side Vulkan dispatch skeleton
+  (instance/device/queue/command pool) and a simplified compute shader for the per-cell
+  rate/update. The TU compiles without Vulkan SDK (returns PG_ERR_NOT_IMPLEMENTED);
+  with -DPLANETGEN_HAS_VULKAN it compiles the Vulkan path (context init scaffold,
+  full buffer/pipeline dispatch not wired). Not included in uild_native.cmd;
+  CMake: -DPLANETGEN_ENABLE_VULKAN=ON (requires Vulkan SDK). This machine: Vulkan SDK
+  not installed/verified, so only isolated compilation was targeted.
+
+Build (Windows, VS2019 x64): 
+ative\build_native.cmd (produces 
+ative\bin\planetgen_kernels.dll).
