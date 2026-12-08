@@ -322,6 +322,7 @@ def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
     cloudiness_default = float(getattr(params, 'cloudiness_default', _albedo.DEFAULT_CLOUDINESS))
     transport_d = float(getattr(params, 'transport_d_w_m2_k', 1.1e13 / max(radius_m * radius_m, 1.0)))
     transport_b = float(getattr(params, 'transport_b_w_m2_k', _ebalance.B_CONSTANT))
+    greenhouse_forcing = float(getattr(params, 'greenhouse_forcing_w_m2', GREENHOUSE_DEFAULT_WM2))
     s0_scale = float(getattr(params, 's0_scale', 1.0))
     s0_wm2 = SOLAR_CONSTANT_WM2 * float(params.star_luminosity_lsun) / (float(params.star_distance_au) ** 2) * s0_scale
     s0_source = "solar_constant_wm2 * star_luminosity_lsun / star_distance_au^2 * s0_scale"
@@ -354,7 +355,7 @@ def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
                                         ice_albedo=ice_albedo)
             t_current = _ebalance.energy_balance(
                 insol["annual"], alpha, water, lat, radius=radius_m,
-                greenhouse_forcing=GREENHOUSE_DEFAULT_WM2,
+                greenhouse_forcing=greenhouse_forcing,
                 steps=STEPS_ENERGY_BALANCE,
                 checkpoint_every=checkpoint_every,
                 step_callback=_step_cb("energy_balance") if checkpoint_every > 0 else None,
@@ -500,7 +501,7 @@ def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
             "tiltDeg": tilt,
             "periodSeconds": period_s,
             "eccentricity": ECCENTRICITY_DEFAULT,
-            "greenhouseForcingWm2": GREENHOUSE_DEFAULT_WM2,
+            "greenhouseForcingWm2": float(greenhouse_forcing),
             "pressurePa": float(p0_pa),
             "gravityMs2": float(gravity),
             "salinityPpt": SALINITY_DEFAULT_PPT,

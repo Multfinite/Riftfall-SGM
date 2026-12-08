@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 
 
@@ -63,30 +64,36 @@ class PlanetParams:
     rotation_tidal_lock: bool = False
 
     # Звезда и орбита [Г] (SW-0034, 25-26.11.2026): явные параметры.
-    # Дефолты Earth-like (D0-2, решение владельца B): L=1 Lsun, a=1 AU,
-    # s0Scale=1 => S0 = 1361 * L/a^2 * s0Scale = 1361 W/m^2.
-    # Прежние [Г] дефолты (40 Lsun / 2.5 AU) заменены на Earth-like;
-    # старые значения задаются через --set.
-    star_distance_au: float = 1.0
+    # Проектные дефолты планеты (не Земля): L=40 Lsun, a=2.5 AU, s0Scale=1.
+    # S0 = SOLAR_CONSTANT * L/a^2 * s0_scale = 1361 * 6.4 = 8710.4 W/m^2.
+    # При таких S0 Earth-like экватор требует сильной компенсации
+    # (albedo/transport/greenhouse_forcing) — см. climate-параметры ниже.
+    star_distance_au: float = 2.5
     bond_albedo: float = 0.85
-    star_spectral_class: str = "G2V"
-    star_luminosity_lsun: float = 1.0
-    star_teff_k: float = 5772.0
+    star_spectral_class: str = "A0V"
+    star_luminosity_lsun: float = 40.0
+    star_teff_k: float = 9600.0
     # Масштаб солнечной постоянной (D0-2): S0 = SOLAR_CONSTANT * L/a^2 * s0_scale.
     s0_scale: float = 1.0
 
     # Климатические параметры расчёта (D0-1: конфигурируемые; не-конфигурируемые
-    # только физ/мат константы типа sigma/pi). Дефолты подобраны для вменяемого
-    # Earth-like mixed результата при S0=1361 W/m^2.
+    # только физ/мат константы типа sigma/pi).
+    # Проектные дефолты планеты: L=40 Lsun, a=2.5 AU, s0Scale=1 => S0=8710.4 W/m^2.
+    # При таком S0 Earth-like экватор (~27°C) получен подбором дефолтов:
+    # отрицательный greenhouse_forcing_w_m2 + повышенные albedo/cloudiness
+    # + усиленный транспорт (компенсация баланса; все параметры конфигурируемы).
     gravity_m_s2: float = 9.80665
-    ocean_albedo: float = 0.06
-    land_albedo: float = 0.20  # суша без снега; 0.20 даёт более Earth-like T при F_gh=0
-    ice_albedo: float = 0.65
-    cloudiness_default: float = 0.4  # первый проход albedo; дальше moisture пересчитывает
+    ocean_albedo: float = 0.35
+    land_albedo: float = 0.40  # суша без снега
+    ice_albedo: float = 0.45
+    cloudiness_default: float = 0.5  # первый проход albedo; дальше moisture пересчитывает
     # Меридиональный перенос (Budyko D, W/(m2*K)) и OLR-чувствительность B (W/(m2*K)).
-    transport_d_w_m2_k: float = 0.6
+    transport_d_w_m2_k: float = 3.0
     transport_b_w_m2_k: float = 2.09
     p0_hpa: float = 1013.25
+    # Парниковый форсинг F_gh, W/m^2 (добавляется в RHS баланса). 0.0 = нет.
+    # Дефолт -750 W/m^2 подобран для Earth-like экватора при S0=8710.4 W/m^2.
+    greenhouse_forcing_w_m2: float = -750.0
 
     # Ширина подводной окраины: шельф и материковый склон вместе.
     shelf_width_deg: float = 1.2
@@ -378,6 +385,8 @@ class PlanetParams:
             raise ValueError("transport_b_w_m2_k должен быть > 0")
         if not self.p0_hpa > 0.0:
             raise ValueError("p0_hpa должен быть > 0")
+        if not math.isfinite(self.greenhouse_forcing_w_m2):
+            raise ValueError("greenhouse_forcing_w_m2 должен быть конечным числом")
         if self.omega_min <= 0 or self.omega_max <= 0:
             raise ValueError("скорости плит задаются по модулю, положительными")
         if self.omega_min > self.omega_max:
@@ -576,6 +585,7 @@ class PlanetParams:
                 "transportDWm2K": self.transport_d_w_m2_k,
                 "transportBWm2K": self.transport_b_w_m2_k,
                 "p0HPa": self.p0_hpa,
+                "greenhouseForcingWm2": self.greenhouse_forcing_w_m2,
             },
             "shelfWidthDeg": self.shelf_width_deg,
             "crustBlendDeg": self.crust_blend_deg,
