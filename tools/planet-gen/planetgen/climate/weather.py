@@ -62,6 +62,8 @@ sample(lat, lon, t) -> {temperatureC, precipitationMmPerHour,
 
 from __future__ import annotations
 
+from .common import hemisphere_sign
+
 import math
 
 import numpy as np
@@ -196,7 +198,8 @@ def classify_monsoon(u_month: np.ndarray,
     u = np.asarray(u_month, dtype=float)
     lat = np.asarray(lat_deg, dtype=float)
     u_zonal = u.mean(axis=2)                      # (12, ny)
-    m0 = np.where(lat >= 0.0, _surface.MONTH0_NORTH, _surface.MONTH0_SOUTH)
+    # D0-3: единая конвенция полушарий; lat==0 -> север (+1).
+    m0 = np.where(hemisphere_sign(lat) >= 0.0, _surface.MONTH0_NORTH, _surface.MONTH0_SOUTH)
     months = np.arange(12, dtype=float)[:, None]
     summer = np.abs((months - m0[None, :] + 6.0) % 12.0 - 6.0) < 3.0
     winter = ~summer

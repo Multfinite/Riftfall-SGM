@@ -150,7 +150,9 @@ def energy_balance(annual_flux: np.ndarray,
                    dt_s: float = DEFAULT_DT_S,
                    initial_c: float = 0.0,
                    checkpoint_every: int = 0,
-                   step_callback=None) -> np.ndarray:
+                   step_callback=None,
+                   transport_b_w_m2_k: float | None = None,
+                   transport_d_w_m2_k: float | None = None) -> np.ndarray:
     """Стадия ENERGY_BALANCE: стационарная температура T, °C, форма (ny, nx).
 
     Входы:
@@ -215,13 +217,17 @@ def energy_balance(annual_flux: np.ndarray,
         ocean_flux, ny, nx, "ocean_flux")
 
     # Форсинг правой части, Вт/м²: (1−α)S̄ − A + F_gh + F_ocean (решение 5).
+    b_coeff = B_CONSTANT if transport_b_w_m2_k is None else float(transport_b_w_m2_k)
+    # D_H в W/K; d_w_m2_k (Budyko D, W/(m2*K)) конвертируется через D_H = D * a^2.
+    d_h = D_H if transport_d_w_m2_k is None else float(transport_d_w_m2_k) * radius * radius
+
     forcing = (1.0 - alpha_grid) * flux - A_CONSTANT + gh + oc
     f_hat = np.fft.rfft2(forcing)
 
     c_eff = effective_heat_capacity(water, lat_deg)
     c_over_dt = c_eff / dt_s
     k2 = wavenumber_squared(ny, nx, radius)
-    denom = c_over_dt + B_CONSTANT + D_H * k2   # > 0 всегда: безусловно устойчиво
+    denom = c_over_dt + b_coeff + d_h * k2   # > 0 всегда: безусловно устойчиво   # > 0 всегда: безусловно устойчиво
 
     t_hat = np.fft.rfft2(np.full((ny, nx), float(initial_c)))
     for _step in range(1, steps + 1):                      # ровно steps, без сходимости

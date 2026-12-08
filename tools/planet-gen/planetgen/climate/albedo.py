@@ -54,30 +54,29 @@ def ice_weight(temperature_c: np.ndarray, is_water: np.ndarray) -> np.ndarray:
 
 
 def surface_albedo(temperature_c: np.ndarray, is_water: np.ndarray,
-                   land_albedo: float | np.ndarray = ALBEDO_LAND_DEFAULT
-                   ) -> np.ndarray:
-    """Альбедо поверхности α_sfc: база по воде/суше, лёд — сигмоидой.
+                   land_albedo: float | np.ndarray = ALBEDO_LAND_DEFAULT,
+                   ocean_albedo: float = ALBEDO_OCEAN,
+                   ice_albedo: float = ALBEDO_ICE) -> np.ndarray:
+    """Альбедо поверхности alpha_sfc: вода или суша/лёд — сигмоида.
 
-    `land_albedo` — скаляр (дефолт 0,16) или поле той же формы по биому
-    (допустимый диапазон спеки 0,10…0,30; скаляр вне диапазона — ValueError,
-    поле не проверяем по ячейкам, чтобы не ограничивать будущие биомы).
+    `land_albedo` — скаляр (дефолт 0.16) или поле той же формы.
+    `ocean_albedo`/`ice_albedo` — конфигурируемые (D0-1).
     """
     temps = np.asarray(temperature_c, dtype=float)
     water = np.asarray(is_water, dtype=bool)
     if isinstance(land_albedo, (int, float)):
         land = float(land_albedo)
-        if not ALBEDO_LAND_MIN <= land <= ALBEDO_LAND_MAX:
-            raise ValueError(f"land_albedo {land} вне диапазона спеки "
-                             f"[{ALBEDO_LAND_MIN}, {ALBEDO_LAND_MAX}]")
-        base = np.where(water, ALBEDO_OCEAN, land)
+        if not 0.0 <= land <= 1.0:
+            raise ValueError(f"land_albedo {land} вне [0, 1]")
+        base = np.where(water, float(ocean_albedo), land)
     else:
         land = np.asarray(land_albedo, dtype=float)
         if land.shape != temps.shape:
-            raise ValueError(f"форма land_albedo {land.shape} не совпадает "
+            raise ValueError(f"Форма land_albedo {land.shape} не совпадает "
                              f"с формой температуры {temps.shape}")
-        base = np.where(water, ALBEDO_OCEAN, land)
+        base = np.where(water, float(ocean_albedo), land)
     w = ice_weight(temps, water)
-    return base + (ALBEDO_ICE - base) * w
+    return base + (float(ice_albedo) - base) * w
 
 
 def effective_albedo(alpha_surface: np.ndarray,
@@ -112,13 +111,16 @@ def smooth3x3(field: np.ndarray) -> np.ndarray:
 def albedo_grid(temperature_c: np.ndarray, is_water: np.ndarray,
                 land_albedo: float | np.ndarray = ALBEDO_LAND_DEFAULT,
                 cloudiness: float | np.ndarray = DEFAULT_CLOUDINESS,
-                smooth: bool = True) -> np.ndarray:
+                smooth: bool = True,
+                ocean_albedo: float = ALBEDO_OCEAN,
+                ice_albedo: float = ALBEDO_ICE) -> np.ndarray:
     """Полная стадия ALBEDO: α_eff для энергобаланса (§7.2).
 
     Порядок спеки: α_sfc (сигмоида льда) → сглаживание 3×3 → α_eff с
     облачностью прошлой итерации (первая — 0,5).
     """
-    alpha = surface_albedo(temperature_c, is_water, land_albedo)
+    alpha = surface_albedo(temperature_c, is_water, land_albedo,
+                           ocean_albedo=ocean_albedo, ice_albedo=ice_albedo)
     if smooth:
         alpha = smooth3x3(alpha)
     return effective_albedo(alpha, cloudiness)

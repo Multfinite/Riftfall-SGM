@@ -71,6 +71,8 @@
 
 from __future__ import annotations
 
+from .common import hemisphere_sign
+
 import math
 
 import numpy as np
@@ -243,7 +245,9 @@ def _geostrophic_step(Z: np.ndarray, is_water: np.ndarray, lat_deg: np.ndarray,
     else:
         # Зажим |f| ≥ 2Ω·sin 15° (§7.5): у экватора баланс не работает.
         f = 2.0 * omega * sin_phi
-        f = np.sign(f) * np.maximum(np.abs(f), dx_f)
+        # D0-3: единая конвенция полушарий (lat==0 -> +1). На экваторе w=0,
+        # поэтому физический эффект только на границе lat==0.
+        f = hemisphere_sign(lat_deg) * np.maximum(np.abs(f), dx_f)
         w = np.minimum(1.0, np.abs(sin_phi) / math.sin(math.radians(
             CORIOLIS_FLOOR_DEG)))
         ug = -(gravity / f[:, None]) * dZ_dy * w[:, None]
@@ -252,7 +256,7 @@ def _geostrophic_step(Z: np.ndarray, is_water: np.ndarray, lat_deg: np.ndarray,
         # низкое давление слева от геострофического ветра → поворот против
         # часовой стрелки на +β; в южном — по часовой на −β.
         beta = np.radians(np.where(is_water, EKMAN_OCEAN_DEG, EKMAN_LAND_DEG))
-        s = np.sign(sin_phi)[:, None]
+        s = hemisphere_sign(lat_deg)[:, None]
         u = ug * np.cos(beta) - vg * s * np.sin(beta)
         v = ug * s * np.sin(beta) + vg * np.cos(beta)
         k_scale = np.where(is_water, SCALE_OCEAN, SCALE_LAND)

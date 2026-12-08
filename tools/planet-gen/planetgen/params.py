@@ -62,16 +62,31 @@ class PlanetParams:
     rotation_retrograde: bool = False
     rotation_tidal_lock: bool = False
 
-    # Звезда и орбита климата [А] (SW-0034, КВУ 26.11.2026): только явно
-    # указанные владельцем значения, всё прочее — как у Земли (сутки 86400 с,
-    # метеорологические константы S0/sigma). Дефолт наклона 0.0 — земной
-    # 23.4 задаётся --set для текущего теста (тест test_preview фиксирует
-    # дефолт без наклона, поэтому менять его нельзя).
-    star_distance_au: float = 2.5
+    # Звезда и орбита [Г] (SW-0034, 25-26.11.2026): явные параметры.
+    # Дефолты Earth-like (D0-2, решение владельца B): L=1 Lsun, a=1 AU,
+    # s0Scale=1 => S0 = 1361 * L/a^2 * s0Scale = 1361 W/m^2.
+    # Прежние [Г] дефолты (40 Lsun / 2.5 AU) заменены на Earth-like;
+    # старые значения задаются через --set.
+    star_distance_au: float = 1.0
     bond_albedo: float = 0.85
-    star_spectral_class: str = "A0V"
-    star_luminosity_lsun: float = 40.0  # [Г] порядок Веги, заменить по источнику
-    star_teff_k: float = 9600.0  # [Г] заменить по источнику при уточнении
+    star_spectral_class: str = "G2V"
+    star_luminosity_lsun: float = 1.0
+    star_teff_k: float = 5772.0
+    # Масштаб солнечной постоянной (D0-2): S0 = SOLAR_CONSTANT * L/a^2 * s0_scale.
+    s0_scale: float = 1.0
+
+    # Климатические параметры расчёта (D0-1: конфигурируемые; не-конфигурируемые
+    # только физ/мат константы типа sigma/pi). Дефолты подобраны для вменяемого
+    # Earth-like mixed результата при S0=1361 W/m^2.
+    gravity_m_s2: float = 9.80665
+    ocean_albedo: float = 0.06
+    land_albedo: float = 0.20  # суша без снега; 0.20 даёт более Earth-like T при F_gh=0
+    ice_albedo: float = 0.65
+    cloudiness_default: float = 0.4  # первый проход albedo; дальше moisture пересчитывает
+    # Меридиональный перенос (Budyko D, W/(m2*K)) и OLR-чувствительность B (W/(m2*K)).
+    transport_d_w_m2_k: float = 0.6
+    transport_b_w_m2_k: float = 2.09
+    p0_hpa: float = 1013.25
 
     # Ширина подводной окраины: шельф и материковый склон вместе.
     shelf_width_deg: float = 1.2
@@ -343,6 +358,26 @@ class PlanetParams:
             raise ValueError("светимость звезды задаётся положительной, L☉")
         if not self.star_teff_k > 0.0:
             raise ValueError("эффективная температура звезды задаётся положительной, К")
+
+        # Климат (D0-1): конфигурируемые параметры.
+        if not self.s0_scale > 0.0:
+            raise ValueError("s0_scale должен быть > 0")
+        if not self.gravity_m_s2 > 0.0:
+            raise ValueError("gravity_m_s2 должен быть > 0")
+        if not 0.0 <= self.ocean_albedo <= 1.0:
+            raise ValueError("ocean_albedo должен быть в [0, 1]")
+        if not 0.0 <= self.land_albedo <= 1.0:
+            raise ValueError("land_albedo должен быть в [0, 1]")
+        if not 0.0 <= self.ice_albedo <= 1.0:
+            raise ValueError("ice_albedo должен быть в [0, 1]")
+        if not 0.0 <= self.cloudiness_default <= 1.0:
+            raise ValueError("cloudiness_default должен быть в [0, 1]")
+        if not self.transport_d_w_m2_k > 0.0:
+            raise ValueError("transport_d_w_m2_k должен быть > 0")
+        if not self.transport_b_w_m2_k > 0.0:
+            raise ValueError("transport_b_w_m2_k должен быть > 0")
+        if not self.p0_hpa > 0.0:
+            raise ValueError("p0_hpa должен быть > 0")
         if self.omega_min <= 0 or self.omega_max <= 0:
             raise ValueError("скорости плит задаются по модулю, положительными")
         if self.omega_min > self.omega_max:
@@ -530,6 +565,17 @@ class PlanetParams:
                 "spectralClass": self.star_spectral_class,
                 "luminosityLSun": self.star_luminosity_lsun,
                 "teffK": self.star_teff_k,
+                "s0Scale": self.s0_scale,
+            },
+            "climate": {
+                "gravityMS2": self.gravity_m_s2,
+                "oceanAlbedo": self.ocean_albedo,
+                "landAlbedo": self.land_albedo,
+                "iceAlbedo": self.ice_albedo,
+                "cloudinessDefault": self.cloudiness_default,
+                "transportDWm2K": self.transport_d_w_m2_k,
+                "transportBWm2K": self.transport_b_w_m2_k,
+                "p0HPa": self.p0_hpa,
             },
             "shelfWidthDeg": self.shelf_width_deg,
             "crustBlendDeg": self.crust_blend_deg,

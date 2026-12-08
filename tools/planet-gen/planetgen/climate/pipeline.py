@@ -86,16 +86,17 @@ STEPS_ENERGY_BALANCE = _ebalance.DEFAULT_STEPS      # 600 (§4)
 MOISTURE_DT_S = 1800.0
 STEPS_MOISTURE = 4800          # 4800·1800 с = 400·21600 с (§4, 100 суток)
 STEPS_OCEAN = _ocean.STEPS_DEFAULT                  # 300 (§4)
-
-# Земные дефолты параметров, которых нет в `PlanetParams` [Г] (см. докстринг).
-S0_DEFAULT_WM2 = 1361.0
+# Константы / дефолты модели.
+# SOLAR_CONSTANT_WM2 — солнечная постоянная на 1 AU (физическая константа источника),
+# не "жёсткий S0 модели": реальный S0 вычисляется из luminosity/distance/s0Scale (D0-2).
+SOLAR_CONSTANT_WM2 = 1361.0
 ECCENTRICITY_DEFAULT = 0.0
 GREENHOUSE_DEFAULT_WM2 = 0.0
-PRESSURE_DEFAULT_PA = _moisture.PRESSURE_DEFAULT   # 101325 Па
-GRAVITY_DEFAULT_MS2 = _wind.GRAVITY_DEFAULT        # 9.81 м/с²
-SALINITY_DEFAULT_PPT = _ocean.SALINITY_REF_PPT     # 35 ‰
-LAND_ALBEDO_DEFAULT = _albedo.ALBEDO_LAND_DEFAULT  # 0.16 (§7.2)
-TIDAL_PHI0_DEG = 0.0   # подсветила приливного захвата: экватор, λ=0 [Г]
+PRESSURE_DEFAULT_PA = _moisture.PRESSURE_DEFAULT   # 101325 Pa (fallback)
+GRAVITY_DEFAULT_MS2 = _wind.GRAVITY_DEFAULT        # 9.81 m/s^2 (fallback)
+SALINITY_DEFAULT_PPT = _ocean.SALINITY_REF_PPT     # 35 ppt
+LAND_ALBEDO_DEFAULT = _albedo.ALBEDO_LAND_DEFAULT  # 0.16 (legacy fallback)
+TIDAL_PHI0_DEG = 0.0   # подсолнечная точка приливного замка: координата, φ=0 [Г]
 TIDAL_LAM0_DEG = 0.0
 
 # Сетка кэша климата для архивного превью [Г]: 1°, float32.
@@ -157,17 +158,17 @@ def water_mask(field, nx: int, ny: int, lakes=None) -> np.ndarray:
 
 
 def _insolation_fields(lat: np.ndarray, lon: np.ndarray, tilt: float,
-                       tidal_lock: bool) -> dict:
-    """Стадия INSOLATION: годовое S̄ (зональное или приливное) + месячные."""
+                       tidal_lock: bool, s0: float) -> dict:
+    """Стадия INSOLATION: средний S̄ (годовой или приливный) + месяцы."""
     if tidal_lock:
         annual = _insolation.tidal_locked_grid(
-            lat, lon, TIDAL_PHI0_DEG, TIDAL_LAM0_DEG, s0=S0_DEFAULT_WM2)
-        monthly = np.repeat(annual[None, :, :], 12, axis=0)  # [Г]: ход не меняется
+            lat, lon, TIDAL_PHI0_DEG, TIDAL_LAM0_DEG, s0=s0)
+        monthly = np.repeat(annual[None, :, :], 12, axis=0)  # [Г]: нет по сезонам
     else:
         annual = _insolation.annual_mean_flux(
-            lat, tilt, s0=S0_DEFAULT_WM2, ecc=ECCENTRICITY_DEFAULT)
+            lat, tilt, s0=s0, ecc=ECCENTRICITY_DEFAULT)
         monthly = _insolation.monthly_grid(
-            lat, lon, tilt, s0=S0_DEFAULT_WM2, ecc=ECCENTRICITY_DEFAULT)
+            lat, lon, tilt, s0=s0, ecc=ECCENTRICITY_DEFAULT)
     return {"annual": np.asarray(annual, dtype=float),
             "monthly": np.asarray(monthly, dtype=float)}
 
@@ -176,6 +177,7 @@ def _chain_to_cloudiness(temperature_c: np.ndarray, height_m: np.ndarray,
                          water: np.ndarray, lat: np.ndarray,
                          radius_m: float, period_s: float,
                          gravity: float, *,
+                         pressure_pa: float = PRESSURE_DEFAULT_PA,
                          moisture_checkpoint_every: int = 0,
                          moisture_step_callback=None) -> tuple:
     """Цепочка SURFACE→WIND→MOISTURE от текущей T EBM: облачность итерации.
@@ -190,7 +192,7 @@ def _chain_to_cloudiness(temperature_c: np.ndarray, height_m: np.ndarray,
                                   period_seconds=period_s, gravity=gravity)
     moist = _moisture.moisture_budget(
         wind_out["u"], wind_out["v"], surf["t_sfc"], height_m, water, lat,
-        pressure_pa=PRESSURE_DEFAULT_PA, gravity=gravity, radius=radius_m,
+        pressure_pa=pressure_pa, gravity=gravity, radius=radius_m,
         steps=STEPS_MOISTURE, dt_seconds=MOISTURE_DT_S,
         checkpoint_every=moisture_checkpoint_every,
         step_callback=moisture_step_callback)
@@ -312,12 +314,22 @@ def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
     radius_m = params.planet_radius_km * 1000.0
     tilt = float(params.rotation_axis_tilt_deg)
     period_s = float(params.rotation_period_seconds)
-    gravity = GRAVITY_DEFAULT_MS2
+    gravity = float(getattr(params, 'gravity_m_s2', GRAVITY_DEFAULT_MS2))
+    p0_pa = float(getattr(params, 'p0_hpa', PRESSURE_DEFAULT_PA / 100.0)) * 100.0
+    ocean_albedo = float(getattr(params, 'ocean_albedo', _albedo.ALBEDO_OCEAN))
+    land_albedo = float(getattr(params, 'land_albedo', _albedo.ALBEDO_LAND_DEFAULT))
+    ice_albedo = float(getattr(params, 'ice_albedo', _albedo.ALBEDO_ICE))
+    cloudiness_default = float(getattr(params, 'cloudiness_default', _albedo.DEFAULT_CLOUDINESS))
+    transport_d = float(getattr(params, 'transport_d_w_m2_k', 1.1e13 / max(radius_m * radius_m, 1.0)))
+    transport_b = float(getattr(params, 'transport_b_w_m2_k', _ebalance.B_CONSTANT))
+    s0_scale = float(getattr(params, 's0_scale', 1.0))
+    s0_wm2 = SOLAR_CONSTANT_WM2 * float(params.star_luminosity_lsun) / (float(params.star_distance_au) ** 2) * s0_scale
+    s0_source = "solar_constant_wm2 * star_luminosity_lsun / star_distance_au^2 * s0_scale"
 
     # 1. INSOLATION: годовое + 12 месячных S̄ (§7.1).
     _t = _pst("insolation")
     try:
-        insol = _insolation_fields(lat, lon, tilt, bool(params.rotation_tidal_lock))
+        insol = _insolation_fields(lat, lon, tilt, bool(params.rotation_tidal_lock), s0_wm2)
         _pok("insolation", _t)
     except Exception as _e:
         _pfail("insolation", _e)
@@ -333,17 +345,21 @@ def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
         t_current = np.full((ny, nx), 50.0)
         chain = None
         for _pass in range(ALBEDO_PASSES):
-            cloudiness = (_albedo.DEFAULT_CLOUDINESS if chain is None
+            cloudiness = (cloudiness_default if chain is None
                           else chain[2]["cloudiness"])
             alpha = _albedo.albedo_grid(t_current, water,
-                                        land_albedo=LAND_ALBEDO_DEFAULT,
-                                        cloudiness=cloudiness, smooth=True)
+                                        land_albedo=land_albedo,
+                                        cloudiness=cloudiness, smooth=True,
+                                        ocean_albedo=ocean_albedo,
+                                        ice_albedo=ice_albedo)
             t_current = _ebalance.energy_balance(
                 insol["annual"], alpha, water, lat, radius=radius_m,
                 greenhouse_forcing=GREENHOUSE_DEFAULT_WM2,
                 steps=STEPS_ENERGY_BALANCE,
                 checkpoint_every=checkpoint_every,
-                step_callback=_step_cb("energy_balance") if checkpoint_every > 0 else None)
+                step_callback=_step_cb("energy_balance") if checkpoint_every > 0 else None,
+                transport_b_w_m2_k=transport_b,
+                transport_d_w_m2_k=transport_d)
             if reporter is not None:
                 try:
                     reporter.stage_step("climate.albedo_ebalance", step=_pass + 1, steps=ALBEDO_PASSES)
@@ -357,6 +373,7 @@ def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
                     chain = _chain_to_cloudiness(
                         t_current, height, water, lat,
                         radius_m, period_s, gravity,
+                        pressure_pa=p0_pa,
                         moisture_checkpoint_every=checkpoint_every,
                         moisture_step_callback=_step_cb("moisture_prepass") if checkpoint_every > 0 else None)
                     _pok("moisture_prepass", _t_pre)
@@ -409,7 +426,7 @@ def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
     try:
         moist = _moisture.moisture_budget(
             wind_out["u"], wind_out["v"], surf["t_sfc"], height, water, lat,
-            pressure_pa=PRESSURE_DEFAULT_PA, gravity=gravity, radius=radius_m,
+            pressure_pa=p0_pa, gravity=gravity, radius=radius_m,
             steps=STEPS_MOISTURE, dt_seconds=MOISTURE_DT_S,
             checkpoint_every=checkpoint_every,
             step_callback=_step_cb("moisture") if checkpoint_every > 0 else None)
@@ -457,7 +474,7 @@ def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
         model = _weather.build_weather_model(
             lat, water, surf, moist, seed,
             wind_month=wind_month, period_seconds=period_s,
-            pressure_pa=PRESSURE_DEFAULT_PA, radius=radius_m, gravity=gravity,
+            pressure_pa=p0_pa, radius=radius_m, gravity=gravity,
             rng_algorithm=rng_algorithm)
         _pok("weather", _t)
     except Exception as _e:
@@ -475,15 +492,24 @@ def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
                   "moistureDtS": MOISTURE_DT_S,
                   "ocean": STEPS_OCEAN},
         "constants": {
-            "s0Wm2": S0_DEFAULT_WM2,
+            "s0Wm2": float(s0_wm2),
+            "s0Scale": float(s0_scale),
+            "s0Source": s0_source,
+            "starLuminosityLSun": float(params.star_luminosity_lsun),
+            "starDistanceAU": float(params.star_distance_au),
             "tiltDeg": tilt,
             "periodSeconds": period_s,
             "eccentricity": ECCENTRICITY_DEFAULT,
             "greenhouseForcingWm2": GREENHOUSE_DEFAULT_WM2,
-            "pressurePa": PRESSURE_DEFAULT_PA,
-            "gravityMs2": gravity,
+            "pressurePa": float(p0_pa),
+            "gravityMs2": float(gravity),
             "salinityPpt": SALINITY_DEFAULT_PPT,
-            "landAlbedo": LAND_ALBEDO_DEFAULT,
+            "landAlbedo": float(land_albedo),
+            "oceanAlbedo": float(ocean_albedo),
+            "iceAlbedo": float(ice_albedo),
+            "cloudinessDefault": float(cloudiness_default),
+            "transportDWm2K": float(transport_d),
+            "transportBWm2K": float(transport_b),
             "radiusKm": float(params.planet_radius_km),
             "tidalLock": bool(params.rotation_tidal_lock),
             "retrograde": bool(params.rotation_retrograde),

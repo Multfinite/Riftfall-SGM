@@ -49,6 +49,8 @@ T_month = T_sfc + A_season · cos(2π(m − m0)/12)  со сдвигом фаз�
 
 from __future__ import annotations
 
+from .common import hemisphere_sign
+
 import math
 
 import numpy as np
@@ -132,7 +134,8 @@ def monthly_temperatures(t_sfc: np.ndarray, a_season: np.ndarray,
     if lat.shape != (t.shape[0],):
         raise ValueError(f"lat_deg: форма {lat.shape} не совпадает с высотой "
                          f"сетки {t.shape[0]}")
-    m0 = np.where(lat > 0.0, MONTH0_NORTH, MONTH0_SOUTH)
+    # D0-3: единая конвенция полушарий; lat==0 -> север (+1).
+    m0 = np.where(hemisphere_sign(lat) >= 0.0, MONTH0_NORTH, MONTH0_SOUTH)
     months = np.arange(MONTH_COUNT)[:, None]
     phase = np.cos(2.0 * np.pi * (months - m0[None, :]) / MONTH_COUNT)
     out = t[None, :, :] + a[None, :, :] * phase[:, :, None]
