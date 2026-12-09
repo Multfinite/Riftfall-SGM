@@ -26,6 +26,8 @@ python -m worldsim --state state.t000000.json --out out/ --steps 100 \
 - `--delta-every N` — дельты `planet.state-delta/1` (`deltas/delta.t*.json`).
 - `--delta-base t0|checkpoint` — база дельты: от `t0` или от последнего snapshot/checkpoint.
 
+Контракт: `docs/contracts/simulation-delta-storage.md` (`planet.state-delta/1`, операции, восстановление, layout).
+
 Дельты компактны для хранения состояния, но **для визуализации на глобусе нужны экспортированные полевые срезы** (полные 2D поля), а не только delta.
 
 ### Экспорт срезов для визуализации глобуса

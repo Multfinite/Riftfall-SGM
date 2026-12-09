@@ -72,6 +72,12 @@ Static: `elevation_m`, `land_mask`, `ocean_mask`, `lake_mask` (если есть
 State: `surface_temp_c`, `ocean_mixed_layer_temp_c` (или sst), `ocean_mixed_layer_depth_m`, `sea_ice_fraction`, `snow_swe_m`, `soil_moisture_m`, `precipitable_water_kgm2`, `cloud_fraction`, `ocean_salinity_psu` (может быть константой+аномалии).
 Diagnostic: `albedo`, `wind_u/v`, `precipitation`, `evaporation` (для проверки/визуализации).
 
+## Хранение и визуализация
+
+- Полный снимок состояния: `planet.state/1` (`state.t*.json`).
+- Компактная история: `planet.state-delta/1` (дельты от `t0` или checkpoint). См. `docs/contracts/simulation-delta-storage.md`.
+- Для визуализации на глобусе нужны экспортированные полевые срезы `planet.field/1` (2D поля на кадр), а не только delta.
+
 ## Правила
 
 - Все поля имеют `units`; grid/shape обязателен (`[ny][nx]` или явный layout).
