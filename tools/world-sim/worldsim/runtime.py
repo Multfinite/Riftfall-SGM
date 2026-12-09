@@ -82,6 +82,13 @@ def step_state(state: dict[str, Any], *, dt_seconds: int, registry: PluginRegist
     meta["producer"] = "worldsim"
     meta.setdefault("history", [])
     meta["history"].append({"t": new_t, "dtSeconds": int(dt_seconds), "plugins": [r["id"] for r in ctx.provenance if r.get("status") == "applied"]})
-    out.setdefault("provenance", {})["lastTick"] = {"t": new_t, "plugins": ctx.provenance}
+    out.setdefault("provenance", {})["lastTick"] = {
+        "t": new_t,
+        "plugins": ctx.provenance,
+        "fluxes": dict(ctx.fluxes),
+        "events": list(ctx.events),
+    }
     out.setdefault("provenance", {})["budget"] = budget_report(out, t=new_t, dt_seconds=int(dt_seconds), prev_state=prev)
+    if ctx.fluxes:
+        out.setdefault("provenance", {})["budget"]["fluxes"] = dict(ctx.fluxes)
     return out
