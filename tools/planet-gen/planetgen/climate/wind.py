@@ -268,6 +268,27 @@ def _geostrophic_step(Z: np.ndarray, is_water: np.ndarray, lat_deg: np.ndarray,
     return u * limit, v * limit, clipped
 
 
+def apply_terrain_flow(u: np.ndarray, v: np.ndarray, height_m: np.ndarray | float | None,
+                       lat_deg: np.ndarray, radius: float = EARTH_RADIUS_M,
+                       *, drag_coeff: float = 0.35, slope_coeff: float = 0.15,
+                       block_height_m: float = 3000.0, channel_coeff: float = 0.10) -> tuple[np.ndarray, np.ndarray, dict]:
+    """Terrain influence on near-surface flow via pluggable terrain entities.
+
+    Terrain entities (mountains/highlands, hills/slopes, basins/depressions)
+    are represented as plugins in `terrain_flow.py`.
+    """
+    if height_m is None:
+        return np.asarray(u, dtype=float), np.asarray(v, dtype=float), {"applied": False}
+    from .terrain_flow import MountainBarrierPlugin, HillSlopeDragPlugin, DepressionBasinChannelPlugin, apply_terrain_flow_plugins
+
+    plugins = [
+        MountainBarrierPlugin(block_height_m=block_height_m, drag_coeff=drag_coeff),
+        HillSlopeDragPlugin(slope_coeff=slope_coeff),
+        DepressionBasinChannelPlugin(channel_coeff=channel_coeff),
+    ]
+    return apply_terrain_flow_plugins(u, v, height_m=np.asarray(height_m, dtype=float), lat_deg=np.asarray(lat_deg, dtype=float), radius=radius, plugins=plugins)
+
+
 def thermal_wind(t_sfc: np.ndarray,
                  is_water: np.ndarray,
                  lat_deg: np.ndarray,
@@ -276,7 +297,9 @@ def thermal_wind(t_sfc: np.ndarray,
                  gravity: float = GRAVITY_DEFAULT,
                  mode: str = MODE_SPHERICAL_PROXY,
                  u0: float = U0_DEFAULT,
-                 speed_limit: float = SPEED_LIMIT_MS) -> dict:
+                 speed_limit: float = SPEED_LIMIT_MS,
+                 height_m: np.ndarray | float | None = None,
+                 terrain_influence: bool = True) -> dict:
     """Стадия WIND (§7.5): зональный и меридиональный ветер на 10 м.
 
     Входы:
@@ -352,6 +375,17 @@ def thermal_wind(t_sfc: np.ndarray,
     clipped += int(np.count_nonzero(speed > speed_limit))
     u = u * limit
     v = v * limit
+
+    terrain_diag = {"applied": False}
+    if terrain_influence and height_m is not None:
+        u, v, terrain_diag = apply_terrain_flow(u, v, height_m, lat, radius=radius)
+        # Terrain drag/deflection breaks divergence-free field slightly; keep as near-surface proxy.
+        speed = np.hypot(u, v)
+        limit = np.minimum(1.0, speed_limit / np.maximum(speed, 1.0e-12))
+        clipped += int(np.count_nonzero(speed > speed_limit))
+        u = u * limit
+        v = v * limit
+
     # Шаг 6: классификация по знаку ū и поясу.
     if mode == MODE_SPHERICAL_PROXY:
         kind_row = classify_wind_kind(lat, u_zonal)
@@ -363,4 +397,5 @@ def thermal_wind(t_sfc: np.ndarray,
         raise ValueError("результат содержит NaN/inf: проверьте входы")
     return {"u": u, "v": v, "psi": psi, "t_anomaly": t_anomaly,
             "geopotential_m": geopotential, "u_zonal": u_zonal,
-            "wind_kind": wind_kind, "clipped_cells": clipped}
+            "wind_kind": wind_kind, "clipped_cells": clipped,
+            "terrainInfluence": terrain_diag}

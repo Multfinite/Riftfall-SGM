@@ -94,9 +94,21 @@ register(plugin) / discover(path) / list(sphere, phase) / resolve_order() / run_
 | hydrosphere | `ocean_mixed_layer`, `currents_proxy`, `rivers`, `lakes`, `groundwater`, `runoff`, `hydrothermal_vents` |
 | cryosphere | `snowpack`, `sea_ice`, `glaciers` |
 | surface | `soil_layer`, `rock_weathering`, `ice_cover`, `water_cover`, `land_cover`, `albedo_surface` |
-| lithosphere | `relief_volcano` (legacy adapter), `tectonics_uplift`, `volcanism_events` |
+| lithosphere/topography | `relief_volcano` (legacy adapter), `mountain_range`, `hills`, `depression_basin`, `ridge`, `canyon`, `tectonics_uplift`, `volcanism_events` |
 | energy | `solar_insolation`, `geothermal_flux`, `volcanic_heat`, `volcanic_aerosols` |
 | biosphere | `vegetation_cover`, `biome_feedback`, `population_service_adapter` (внешний владелец популяций) |
+
+### Обязательные сущности/эффекты рельефа (topography)
+
+Горы, холмы, впадины/котловины, хребты, плато, каньоны и другие формы рельефа
+моделируются как отдельные сущности/плагины домена рельефа (или как явления,
+влияющие на рельеф), а не как ad-hoc if/else в атмосферном/океанском коде.
+
+Минимальный контракт влияния рельефа:
+- генерация/состояние: поля `height_m`, slope/roughness (или производные), class/id формы;
+- атмосфера: ветер учитывает рельеф (drag/blocking/deflection/channeling proxy или более строгая модель);
+- влага: орографические осадки и тень (уже есть базовая схема) должны использовать те же height/slope сущности;
+- симуляция: плагины могут добавлять новые формы/события (вулкан, uplift, erosion proxy) через registry.
 
 ## Внешняя биосфера (популяции)
 

@@ -528,7 +528,8 @@ def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
             wind_month = _wv["wind_month"]
         else:
             wind_out = _wind.thermal_wind(surf["t_sfc"], water, lat, radius=radius_m,
-                                          period_seconds=period_s, gravity=gravity)
+                                          period_seconds=period_s, gravity=gravity,
+                                          height_m=height, terrain_influence=True)
             sign = -1.0 if params.rotation_retrograde else 1.0
             if sign < 0.0:
                 wind_out["u"] = wind_out["u"] * sign
@@ -539,7 +540,8 @@ def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
                 month_wind = _wind.thermal_wind(surf["t_month"][m], water, lat,
                                                 radius=radius_m,
                                                 period_seconds=period_s,
-                                                gravity=gravity)
+                                                gravity=gravity,
+                                                height_m=height, terrain_influence=True)
                 u_month.append(month_wind["u"] * sign)
                 v_month.append(month_wind["v"] * sign)
             wind_month = (np.stack(u_month), np.stack(v_month))
