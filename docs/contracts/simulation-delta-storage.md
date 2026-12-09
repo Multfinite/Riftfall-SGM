@@ -103,11 +103,12 @@ source: "Решение владельца 2026-12-09: использовать 
 ```text
 <out>/
   state.latest.json
-  state.t000000000.json          # опционально/контрольная точка
+  state.t000000000.json          # t0/контрольная точка
   snapshots/state.t000172800.json
   deltas/delta.t000086400.json
   field-slices/t000086400/*.json # planet.field/1 для визуализации глобуса
   field-slices/index.t000086400.json
+  run-index.jsonl                # построчный индекс: t, delta, snapshot, fieldSlice
   budget-history.jsonl
   progress.json
   sim-checkpoint.json

@@ -49,6 +49,7 @@ python -m worldsim --state state.t000000.json --out out/ --steps 100 \
 - `--export-fields-changed-only` — писать только изменившиеся поля (экономия места; первый срез содержит выбранные поля).
 
 Результат: `field-slices/t000.../` содержит `*.json` поля формата `planet.field/1` + `export-manifest.json`.
+`run-index.jsonl` фиксирует по строке на кадр: `t`, delta, snapshot, fieldSlice (удобно для визуализатора/проигрывателя).
 
 Можно хранить `out/` (или отдельный data-repo) в git: коммитами удобно фиксировать контрольные точки/срезы; дельты уменьшают объём состояния, но визуализатору globe нужны именно field slices.
 

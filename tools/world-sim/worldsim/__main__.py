@@ -52,6 +52,7 @@ def main() -> int:
     progress_path = out / "progress.json"
     deltas_dir = out / "deltas"
     snaps_dir = out / "snapshots"
+    run_index_path = out / "run-index.jsonl"
 
     # Preserve original t0 base for delta recovery across resumes.
     t0_candidate = out / "state.t000000000.json"
@@ -109,7 +110,11 @@ def main() -> int:
             previous=None,
             prefix="")
         prev_export_cache = manifest.get("_cache", prev_export_cache)
-        _write_json(field_slices_dir / f"index.t{t0_export_t:09d}.json", {k: v for k, v in manifest.items() if k != "_cache"})
+        t0_index = {k: v for k, v in manifest.items() if k != "_cache"}
+        _write_json(field_slices_dir / f"index.t{t0_export_t:09d}.json", t0_index)
+        if not (args.resume and latest.exists()):
+            with run_index_path.open("a", encoding="utf-8", newline="\n") as fh:
+                fh.write(json.dumps({"t": t0_export_t, "step": 0, "snapshot": t0_ref, "delta": None, "fieldSlice": {"dir": f"t{t0_export_t:09d}", "index": f"index.t{t0_export_t:09d}.json", "count": len(t0_index.get('fields', []))}}, ensure_ascii=False) + "\n")
 
     for i in range(total):
         state = step_state(state, dt_seconds=args.dt_seconds, registry=registry, strict=bool(args.strict))
@@ -123,6 +128,7 @@ def main() -> int:
         do_checkpoint = args.checkpoint_every <= 1 or done % args.checkpoint_every == 0 or done == total
         do_snapshot = args.snapshot_every > 0 and (done % args.snapshot_every == 0 or done == total)
         do_delta = args.delta_every > 0 and (done % args.delta_every == 0 or done == total)
+        run_record = {"t": t, "step": done, "delta": None, "snapshot": None, "fieldSlice": None}
 
         if do_checkpoint or do_snapshot or do_delta:
             save_state(latest, state)
@@ -155,13 +161,16 @@ def main() -> int:
             save_state(snaps_dir / snap_name, state)
             last_checkpoint_state = json.loads(json.dumps(state))
             last_checkpoint_ref = snap_name
+            run_record["snapshot"] = snap_name
 
         # Delta snapshot: store patch from t0 or last full checkpoint.
         if do_delta:
             base = t0_state if args.delta_base == "t0" else last_checkpoint_state
             base_ref = t0_ref if args.delta_base == "t0" else last_checkpoint_ref
             delta = make_state_delta(base, state, base_ref=base_ref)
-            _write_json(deltas_dir / f"delta.t{t:09d}.json", delta)
+            dname = f"delta.t{t:09d}.json"
+            _write_json(deltas_dir / dname, delta)
+            run_record["delta"] = {"file": dname, "baseRef": base_ref}
 
         # Field slices for globe/visualizer (full 2D fields), optional changed-only mode.
         do_field_export = args.export_fields_every > 0 and (done % args.export_fields_every == 0 or done == total)
@@ -174,7 +183,14 @@ def main() -> int:
                 previous=prev_export_cache,
                 prefix="")
             prev_export_cache = manifest.get("_cache", prev_export_cache)
-            _write_json(field_slices_dir / f"index.t{t:09d}.json", {k: v for k, v in manifest.items() if k != "_cache"})
+            idx = {k: v for k, v in manifest.items() if k != "_cache"}
+            idx_name = f"index.t{t:09d}.json"
+            _write_json(field_slices_dir / idx_name, idx)
+            run_record["fieldSlice"] = {"dir": f"t{t:09d}", "index": idx_name, "count": len(idx.get('fields', []))}
+
+        if run_record["delta"] is not None or run_record["snapshot"] is not None or run_record["fieldSlice"] is not None:
+            with run_index_path.open("a", encoding="utf-8", newline="\n") as fh:
+                fh.write(json.dumps(run_record, ensure_ascii=False) + "\n")
 
     if total == 0:
         save_state(latest, state)
