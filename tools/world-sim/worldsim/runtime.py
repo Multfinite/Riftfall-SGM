@@ -69,6 +69,7 @@ def run_plugins(ctx: SimulationContext, plugins: list[PluginSpec], *, phase: str
 def step_state(state: dict[str, Any], *, dt_seconds: int, registry: PluginRegistry | None = None, strict: bool = True) -> dict[str, Any]:
     if state.get("schema") != SCHEMA:
         raise ValueError(f"unsupported schema: {state.get('schema')!r}")
+    prev = json.loads(json.dumps(state))
     out = json.loads(json.dumps(state))  # cheap deep copy for skeleton
     meta = out.setdefault("meta", {})
     t = int(meta.get("t", 0))
@@ -82,5 +83,5 @@ def step_state(state: dict[str, Any], *, dt_seconds: int, registry: PluginRegist
     meta.setdefault("history", [])
     meta["history"].append({"t": new_t, "dtSeconds": int(dt_seconds), "plugins": [r["id"] for r in ctx.provenance if r.get("status") == "applied"]})
     out.setdefault("provenance", {})["lastTick"] = {"t": new_t, "plugins": ctx.provenance}
-    out.setdefault("provenance", {})["budget"] = budget_report(out, t=new_t, dt_seconds=int(dt_seconds))
+    out.setdefault("provenance", {})["budget"] = budget_report(out, t=new_t, dt_seconds=int(dt_seconds), prev_state=prev)
     return out
