@@ -1,0 +1,74 @@
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any
+
+from .plugins import PHASE_SIM_TICK, PluginRegistry, PluginSpec
+from .state import SCHEMA
+
+
+@dataclass
+class SimulationContext:
+    state: dict[str, Any]
+    dt_seconds: int
+    t: int = 0
+    rng_seed: int = 0
+    params: dict[str, Any] = field(default_factory=dict)
+    fluxes: dict[str, float] = field(default_factory=dict)
+    events: list[dict[str, Any]] = field(default_factory=list)
+    provenance: list[dict[str, Any]] = field(default_factory=list)
+
+    def get_layer(self, cls: str, field_id: str, default: Any = None) -> Any:
+        return self.state.get("layers", {}).get(cls, {}).get(field_id, default)
+
+    def set_layer(self, cls: str, field_id: str, value: Any) -> None:
+        self.state.setdefault("layers", {}).setdefault(cls, {})[field_id] = value
+
+
+def run_plugins(ctx: SimulationContext, plugins: list[PluginSpec], *, phase: str = PHASE_SIM_TICK, strict: bool = True) -> list[dict[str, Any]]:
+    results: list[dict[str, Any]] = []
+    for plugin in plugins:
+        rec: dict[str, Any] = {"id": plugin.id, "version": plugin.version, "sphere": plugin.sphere, "phase": phase, "status": "skipped"}
+        try:
+            if phase not in plugin.phases:
+                rec["reason"] = "phase-not-supported"
+                results.append(rec); continue
+            if not plugin.activate(ctx):
+                rec["reason"] = "activate-false"
+                results.append(rec); continue
+            fn = plugin.step if phase == PHASE_SIM_TICK else plugin.init_state
+            if fn is None:
+                rec["reason"] = "no-handler"
+                results.append(rec); continue
+            fn(ctx)
+            rec["status"] = "applied"
+            if plugin.diagnostics:
+                rec["diagnostics"] = plugin.diagnostics(ctx)
+        except Exception as e:
+            rec["status"] = "error"
+            rec["error"] = f"{type(e).__name__}: {e}"
+            if strict:
+                results.append(rec)
+                ctx.provenance.extend(results)
+                raise
+        results.append(rec)
+    ctx.provenance.extend(results)
+    return results
+
+
+def step_state(state: dict[str, Any], *, dt_seconds: int, registry: PluginRegistry | None = None, strict: bool = True) -> dict[str, Any]:
+    if state.get("schema") != SCHEMA:
+        raise ValueError(f"unsupported schema: {state.get('schema')!r}")
+    out = json.loads(json.dumps(state))  # cheap deep copy for skeleton
+    meta = out.setdefault("meta", {})
+    t = int(meta.get("t", 0))
+    ctx = SimulationContext(state=out, dt_seconds=int(dt_seconds), t=t)
+    plugins = registry.list(phase=PHASE_SIM_TICK) if registry else []
+    run_plugins(ctx, plugins, phase=PHASE_SIM_TICK, strict=strict)
+    meta["t"] = t + int(dt_seconds)
+    meta["dtSeconds"] = int(dt_seconds)
+    meta["producer"] = "worldsim"
+    return out
+
+
+import json
