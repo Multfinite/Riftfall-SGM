@@ -9,6 +9,7 @@ from .runtime import step_state
 from .state import load_state, save_state
 from .graph_viz import GraphProcessVizSink
 from .delta import make_state_delta
+from .field_export import export_state_fields
 
 
 def _write_json(path: Path, data: dict) -> None:
@@ -32,6 +33,10 @@ def main() -> int:
     ap.add_argument("--snapshot-every", type=int, default=0, help="Write full state snapshot every N ticks (0=only latest/final)")
     ap.add_argument("--delta-every", type=int, default=0, help="Write delta snapshots every N ticks (0=disabled)")
     ap.add_argument("--delta-base", choices=["t0", "checkpoint"], default="checkpoint", help="Base for delta snapshots")
+    ap.add_argument("--export-fields-every", type=int, default=0, help="Export globe/visualizer field slices every N ticks (0=disabled)")
+    ap.add_argument("--export-fields-dir", default=None, help="Directory for exported field slices (default: <out>/field-slices)")
+    ap.add_argument("--export-fields", default="all", help="Comma-separated field ids/names to export, or 'all'")
+    ap.add_argument("--export-fields-changed-only", action="store_true", help="Export only changed fields (static fields still exported on first slice)")
     args = ap.parse_args()
 
     out = Path(args.out)
@@ -60,6 +65,11 @@ def main() -> int:
     progress_path = out / "progress.json"
     deltas_dir = out / "deltas"
     snaps_dir = out / "snapshots"
+    field_slices_dir = Path(args.export_fields_dir) if args.export_fields_dir else (out / "field-slices")
+    export_fields_selected = None
+    if str(args.export_fields).strip().lower() not in ("all", "*", ""):
+        export_fields_selected = {x.strip() for x in str(args.export_fields).split(',') if x.strip()}
+    prev_export_cache = None
     total = max(0, args.steps)
     done = 0
     viz = None
@@ -118,6 +128,19 @@ def main() -> int:
             base_ref = "state.t000000000.json" if args.delta_base == "t0" else last_checkpoint_ref
             delta = make_state_delta(base, state, base_ref=base_ref)
             _write_json(deltas_dir / f"delta.t{t:09d}.json", delta)
+
+        # Field slices for globe/visualizer (full 2D fields), optional changed-only mode.
+        do_field_export = args.export_fields_every > 0 and (done % args.export_fields_every == 0 or done == total)
+        if do_field_export:
+            slice_dir = field_slices_dir / f"t{t:09d}"
+            manifest = export_state_fields(
+                state, slice_dir, t=t, dt_seconds=args.dt_seconds,
+                selected=export_fields_selected,
+                changed_only=bool(args.export_fields_changed_only),
+                previous=prev_export_cache,
+                prefix="")
+            prev_export_cache = manifest.get("_cache", prev_export_cache)
+            _write_json(field_slices_dir / f"index.t{t:09d}.json", {k: v for k, v in manifest.items() if k != "_cache"})
 
     if total == 0:
         save_state(latest, state)
