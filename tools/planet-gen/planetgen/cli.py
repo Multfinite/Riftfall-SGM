@@ -1164,6 +1164,7 @@ def export_only(out_dir: Path, *, source_dir: Path, export_fields: str,
     _state_export.write_t0_state(state_path, t0_state)
     (out_dir / "state.latest.json").write_text(state_path.read_text(encoding="utf-8"), encoding="utf-8", newline="\n")
     report["state"] = {"schema": t0_state.get("schema"), "file": "state.t000000.json", "t": 0}
+    report["budgetReportFile"] = "budget-report.json"
 
     # Полный манифест данных запуска (все данные запуска + перечень экспортированных слоёв).
     run_manifest = {
@@ -1180,7 +1181,7 @@ def export_only(out_dir: Path, *, source_dir: Path, export_fields: str,
         "climatePipeline": report.get("climatePipeline"),
         "fields": fields_block,
         "state": report.get("state"),
-        "budgets": {"schema": budget_report.get("schema"), "status": budget_report.get("status")},
+        "budgets": {"schema": budget_report.get("schema"), "status": budget_report.get("status"), "file": report.get("budgetReportFile")},
     }
     (out_dir / "run-manifest.json").write_text(
         json.dumps(run_manifest, ensure_ascii=False, indent=2) + "\n",
@@ -1188,6 +1189,8 @@ def export_only(out_dir: Path, *, source_dir: Path, export_fields: str,
     (out_dir / "report.json").write_text(
         json.dumps(report, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8", newline="\n")
+    (out_dir / "budget-report.json").write_text(
+        json.dumps(budget_report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
 
     print(f"export-only: источник {source_dir}")
     print(f"сид {report['seed']} ({report['rng']}), полей {len(fields_block)}")
