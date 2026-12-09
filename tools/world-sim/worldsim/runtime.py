@@ -27,8 +27,31 @@ class SimulationContext:
         self.state.setdefault("layers", {}).setdefault(cls, {})[field_id] = value
 
 
+def detect_write_conflicts(plugins: list[PluginSpec]) -> list[dict[str, Any]]:
+    writers: dict[str, list[str]] = {}
+    for p in plugins:
+        for w in p.writes:
+            writers.setdefault(str(w), []).append(p.id)
+    conflicts = []
+    for field_name, ids in sorted(writers.items()):
+        if len(ids) > 1:
+            conflicts.append({"field": field_name, "writers": ids, "status": "conflict"})
+    return conflicts
+
+
 def run_plugins(ctx: SimulationContext, plugins: list[PluginSpec], *, phase: str = PHASE_SIM_TICK, strict: bool = True) -> list[dict[str, Any]]:
     results: list[dict[str, Any]] = []
+    conflicts = detect_write_conflicts(plugins)
+    if conflicts:
+        ctx.state.setdefault("provenance", {}).setdefault("writeConflicts", []).extend(conflicts)
+        strict_conflicts = bool((ctx.params or {}).get("strict_write_conflicts", False))
+        rec_conf = {"id": "runtime.write_conflicts", "version": "1", "sphere": "runtime", "phase": phase, "status": "warn", "conflicts": conflicts}
+        if strict_conflicts:
+            rec_conf["status"] = "error"
+            results.append(rec_conf)
+            ctx.provenance.extend(results)
+            raise ValueError(f"write conflicts detected: {conflicts}")
+        results.append(rec_conf)
     for plugin in plugins:
         rec: dict[str, Any] = {"id": plugin.id, "version": plugin.version, "sphere": plugin.sphere, "phase": phase, "status": "skipped"}
         prev_params = ctx.params

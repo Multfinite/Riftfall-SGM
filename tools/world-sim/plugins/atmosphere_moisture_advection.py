@@ -5,10 +5,10 @@ import math
 
 ID = "atmosphere.moisture_advection"
 NAME = "MoistureAdvection"
-VERSION = "0.1.0"
+VERSION = "0.1.1"
 SPHERE = "atmosphere"
 PHASES = ("simulation_tick",)
-DEPENDS_ON = ("atmosphere.terrain_wind", "atmosphere.clouds")
+DEPENDS_ON = ("atmosphere.terrain_wind",)
 PROVIDES = ("atmosphere.precipitable_water_mm", "atmosphere.cloud_fraction")
 READS = ("atmosphere.precipitable_water_mm", "atmosphere.cloud_fraction", "atmosphere.wind_u_ms", "atmosphere.wind_v_ms")
 WRITES = ("atmosphere.precipitable_water_mm", "atmosphere.cloud_fraction", "diagnostic.atmosphere.moisture_advection")
@@ -64,11 +64,17 @@ def _advect(field, u, v, dt_seconds, lat_deg_rows, radius_m, mix, max_cells):
     return out, {"applied": True, "maxShiftCells": max_shift, "mix": mix}
 
 
+def _grid_shape(g):
+    if not isinstance(g, list) or not g or not isinstance(g[0], list):
+        return (0, 0)
+    return (len(g), len(g[0]))
+
+
 def step(ctx):
     st = ctx.state
     u = _get(st, "initial", "atmosphere.wind_u_ms")
     v = _get(st, "initial", "atmosphere.wind_v_ms")
-    if u is None or v is None:
+    if u is None or v is None or _grid_shape(u) == (0, 0) or _grid_shape(v) == (0, 0):
         st.setdefault("layers", {}).setdefault("diagnostic", {})["atmosphere.moisture_advection"] = {"kind":"table","units":"","data":{"applied":False,"reason":"no_wind"}}
         return
     params = getattr(ctx, "params", PARAMETERS)

@@ -3,10 +3,10 @@ from __future__ import annotations
 
 ID = "atmosphere.precipitation"
 NAME = "Precipitation"
-VERSION = "0.2.0"
+VERSION = "0.2.1"
 SPHERE = "atmosphere"
 PHASES = ("simulation_tick",)
-DEPENDS_ON = ("atmosphere.clouds", "lithosphere.terrain_features")
+DEPENDS_ON = ("atmosphere.terrain_wind", "lithosphere.terrain_features")
 PROVIDES = ("atmosphere.precipitation_rate_mm_day",)
 READS = ("atmosphere.cloud_fraction", "atmosphere.surface_temp_c", "atmosphere.wind_u_ms", "atmosphere.wind_v_ms", "static.elevation_m")
 WRITES = ("diagnostic.atmosphere.precipitation_rate_mm_day", "diagnostic.atmosphere.orographic_uplift")
@@ -51,6 +51,10 @@ def step(ctx):
     elev_c = _to_cell_grid(elev, grid) if elev is not None else None
     if elev_c is not None and (len(elev_c) != ny or (ny and len(elev_c[0]) != nx)):
         elev_c = None
+    if u is not None and (len(u) != ny or (ny and len(u[0]) != nx)):
+        u = None
+    if v is not None and (len(v) != ny or (ny and len(v[0]) != nx)):
+        v = None
 
     params = getattr(ctx, "params", PARAMETERS)
     base_mm_day = float(params.get("base_mm_day", 5.0))
