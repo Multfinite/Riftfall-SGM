@@ -46,20 +46,35 @@ def main() -> int:
     if args.resume and latest.exists():
         state_path = latest
     state = load_state(state_path)
-    t0_state = json.loads(json.dumps(state))
-    t0_t = int(state.get("meta", {}).get("t", 0))
-    t0_ref = f"state.t{t0_t:09d}.json"
 
     history_path = out / "budget-history.jsonl"
     ck_path = out / "sim-checkpoint.json"
     progress_path = out / "progress.json"
     deltas_dir = out / "deltas"
     snaps_dir = out / "snapshots"
-    # Persist t0 snapshot for delta/checkpoint reproducibility.
-    save_state(out / t0_ref, t0_state)
-    save_state(snaps_dir / t0_ref, t0_state)
-    last_checkpoint_state = json.loads(json.dumps(t0_state))
+
+    # Preserve original t0 base for delta recovery across resumes.
+    t0_candidate = out / "state.t000000000.json"
+    if t0_candidate.exists():
+        t0_state = load_state(t0_candidate)
+        t0_t = int(t0_state.get("meta", {}).get("t", 0))
+        t0_ref = t0_candidate.name
+    else:
+        t0_state = json.loads(json.dumps(state))
+        t0_t = int(state.get("meta", {}).get("t", 0))
+        t0_ref = f"state.t{t0_t:09d}.json"
+        save_state(out / t0_ref, t0_state)
+        save_state(snaps_dir / t0_ref, t0_state)
+
+    # Current checkpoint base: latest snapshot if resuming, else t0.
+    last_checkpoint_state = json.loads(json.dumps(state))
     last_checkpoint_ref = t0_ref
+    if args.resume and latest.exists():
+        # If an explicit latest snapshot exists in snapshots/, prefer it as base name.
+        cur_t = int(state.get("meta", {}).get("t", 0))
+        cur_name = f"state.t{cur_t:09d}.json"
+        if (snaps_dir / cur_name).exists() or (out / cur_name).exists():
+            last_checkpoint_ref = cur_name
 
     registry = PluginRegistry()
     overrides = parse_overrides(args.set)
