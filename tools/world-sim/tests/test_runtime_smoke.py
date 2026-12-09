@@ -32,8 +32,12 @@ def test_step_state_smoke():
     assert out["meta"]["t"] == 86400
     assert out["provenance"]["budget"]["schema"] == "planet.budget-report/1"
     diag = out["layers"]["diagnostic"]
+    init = out["layers"]["initial"]
     assert "energy.solar_forcing_wm2" in diag
     assert "biosphere.population_impacts" in diag
+    assert "biosphere.vegetation_cover" in init
+    assert "ocean.sst_c" in init
+    assert "hydrology.soil_moisture_m" in init
 
 
 if __name__ == "__main__":

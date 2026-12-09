@@ -1,0 +1,56 @@
+"""Builtin SIM plugin: freshwater/salinity proxy (E-P-runoff-ice hooks placeholder)."""
+from __future__ import annotations
+
+ID = "hydrosphere.freshwater_balance"
+NAME = "FreshwaterBalance"
+VERSION = "0.1.0"
+SPHERE = "hydrosphere"
+PHASES = ("simulation_tick",)
+DEPENDS_ON = ("ocean.mixed_layer_thermal", "cryosphere.sea_ice")
+PROVIDES = ("ocean.salinity_psu",)
+READS = ("ocean.salinity_psu", "atmosphere.cloud_fraction", "atmosphere.surface_temp_c", "static.ocean_mask", "cryosphere.sea_ice_fraction")
+WRITES = ("ocean.salinity_psu", "diagnostic.hydrology.freshwater_flux_proxy")
+PARAMETERS = {"enabled": True, "relaxation": 0.01}
+
+
+def activate(ctx):
+    return True
+
+
+def _get(state, layer, fid):
+    obj = state.get("layers", {}).get(layer, {}).get(fid)
+    return obj.get("data") if isinstance(obj, dict) else None
+
+
+def step(ctx):
+    st = ctx.state
+    sal = _get(st, "initial", "ocean.salinity_psu")
+    temp = _get(st, "initial", "atmosphere.surface_temp_c")
+    clouds = _get(st, "initial", "atmosphere.cloud_fraction")
+    ocean = _get(st, "static", "ocean_mask")
+    ice = _get(st, "initial", "cryosphere.sea_ice_fraction")
+    if temp is None:
+        return
+    ny=len(temp); nx=len(temp[0]) if ny else 0
+    relax=float(ctx.params.get("relaxation",0.01))
+    out=[]; flux=[]
+    for j in range(ny):
+        row=[]; frow=[]
+        for i in range(nx):
+            is_ocean = bool(ocean[j][i]) if ocean is not None else True
+            s = float(sal[j][i]) if sal is not None else 35.0
+            if not is_ocean:
+                row.append(s); frow.append(0.0); continue
+            t=float(temp[j][i]); c=float(clouds[j][i]) if clouds is not None else 0.3
+            icef=float(ice[j][i]) if ice is not None else 0.0
+            # proxy: precip freshens, evaporation (warm/clear) salinizes, ice melt freshens
+            precip = max(0.0, c-0.2)
+            evap = max(0.0, (t+10)/80) * (1.0-c)
+            melt = max(0.0, 0.1-icef) * 0.0  # placeholder hook
+            fw = precip - evap - melt
+            s2 = s + relax * (-fw * 5.0)  # freshening lowers salinity
+            s2 = max(0.0, min(45.0, s2))
+            row.append(s2); frow.append(fw)
+        out.append(row); flux.append(frow)
+    st.setdefault("layers", {}).setdefault("initial", {})["ocean.salinity_psu"] = {"kind":"scalar","units":"psu","data":out,"proxy":True}
+    st.setdefault("layers", {}).setdefault("diagnostic", {})["hydrology.freshwater_flux_proxy"] = {"kind":"scalar","units":"1","data":flux,"proxy":True}
