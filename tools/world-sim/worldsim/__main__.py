@@ -47,8 +47,19 @@ def main() -> int:
         state_path = latest
     state = load_state(state_path)
     t0_state = json.loads(json.dumps(state))
-    last_checkpoint_state = json.loads(json.dumps(state))
-    last_checkpoint_ref = f"state.t{int(state['meta'].get('t', 0)):09d}.json"
+    t0_t = int(state.get("meta", {}).get("t", 0))
+    t0_ref = f"state.t{t0_t:09d}.json"
+
+    history_path = out / "budget-history.jsonl"
+    ck_path = out / "sim-checkpoint.json"
+    progress_path = out / "progress.json"
+    deltas_dir = out / "deltas"
+    snaps_dir = out / "snapshots"
+    # Persist t0 snapshot for delta/checkpoint reproducibility.
+    save_state(out / t0_ref, t0_state)
+    save_state(snaps_dir / t0_ref, t0_state)
+    last_checkpoint_state = json.loads(json.dumps(t0_state))
+    last_checkpoint_ref = t0_ref
 
     registry = PluginRegistry()
     overrides = parse_overrides(args.set)
@@ -59,12 +70,6 @@ def main() -> int:
             p.parameters.update(ov)
         except Exception:
             pass
-
-    history_path = out / "budget-history.jsonl"
-    ck_path = out / "sim-checkpoint.json"
-    progress_path = out / "progress.json"
-    deltas_dir = out / "deltas"
-    snaps_dir = out / "snapshots"
     field_slices_dir = Path(args.export_fields_dir) if args.export_fields_dir else (out / "field-slices")
     export_fields_selected = None
     if str(args.export_fields).strip().lower() not in ("all", "*", ""):
@@ -125,7 +130,7 @@ def main() -> int:
         # Delta snapshot: store patch from t0 or last full checkpoint.
         if do_delta:
             base = t0_state if args.delta_base == "t0" else last_checkpoint_state
-            base_ref = "state.t000000000.json" if args.delta_base == "t0" else last_checkpoint_ref
+            base_ref = t0_ref if args.delta_base == "t0" else last_checkpoint_ref
             delta = make_state_delta(base, state, base_ref=base_ref)
             _write_json(deltas_dir / f"delta.t{t:09d}.json", delta)
 
