@@ -962,12 +962,24 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
                     written.append(entry)
             fields_block = field_export.build_fields_block(written)
         report["fields"] = fields_block
+
+        # GEN-0 / C0: стартовое состояние мира (t=0) + бюджетный отчёт.
+        from . import state_export as _state_export
+        budget_report = _state_export.build_budget_report(climate=climate, t=0, dt_seconds=86400)
+        report["budgets"] = budget_report
+        epoch = f"{seed:#x}@c1"
+        t0_state = _state_export.build_t0_state(seed=seed, epoch=epoch, params=params, field=field, climate=climate, report=report, mask=mask)
+        state_path = out_dir / "state.t000000.json"
+        _state_export.write_t0_state(state_path, t0_state)
+        (out_dir / "state.latest.json").write_text(state_path.read_text(encoding="utf-8"), encoding="utf-8", newline="\n")
+        report["state"] = {"schema": t0_state.get("schema"), "file": "state.t000000.json", "t": 0}
+
         # Полный манифест данных запуска: параметры + диагностика + перечень всех экспортированных слоёв.
         run_manifest = {
             "schema": "planet.run/1",
             "seed": f"{seed:#x}",
             "rng": algorithm,
-            "epoch": f"{seed:#x}@c1",
+            "epoch": epoch,
             "params": params.to_dict(),
             "inputsDigest": inputs_digest,
             "export": {
@@ -977,6 +989,8 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
             },
             "climatePipeline": report.get("climatePipeline"),
             "fields": fields_block,
+            "state": report.get("state"),
+            "budgets": {"schema": budget_report.get("schema"), "status": budget_report.get("status")},
         }
         (out_dir / "run-manifest.json").write_text(
             json.dumps(run_manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n"
@@ -1103,6 +1117,17 @@ def export_only(out_dir: Path, *, source_dir: Path, export_fields: str,
             if key in src_report and key not in report:
                 report[key] = src_report[key]
 
+    # GEN-0 / C0: state t=0 + budget report можно собрать из cache без пересчёта.
+    from . import state_export as _state_export
+    budget_report = _state_export.build_budget_report(climate=climate, t=0, dt_seconds=86400)
+    report["budgets"] = budget_report
+    epoch = f"{seed:#x}@c1"
+    t0_state = _state_export.build_t0_state(seed=seed, epoch=epoch, params=params, field=field, climate=climate, report=report)
+    state_path = out_dir / "state.t000000.json"
+    _state_export.write_t0_state(state_path, t0_state)
+    (out_dir / "state.latest.json").write_text(state_path.read_text(encoding="utf-8"), encoding="utf-8", newline="\n")
+    report["state"] = {"schema": t0_state.get("schema"), "file": "state.t000000.json", "t": 0}
+
     # Полный манифест данных запуска (все данные запуска + перечень экспортированных слоёв).
     run_manifest = {
         "schema": "planet.run/1",
@@ -1117,6 +1142,8 @@ def export_only(out_dir: Path, *, source_dir: Path, export_fields: str,
         },
         "climatePipeline": report.get("climatePipeline"),
         "fields": fields_block,
+        "state": report.get("state"),
+        "budgets": {"schema": budget_report.get("schema"), "status": budget_report.get("status")},
     }
     (out_dir / "run-manifest.json").write_text(
         json.dumps(run_manifest, ensure_ascii=False, indent=2) + "\n",

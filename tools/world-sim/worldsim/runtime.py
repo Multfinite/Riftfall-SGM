@@ -68,7 +68,7 @@ def step_state(state: dict[str, Any], *, dt_seconds: int, registry: PluginRegist
     meta["t"] = t + int(dt_seconds)
     meta["dtSeconds"] = int(dt_seconds)
     meta["producer"] = "worldsim"
+    meta.setdefault("history", [])
+    meta["history"].append({"t": meta["t"], "dtSeconds": int(dt_seconds), "plugins": [r["id"] for r in ctx.provenance if r.get("status") == "applied"]})
+    out.setdefault("provenance", {})["lastTick"] = {"t": meta["t"], "plugins": ctx.provenance}
     return out
-
-
-import json
