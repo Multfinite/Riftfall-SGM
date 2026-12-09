@@ -82,6 +82,20 @@ def main() -> int:
         viz = GraphProcessVizSink(args.graph_viz_url, args.graph_viz_id)
     else:
         viz = GraphProcessVizSink.from_env()
+
+    # Export t0 field slices for globe playback (visualizer needs initial frame too).
+    if args.export_fields_every > 0:
+        t0_export_t = int(t0_state.get("meta", {}).get("t", 0))
+        slice_dir = field_slices_dir / f"t{t0_export_t:09d}"
+        manifest = export_state_fields(
+            t0_state, slice_dir, t=t0_export_t, dt_seconds=args.dt_seconds,
+            selected=export_fields_selected,
+            changed_only=False,
+            previous=None,
+            prefix="")
+        prev_export_cache = manifest.get("_cache", prev_export_cache)
+        _write_json(field_slices_dir / f"index.t{t0_export_t:09d}.json", {k: v for k, v in manifest.items() if k != "_cache"})
+
     for i in range(total):
         state = step_state(state, dt_seconds=args.dt_seconds, registry=registry, strict=bool(args.strict))
         done = i + 1
