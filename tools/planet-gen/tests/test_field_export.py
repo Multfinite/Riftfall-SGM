@@ -121,10 +121,16 @@ def main() -> int:
         check("F4: неизвестный fieldId → ошибка", False)
     except ValueError:
         check("F4: неизвестный fieldId → ошибка", True)
+    annual_ids = field_export.select_field_ids("annual")
+    all_ids = field_export.select_field_ids("all")
     check("F4: селекторы annual/all/none",
-          len(field_export.select_field_ids("annual")) == 11
-          and len(field_export.select_field_ids("all")) == 47
-          and field_export.select_field_ids("none") == [])
+          len(annual_ids) >= 11
+          and len(all_ids) >= len(annual_ids)
+          and "wind.month.12" in all_ids
+          and "insolation.annual" in annual_ids
+          and "classify.biome_id" in annual_ids
+          and field_export.select_field_ids("none") == [],
+          f"annual={len(annual_ids)} all={len(all_ids)}")
 
     # --- F5: Диапазоны (§10 п.8) ---
     temps = np.asarray(t_rows, dtype=float)
@@ -161,7 +167,8 @@ def main() -> int:
                       export_fields="annual", field_format="json")
     fields = report.get("fields")
     check("CLI: generate(export_fields='annual') → блок fields заполнен",
-          isinstance(fields, list) and len(fields) == 11, f"len={len(fields) if isinstance(fields, list) else fields}")
+          isinstance(fields, list) and len(fields) >= 11 and any(it.get('fieldId') == 'wind.annual' for it in fields),
+          f"len={len(fields) if isinstance(fields, list) else fields}")
     check("CLI: файлы полей записаны",
           all((tmp_gen / "maps" / "fields" / Path(item["file"]).name).is_file() for item in fields)
           and (tmp_gen / "maps" / "fields").is_dir())

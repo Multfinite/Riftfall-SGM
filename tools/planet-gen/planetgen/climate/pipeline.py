@@ -414,6 +414,8 @@ def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
         else:
             insol = _insolation_fields(lat, lon, tilt, bool(params.rotation_tidal_lock), s0_wm2)
             _save_sub_result("insolation", insol)
+        _notify_layer_ready("insolation", {"nx": nx, "ny": ny, "height_m": height, "is_water": water, "lat": lat,
+                                           "insolation": insol})
         _pok("insolation", _t)
     except Exception as _e:
         _pfail("insolation", _e)
@@ -493,6 +495,8 @@ def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
                         _pfail("moisture_prepass", _e)
                         raise
             _save_sub_result("albedo_ebalance", {"t_current": t_current, "chain": chain})
+        _notify_layer_ready("albedo_ebalance", {"nx": nx, "ny": ny, "height_m": height, "is_water": water, "lat": lat,
+                                                "insolation": insol, "temperature_c": t_current})
         _pok("albedo_ebalance", _t)
     except Exception as _e:
         _pfail("albedo_ebalance", _e)
@@ -509,7 +513,7 @@ def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
                                                 radius=radius_m)
             _save_sub_result("surface", surf)
         _notify_layer_ready("surface", {"nx": nx, "ny": ny, "height_m": height, "is_water": water, "lat": lat,
-                                        "surface": surf, "temperature_c": t_current})
+                                        "insolation": insol, "surface": surf, "temperature_c": t_current})
         _pok("surface", _t)
     except Exception as _e:
         _pfail("surface", _e)
@@ -541,7 +545,7 @@ def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
             wind_month = (np.stack(u_month), np.stack(v_month))
             _save_sub_result("wind", {"wind_out": wind_out, "wind_month": wind_month})
         _notify_layer_ready("wind", {"nx": nx, "ny": ny, "height_m": height, "is_water": water, "lat": lat,
-                                     "surface": surf, "temperature_c": t_current,
+                                     "insolation": insol, "surface": surf, "temperature_c": t_current,
                                      "wind": wind_out, "wind_month": wind_month})
         _pok("wind", _t)
     except Exception as _e:
@@ -571,7 +575,7 @@ def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
                 initial_state=_moist_state)
             _save_sub_result("moisture", {"moist": moist})
         _notify_layer_ready("moisture", {"nx": nx, "ny": ny, "height_m": height, "is_water": water, "lat": lat,
-                                         "surface": surf, "temperature_c": t_current,
+                                         "insolation": insol, "surface": surf, "temperature_c": t_current,
                                          "wind": wind_out, "wind_month": wind_month,
                                          "moisture": moist})
         _pok("moisture", _t)
@@ -607,7 +611,7 @@ def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
                 initial_state=_ocean_state)
             _save_sub_result("ocean", {"ocean_out": ocean_out})
         _notify_layer_ready("ocean", {"nx": nx, "ny": ny, "height_m": height, "is_water": water, "lat": lat,
-                                      "surface": surf, "temperature_c": t_current,
+                                      "insolation": insol, "surface": surf, "temperature_c": t_current,
                                       "wind": wind_out, "wind_month": wind_month,
                                       "moisture": moist, "ocean": ocean_out})
         _pok("ocean", _t)
@@ -629,6 +633,11 @@ def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
             cls = _classify.classify(surf["t_month"], moist["precip_mm_year"], lat,
                                      insol["monthly"], precip_month=precip_month)
             _save_sub_result("classify", {"cls": cls, "precip_month": precip_month})
+        _notify_layer_ready("classify", {"nx": nx, "ny": ny, "height_m": height, "is_water": water, "lat": lat,
+                                         "insolation": insol, "surface": surf, "temperature_c": t_current,
+                                         "wind": wind_out, "wind_month": wind_month,
+                                         "moisture": moist, "ocean": ocean_out,
+                                         "classify": cls, "precip_month": precip_month})
         _pok("classify", _t)
     except Exception as _e:
         _pfail("classify", _e)

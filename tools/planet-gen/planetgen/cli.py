@@ -962,6 +962,25 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
                     written.append(entry)
             fields_block = field_export.build_fields_block(written)
         report["fields"] = fields_block
+        # Полный манифест данных запуска: параметры + диагностика + перечень всех экспортированных слоёв.
+        run_manifest = {
+            "schema": "planet.run/1",
+            "seed": f"{seed:#x}",
+            "rng": algorithm,
+            "epoch": f"{seed:#x}@c1",
+            "params": params.to_dict(),
+            "inputsDigest": inputs_digest,
+            "export": {
+                "fields": str(export_fields),
+                "format": str(field_format),
+                "onReady": bool(export_on_ready),
+            },
+            "climatePipeline": report.get("climatePipeline"),
+            "fields": fields_block,
+        }
+        (out_dir / "run-manifest.json").write_text(
+            json.dumps(run_manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n"
+        )
         (out_dir / "report.json").write_text(
             json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n"
         )
@@ -1031,7 +1050,7 @@ def dump_params(params: PlanetParams) -> int:
 
 
 def export_only(out_dir: Path, *, source_dir: Path, export_fields: str,
-                 field_format: str) -> int:
+                 field_format: str, export_on_ready: bool = False) -> int:
     """Экспорт полей из готового cache.pkl без пересчёта конвейера (MVP)."""
     from .cache_store import CacheLoadError, load_export_source
 
@@ -1084,6 +1103,24 @@ def export_only(out_dir: Path, *, source_dir: Path, export_fields: str,
             if key in src_report and key not in report:
                 report[key] = src_report[key]
 
+    # Полный манифест данных запуска (все данные запуска + перечень экспортированных слоёв).
+    run_manifest = {
+        "schema": "planet.run/1",
+        "seed": f"{seed:#x}",
+        "rng": rng_algorithm,
+        "params": params.to_dict(),
+        "export": {
+            "fields": str(export_fields),
+            "format": str(field_format),
+            "onReady": bool(export_on_ready),
+            "sourceCacheDir": str(source_dir),
+        },
+        "climatePipeline": report.get("climatePipeline"),
+        "fields": fields_block,
+    }
+    (out_dir / "run-manifest.json").write_text(
+        json.dumps(run_manifest, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8", newline="\n")
     (out_dir / "report.json").write_text(
         json.dumps(report, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8", newline="\n")
@@ -1093,6 +1130,7 @@ def export_only(out_dir: Path, *, source_dir: Path, export_fields: str,
     for entry in written:
         print(f"  - {entry['fieldId']}: {entry['file']} ({entry['bytes']} байт)")
     print(f"записано: {out_dir / 'report.json'}")
+    print(f"манифест запуска: {out_dir / 'run-manifest.json'}")
     return 0
 
 
@@ -1153,8 +1191,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--noise", type=float, default=900.0, help="амплитуда шума, метры")
     parser.add_argument("--grid", type=int, nargs=2, default=[1440, 720], metavar=("NX", "NY"),
                         help="разрешение сетки расчёта (не свойство планеты)")
-    parser.add_argument("--export-fields", choices=["annual", "all", "none"], default="annual",
-                        help="экспортируемые климатические поля: годовой набор annual, все (включая месячные) all, без экспорта none; default: annual")
+    parser.add_argument("--export-fields", choices=["annual", "all", "full", "none"], default="annual",
+                        help="экспортируемые поля: annual (годовой набор), all/full (все доступные слои, включая месячные и диагностические), none (без экспорта); default: annual")
     parser.add_argument("--field-format", choices=["json", "yaml"], default="json",
                         help="формат экспортного файла поля: json (default) или yaml")
     parser.add_argument("--moisture-prepass", choices=["full", "fast", "skip"], default=os.environ.get("PLANETGEN_MOISTURE_PREPASS", "full"),
@@ -1201,6 +1239,7 @@ def main(argv: list[str] | None = None) -> int:
             source_dir=Path(args.from_cache) if args.from_cache else Path(args.out),
             export_fields=args.export_fields,
             field_format=args.field_format,
+            export_on_ready=bool(getattr(args, 'export_on_ready', False)),
         )
     if not args.seed or not args.out:
         parser.error("нужны --seed и --out (кроме --dump-params)")

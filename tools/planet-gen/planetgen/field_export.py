@@ -77,6 +77,13 @@ def _month_entries(prefix: str, kind: str, units: str, source: str) -> list[dict
 FIELD_REGISTRY: list[dict] = [
     {"fieldId": "relief.height", "kind": "scalar", "units": "m",
      "source": "SOURCE", "scope": "always"},
+    {"fieldId": "water.mask", "kind": "scalar", "units": "1",
+     "source": "SOURCE", "scope": "always"},
+    {"fieldId": "insolation.annual", "kind": "scalar", "units": "W/m2",
+     "source": "INSOLATION", "scope": "always"},
+    *_month_entries("insolation.month", "scalar", "W/m2", "INSOLATION"),
+    {"fieldId": "temperature.ebm_annual", "kind": "scalar", "units": "degC",
+     "source": "ENERGY_BALANCE", "scope": "always"},
     {"fieldId": "temperature.annual", "kind": "scalar", "units": "degC",
      "source": "ENERGY_BALANCE->SURFACE_CORRECTIONS", "scope": "always"},
     *_month_entries("temperature.month", "scalar", "degC", "SURFACE_CORRECTIONS"),
@@ -85,19 +92,77 @@ FIELD_REGISTRY: list[dict] = [
     {"fieldId": "precipitation.annual", "kind": "scalar", "units": "mm/year",
      "source": "MOISTURE", "scope": "always"},
     *_month_entries("precipitation.month", "scalar", "mm", "MOISTURE"),
+    {"fieldId": "precipitation.ls_annual", "kind": "scalar", "units": "mm/year",
+     "source": "MOISTURE", "scope": "always"},
+    {"fieldId": "precipitation.conv_annual", "kind": "scalar", "units": "mm/year",
+     "source": "MOISTURE", "scope": "always"},
+    {"fieldId": "precipitation.oro_annual", "kind": "scalar", "units": "mm/year",
+     "source": "MOISTURE", "scope": "always"},
     {"fieldId": "evaporation.annual", "kind": "scalar", "units": "mm/year",
      "source": "MOISTURE", "scope": "always"},
     {"fieldId": "moisture.W.annual", "kind": "scalar", "units": "mm",
+     "source": "MOISTURE", "scope": "always"},
+    {"fieldId": "moisture.rh_annual", "kind": "scalar", "units": "1",
+     "source": "MOISTURE", "scope": "always"},
+    {"fieldId": "moisture.qsat_annual", "kind": "scalar", "units": "kg/kg",
+     "source": "MOISTURE", "scope": "always"},
+    {"fieldId": "moisture.wsat_annual", "kind": "scalar", "units": "mm",
+     "source": "MOISTURE", "scope": "always"},
+    {"fieldId": "moisture.es_annual", "kind": "scalar", "units": "Pa",
      "source": "MOISTURE", "scope": "always"},
     {"fieldId": "cloudiness.annual", "kind": "scalar", "units": "1",
      "source": "MOISTURE", "scope": "always"},
     {"fieldId": "wind.annual", "kind": "vector", "units": "m/s",
      "source": "WIND", "scope": "always"},
     *_month_entries("wind.month", "vector", "m/s", "WIND"),
+    {"fieldId": "wind.psi_annual", "kind": "scalar", "units": "m2/s",
+     "source": "WIND", "scope": "always"},
+    {"fieldId": "wind.geopotential_annual", "kind": "scalar", "units": "m",
+     "source": "WIND", "scope": "always"},
+    {"fieldId": "wind.tAnomaly_annual", "kind": "scalar", "units": "degC",
+     "source": "WIND", "scope": "always"},
+    {"fieldId": "wind.kind", "kind": "scalar", "units": "code",
+     "source": "WIND", "scope": "always"},
     {"fieldId": "currents.annual", "kind": "vector", "units": "m/s",
+     "source": "OCEAN", "scope": "always"},
+    {"fieldId": "currents.windDriven.annual", "kind": "vector", "units": "m/s",
+     "source": "OCEAN", "scope": "always"},
+    {"fieldId": "currents.thermohaline.annual", "kind": "vector", "units": "m/s",
+     "source": "OCEAN", "scope": "always"},
+    {"fieldId": "currents.psi_annual", "kind": "scalar", "units": "m2/s",
+     "source": "OCEAN", "scope": "always"},
+    {"fieldId": "currents.zetaTau_annual", "kind": "scalar", "units": "1/s",
+     "source": "OCEAN", "scope": "always"},
+    {"fieldId": "currents.tOcean_annual", "kind": "scalar", "units": "degC",
      "source": "OCEAN", "scope": "always"},
     {"fieldId": "currents.tAnomaly", "kind": "scalar", "units": "degC",
      "source": "OCEAN", "scope": "always"},
+    {"fieldId": "currents.salinity_annual", "kind": "scalar", "units": "ppt",
+     "source": "OCEAN", "scope": "always"},
+    {"fieldId": "currents.kind", "kind": "scalar", "units": "code",
+     "source": "OCEAN", "scope": "always"},
+    {"fieldId": "classify.biome_id", "kind": "scalar", "units": "code",
+     "source": "CLASSIFY", "scope": "always"},
+    {"fieldId": "classify.koppen", "kind": "scalar", "units": "code",
+     "source": "CLASSIFY", "scope": "always"},
+    {"fieldId": "classify.aridity", "kind": "scalar", "units": "index",
+     "source": "CLASSIFY", "scope": "always"},
+    {"fieldId": "classify.pth_mm_year", "kind": "scalar", "units": "mm/year",
+     "source": "CLASSIFY", "scope": "always"},
+    {"fieldId": "classify.mat_annual", "kind": "scalar", "units": "degC",
+     "source": "CLASSIFY", "scope": "always"},
+    {"fieldId": "classify.tmax_annual", "kind": "scalar", "units": "degC",
+     "source": "CLASSIFY", "scope": "always"},
+    {"fieldId": "classify.tmin_annual", "kind": "scalar", "units": "degC",
+     "source": "CLASSIFY", "scope": "always"},
+    {"fieldId": "classify.pann_mm_year", "kind": "scalar", "units": "mm/year",
+     "source": "CLASSIFY", "scope": "always"},
+    {"fieldId": "surface.seasonality_a_annual", "kind": "scalar", "units": "K",
+     "source": "SURFACE_CORRECTIONS", "scope": "always"},
+    {"fieldId": "surface.continentality_fc", "kind": "scalar", "units": "1",
+     "source": "SURFACE_CORRECTIONS", "scope": "always"},
+    {"fieldId": "surface.distance_to_coast_km", "kind": "scalar", "units": "km",
+     "source": "SURFACE_CORRECTIONS", "scope": "always"},
     {"fieldId": "spin.velocity", "kind": "vector", "units": "m/s",
      "source": "VELOCITY", "scope": "always"},
 ]
@@ -113,14 +178,15 @@ def registry_entry(field_id: str) -> dict:
 
 
 def select_field_ids(selection: str) -> list[str]:
-    """`annual` — годовые поля реестра; `all` — все (включая месячные); `none` — []."""
-    if selection == "none":
+    """`annual` — годовые поля реестра; `all`/`full` — все поля (включая месячные и диагностические); `none` — []."""
+    sel = (selection or "").strip().lower()
+    if sel == "none":
         return []
-    if selection == "annual":
-        return [e["fieldId"] for e in FIELD_REGISTRY if e["scope"] == "always"]
-    if selection == "all":
+    if sel == "annual":
+        return [e["fieldId"] for e in FIELD_REGISTRY if e.get("scope") == "always"]
+    if sel in ("all", "full"):
         return [e["fieldId"] for e in FIELD_REGISTRY]
-    raise ValueError(f"export-fields: ожидается annual|all|none, получено {selection!r}")
+    raise ValueError(f"export-fields: ожидается annual|all|full|none, получено {selection!r}")
 
 
 # ── контекст экспорта ───────────────────────────────────────────────────────
@@ -171,10 +237,13 @@ def _effective_albedo(ctx: FieldContext) -> np.ndarray:
     """
     from .climate import albedo as _albedo
 
-    temperature = np.asarray(ctx.climate["temperature_c"], dtype=float)
+    climate = ctx.climate or {}
+    temperature = np.asarray(climate.get("temperature_c"), dtype=float)
+    # prefer defaults (pipeline stores constants in diagnostics only); keep deterministic
     land_albedo = float(_albedo.ALBEDO_LAND_DEFAULT)
-    cloudiness = np.asarray(ctx.climate["moisture"]["cloudiness"], dtype=float)
-    alpha_sfc = _albedo.surface_albedo(temperature, ctx.water, land_albedo)
+    cloudiness = np.asarray(climate["moisture"]["cloudiness"], dtype=float)
+    water = np.asarray(climate.get("is_water"), dtype=bool) if climate.get("is_water") is not None else np.asarray(ctx.water, dtype=bool)
+    alpha_sfc = _albedo.surface_albedo(temperature, water, land_albedo)
     alpha = _albedo.smooth3x3(alpha_sfc)
     return _albedo.effective_albedo(alpha, cloudiness)
 
@@ -205,9 +274,17 @@ def _spin_velocity_pair(ctx: FieldContext) -> tuple[np.ndarray, np.ndarray]:
 
 def _field_source(ctx: FieldContext, field_id: str) -> tuple[str, object]:
     """Возвращает (kind, значения): скаляр — ndarray (ny, nx), вектор — (u, v)."""
-    climate = ctx.climate
+    climate = ctx.climate or {}
     if field_id == "relief.height":
         return "scalar", np.asarray(ctx.height_m, dtype=float)
+    if field_id == "water.mask":
+        return "scalar", np.asarray(climate.get("is_water"), dtype=float)
+    if field_id == "insolation.annual":
+        return "scalar", np.asarray(climate["insolation"]["annual"], dtype=float)
+    if field_id.startswith("insolation.month."):
+        return "scalar", np.asarray(climate["insolation"]["monthly"][ctx._month_index(field_id)], dtype=float)
+    if field_id == "temperature.ebm_annual":
+        return "scalar", np.asarray(climate["temperature_c"], dtype=float)
     if field_id == "temperature.annual":
         return "scalar", np.asarray(climate["surface"]["t_sfc"], dtype=float)
     if field_id.startswith("temperature.month."):
@@ -218,14 +295,26 @@ def _field_source(ctx: FieldContext, field_id: str) -> tuple[str, object]:
         return "scalar", np.asarray(climate["moisture"]["precip_mm_year"], dtype=float)
     if field_id.startswith("precipitation.month."):
         return "scalar", np.asarray(climate["precip_month"][ctx._month_index(field_id)], dtype=float)
+    if field_id == "precipitation.ls_annual":
+        return "scalar", np.asarray(climate["moisture"]["p_ls_mm_year"], dtype=float)
+    if field_id == "precipitation.conv_annual":
+        return "scalar", np.asarray(climate["moisture"]["p_conv_mm_year"], dtype=float)
+    if field_id == "precipitation.oro_annual":
+        return "scalar", np.asarray(climate["moisture"]["p_oro_mm_year"], dtype=float)
     if field_id == "evaporation.annual":
         return "scalar", np.asarray(climate["moisture"]["evap_mm_year"], dtype=float)
     if field_id == "moisture.W.annual":
         return "scalar", np.asarray(climate["moisture"]["w"], dtype=float)
+    if field_id == "moisture.rh_annual":
+        return "scalar", np.asarray(climate["moisture"]["rh"], dtype=float)
+    if field_id == "moisture.qsat_annual":
+        return "scalar", np.asarray(climate["moisture"]["q_sat"], dtype=float)
+    if field_id == "moisture.wsat_annual":
+        return "scalar", np.asarray(climate["moisture"]["w_sat"], dtype=float)
+    if field_id == "moisture.es_annual":
+        return "scalar", np.asarray(climate["moisture"]["e_s"], dtype=float)
     if field_id == "cloudiness.annual":
         return "scalar", np.asarray(climate["moisture"]["cloudiness"], dtype=float)
-    if field_id == "currents.tAnomaly":
-        return "scalar", np.asarray(climate["ocean"]["t_anomaly"], dtype=float)
     if field_id == "wind.annual":
         return "vector", (np.asarray(climate["wind"]["u"], dtype=float),
                           np.asarray(climate["wind"]["v"], dtype=float))
@@ -233,9 +322,57 @@ def _field_source(ctx: FieldContext, field_id: str) -> tuple[str, object]:
         idx = ctx._month_index(field_id)
         return "vector", (np.asarray(climate["wind_month"][0][idx], dtype=float),
                           np.asarray(climate["wind_month"][1][idx], dtype=float))
+    if field_id == "wind.psi_annual":
+        return "scalar", np.asarray(climate["wind"]["psi"], dtype=float)
+    if field_id == "wind.geopotential_annual":
+        return "scalar", np.asarray(climate["wind"]["geopotential_m"], dtype=float)
+    if field_id == "wind.tAnomaly_annual":
+        return "scalar", np.asarray(climate["wind"]["t_anomaly"], dtype=float)
+    if field_id == "wind.kind":
+        return "scalar", np.asarray(climate["wind"]["wind_kind"], dtype=float)
     if field_id == "currents.annual":
         return "vector", (np.asarray(climate["ocean"]["u"], dtype=float),
                           np.asarray(climate["ocean"]["v"], dtype=float))
+    if field_id == "currents.windDriven.annual":
+        return "vector", (np.asarray(climate["ocean"]["u_wind"], dtype=float),
+                          np.asarray(climate["ocean"]["v_wind"], dtype=float))
+    if field_id == "currents.thermohaline.annual":
+        return "vector", (np.asarray(climate["ocean"]["u_th"], dtype=float),
+                          np.asarray(climate["ocean"]["v_th"], dtype=float))
+    if field_id == "currents.psi_annual":
+        return "scalar", np.asarray(climate["ocean"]["psi"], dtype=float)
+    if field_id == "currents.zetaTau_annual":
+        return "scalar", np.asarray(climate["ocean"]["zeta_tau"], dtype=float)
+    if field_id == "currents.tOcean_annual":
+        return "scalar", np.asarray(climate["ocean"]["t_ocean"], dtype=float)
+    if field_id == "currents.tAnomaly":
+        return "scalar", np.asarray(climate["ocean"]["t_anomaly"], dtype=float)
+    if field_id == "currents.salinity_annual":
+        return "scalar", np.asarray(climate["ocean"]["salinity_ppt"], dtype=float)
+    if field_id == "currents.kind":
+        return "scalar", np.asarray(climate["ocean"]["current_kind"], dtype=float)
+    if field_id == "classify.biome_id":
+        return "scalar", np.asarray(climate["classify"]["biome_id"], dtype=float)
+    if field_id == "classify.koppen":
+        return "scalar", np.asarray(climate["classify"]["koppen"], dtype=float)
+    if field_id == "classify.aridity":
+        return "scalar", np.asarray(climate["classify"]["aridity"], dtype=float)
+    if field_id == "classify.pth_mm_year":
+        return "scalar", np.asarray(climate["classify"]["p_th"], dtype=float)
+    if field_id == "classify.mat_annual":
+        return "scalar", np.asarray(climate["classify"]["mat"], dtype=float)
+    if field_id == "classify.tmax_annual":
+        return "scalar", np.asarray(climate["classify"]["t_max"], dtype=float)
+    if field_id == "classify.tmin_annual":
+        return "scalar", np.asarray(climate["classify"]["t_min"], dtype=float)
+    if field_id == "classify.pann_mm_year":
+        return "scalar", np.asarray(climate["classify"]["p_ann"], dtype=float)
+    if field_id == "surface.seasonality_a_annual":
+        return "scalar", np.asarray(climate["surface"]["a_season"], dtype=float)
+    if field_id == "surface.continentality_fc":
+        return "scalar", np.asarray(climate["surface"]["f_c"], dtype=float)
+    if field_id == "surface.distance_to_coast_km":
+        return "scalar", np.asarray(climate["surface"]["d_coast_km"], dtype=float)
     if field_id == "spin.velocity":
         return "vector", _spin_velocity_pair(ctx)
     entry = registry_entry(field_id)
@@ -246,10 +383,17 @@ def _field_source(ctx: FieldContext, field_id: str) -> tuple[str, object]:
 
 
 def _to_grid(values: object, ny: int, nx: int) -> list[list[float]]:
-    """ndarray (ny, nx) → список [ny][nx] чисел float32 (repr-точность, без null)."""
+    """ndarray (ny, nx) → список [ny][nx] чисел float32 (repr-точность, без null).
+
+    Допускает zonal (ny,) -> broadcast по долготе, и scalar -> full grid.
+    """
     array = np.asarray(values, dtype=float)
     if array.ndim == 0:
         array = np.full((ny, nx), float(array), dtype=float)
+    elif array.shape == (ny,):
+        array = np.broadcast_to(array[:, None], (ny, nx)).copy()
+    elif array.shape == (nx,):
+        array = np.broadcast_to(array[None, :], (ny, nx)).copy()
     if array.shape != (ny, nx):
         raise ValueError(f"field_export: форма источника {array.shape} не совпадает с сеткой "
                          f"({ny}, {nx}) для экспорта")
@@ -371,9 +515,17 @@ def _field_is_ready(ctx: FieldContext, field_id: str) -> bool:
     """Проверяет, есть ли в контексте данные для поля (для eager-экспорта)."""
     c = ctx.climate or {}
     if field_id == "relief.height":
-        return ctx.field is not None
+        return ctx.height_m is not None
+    if field_id == "water.mask":
+        return c.get("is_water") is not None
     if field_id == "spin.velocity":
         return ctx.params is not None
+    if field_id in ("insolation.annual",):
+        return isinstance(c.get("insolation"), dict) and c["insolation"].get("annual") is not None
+    if field_id.startswith("insolation.month."):
+        return isinstance(c.get("insolation"), dict) and c["insolation"].get("monthly") is not None
+    if field_id == "temperature.ebm_annual":
+        return c.get("temperature_c") is not None
     if field_id == "temperature.annual":
         return isinstance(c.get("surface"), dict) and c["surface"].get("t_sfc") is not None
     if field_id.startswith("temperature.month."):
@@ -385,20 +537,75 @@ def _field_is_ready(ctx: FieldContext, field_id: str) -> bool:
         return isinstance(c.get("moisture"), dict) and c["moisture"].get("precip_mm_year") is not None
     if field_id.startswith("precipitation.month."):
         return c.get("precip_month") is not None
+    if field_id in ("precipitation.ls_annual", "precipitation.conv_annual", "precipitation.oro_annual"):
+        key = {"precipitation.ls_annual": "p_ls_mm_year", "precipitation.conv_annual": "p_conv_mm_year", "precipitation.oro_annual": "p_oro_mm_year"}[field_id]
+        return isinstance(c.get("moisture"), dict) and c["moisture"].get(key) is not None
     if field_id == "evaporation.annual":
         return isinstance(c.get("moisture"), dict) and c["moisture"].get("evap_mm_year") is not None
     if field_id == "moisture.W.annual":
         return isinstance(c.get("moisture"), dict) and c["moisture"].get("w") is not None
+    if field_id == "moisture.rh_annual":
+        return isinstance(c.get("moisture"), dict) and c["moisture"].get("rh") is not None
+    if field_id == "moisture.qsat_annual":
+        return isinstance(c.get("moisture"), dict) and c["moisture"].get("q_sat") is not None
+    if field_id == "moisture.wsat_annual":
+        return isinstance(c.get("moisture"), dict) and c["moisture"].get("w_sat") is not None
+    if field_id == "moisture.es_annual":
+        return isinstance(c.get("moisture"), dict) and c["moisture"].get("e_s") is not None
     if field_id == "cloudiness.annual":
         return isinstance(c.get("moisture"), dict) and c["moisture"].get("cloudiness") is not None
     if field_id == "wind.annual":
         return isinstance(c.get("wind"), dict) and c["wind"].get("u") is not None
     if field_id.startswith("wind.month."):
         return c.get("wind_month") is not None
+    if field_id == "wind.psi_annual":
+        return isinstance(c.get("wind"), dict) and c["wind"].get("psi") is not None
+    if field_id == "wind.geopotential_annual":
+        return isinstance(c.get("wind"), dict) and c["wind"].get("geopotential_m") is not None
+    if field_id == "wind.tAnomaly_annual":
+        return isinstance(c.get("wind"), dict) and c["wind"].get("t_anomaly") is not None
+    if field_id == "wind.kind":
+        return isinstance(c.get("wind"), dict) and c["wind"].get("wind_kind") is not None
     if field_id == "currents.annual":
         return isinstance(c.get("ocean"), dict) and c["ocean"].get("u") is not None
+    if field_id == "currents.windDriven.annual":
+        return isinstance(c.get("ocean"), dict) and c["ocean"].get("u_wind") is not None
+    if field_id == "currents.thermohaline.annual":
+        return isinstance(c.get("ocean"), dict) and c["ocean"].get("u_th") is not None
+    if field_id == "currents.psi_annual":
+        return isinstance(c.get("ocean"), dict) and c["ocean"].get("psi") is not None
+    if field_id == "currents.zetaTau_annual":
+        return isinstance(c.get("ocean"), dict) and c["ocean"].get("zeta_tau") is not None
+    if field_id == "currents.tOcean_annual":
+        return isinstance(c.get("ocean"), dict) and c["ocean"].get("t_ocean") is not None
     if field_id == "currents.tAnomaly":
         return isinstance(c.get("ocean"), dict) and c["ocean"].get("t_anomaly") is not None
+    if field_id == "currents.salinity_annual":
+        return isinstance(c.get("ocean"), dict) and c["ocean"].get("salinity_ppt") is not None
+    if field_id == "currents.kind":
+        return isinstance(c.get("ocean"), dict) and c["ocean"].get("current_kind") is not None
+    if field_id == "classify.biome_id":
+        return isinstance(c.get("classify"), dict) and c["classify"].get("biome_id") is not None
+    if field_id == "classify.koppen":
+        return isinstance(c.get("classify"), dict) and c["classify"].get("koppen") is not None
+    if field_id == "classify.aridity":
+        return isinstance(c.get("classify"), dict) and c["classify"].get("aridity") is not None
+    if field_id == "classify.pth_mm_year":
+        return isinstance(c.get("classify"), dict) and c["classify"].get("p_th") is not None
+    if field_id == "classify.mat_annual":
+        return isinstance(c.get("classify"), dict) and c["classify"].get("mat") is not None
+    if field_id == "classify.tmax_annual":
+        return isinstance(c.get("classify"), dict) and c["classify"].get("t_max") is not None
+    if field_id == "classify.tmin_annual":
+        return isinstance(c.get("classify"), dict) and c["classify"].get("t_min") is not None
+    if field_id == "classify.pann_mm_year":
+        return isinstance(c.get("classify"), dict) and c["classify"].get("p_ann") is not None
+    if field_id == "surface.seasonality_a_annual":
+        return isinstance(c.get("surface"), dict) and c["surface"].get("a_season") is not None
+    if field_id == "surface.continentality_fc":
+        return isinstance(c.get("surface"), dict) and c["surface"].get("f_c") is not None
+    if field_id == "surface.distance_to_coast_km":
+        return isinstance(c.get("surface"), dict) and c["surface"].get("d_coast_km") is not None
     return False
 
 
@@ -414,7 +621,11 @@ def export_ready_fields(ctx: FieldContext, selection: str, *, maps_dir: Path, fm
             continue
         if not _field_is_ready(ctx, field_id):
             continue
-        doc = build_field_document(ctx, field_id)
+        try:
+            doc = build_field_document(ctx, field_id)
+        except Exception:
+            # данных может не хватать в partial-контексте; пропускаем до финала
+            continue
         filename = field_filename(field_id, ctx.epoch, fmt)
         entry = write_field_document(Path(maps_dir) / FIELD_DIRECTORY / filename, doc, fmt)
         written.append(entry)
