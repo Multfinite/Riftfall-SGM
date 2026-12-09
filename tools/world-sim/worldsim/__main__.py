@@ -26,6 +26,7 @@ def main() -> int:
     ap.add_argument("--plugins", default=str(Path(__file__).resolve().parents[1] / "plugins"), help="Plugin directory")
     ap.add_argument("--set", action="append", default=[], metavar="plugin.<id>.<key>=value", help="Plugin parameter override")
     ap.add_argument("--strict", action="store_true", help="Fail on plugin errors")
+    ap.add_argument("--strict-write-conflicts", action="store_true", help="Fail if multiple plugins declare writes to the same field")
     ap.add_argument("--resume", action="store_true", help="Resume from <out>/state.latest.json if present")
     ap.add_argument("--checkpoint-every", type=int, default=1, help="Write checkpoint/progress every N ticks")
     ap.add_argument("--graph-viz-url", default=None, help="Graph-process-visualizer base URL")
@@ -86,6 +87,7 @@ def main() -> int:
             p.parameters.update(ov)
         except Exception:
             pass
+    global_params = {"strict_write_conflicts": bool(args.strict_write_conflicts)}
     field_slices_dir = Path(args.export_fields_dir) if args.export_fields_dir else (out / "field-slices")
     export_fields_selected = None
     if str(args.export_fields).strip().lower() not in ("all", "*", ""):
@@ -117,7 +119,7 @@ def main() -> int:
                 fh.write(json.dumps({"t": t0_export_t, "step": 0, "snapshot": t0_ref, "delta": None, "fieldSlice": {"dir": f"t{t0_export_t:09d}", "index": f"index.t{t0_export_t:09d}.json", "count": len(t0_index.get('fields', []))}}, ensure_ascii=False) + "\n")
 
     for i in range(total):
-        state = step_state(state, dt_seconds=args.dt_seconds, registry=registry, strict=bool(args.strict))
+        state = step_state(state, dt_seconds=args.dt_seconds, registry=registry, strict=bool(args.strict), global_params=global_params)
         done = i + 1
         t = int(state['meta']['t'])
         budget = (state.get("provenance") or {}).get("budget")

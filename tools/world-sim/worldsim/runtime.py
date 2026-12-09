@@ -89,14 +89,39 @@ def run_plugins(ctx: SimulationContext, plugins: list[PluginSpec], *, phase: str
     return results
 
 
-def step_state(state: dict[str, Any], *, dt_seconds: int, registry: PluginRegistry | None = None, strict: bool = True) -> dict[str, Any]:
+def _accumulate_ledger(state: dict[str, Any], *, t: int, dt_seconds: int, fluxes: dict[str, float]) -> dict[str, Any]:
+    prov = state.setdefault("provenance", {})
+    ledger = prov.setdefault("budgetLedger", {
+        "schema": "planet.budget-ledger/1",
+        "dtSeconds": int(dt_seconds),
+        "steps": 0,
+        "totals": {},
+        "last": {},
+        "bySphere": {},
+    })
+    ledger["dtSeconds"] = int(dt_seconds)
+    ledger["t"] = int(t)
+    ledger["steps"] = int(ledger.get("steps", 0)) + 1
+    ledger["last"] = {k: float(v) for k, v in fluxes.items()}
+    totals = ledger.setdefault("totals", {})
+    by_sphere = ledger.setdefault("bySphere", {})
+    for k, v in fluxes.items():
+        fv = float(v)
+        totals[k] = float(totals.get(k, 0.0)) + fv
+        sphere = str(k).split(".", 1)[0] if "." in str(k) else "global"
+        sph = by_sphere.setdefault(sphere, {})
+        sph[k] = float(sph.get(k, 0.0)) + fv
+    return ledger
+
+
+def step_state(state: dict[str, Any], *, dt_seconds: int, registry: PluginRegistry | None = None, strict: bool = True, global_params: dict[str, Any] | None = None) -> dict[str, Any]:
     if state.get("schema") != SCHEMA:
         raise ValueError(f"unsupported schema: {state.get('schema')!r}")
     prev = json.loads(json.dumps(state))
     out = json.loads(json.dumps(state))  # cheap deep copy for skeleton
     meta = out.setdefault("meta", {})
     t = int(meta.get("t", 0))
-    ctx = SimulationContext(state=out, dt_seconds=int(dt_seconds), t=t)
+    ctx = SimulationContext(state=out, dt_seconds=int(dt_seconds), t=t, params=dict(global_params or {}))
     plugins = registry.list(phase=PHASE_SIM_TICK) if registry else []
     run_plugins(ctx, plugins, phase=PHASE_SIM_TICK, strict=strict)
     new_t = t + int(dt_seconds)
@@ -105,13 +130,16 @@ def step_state(state: dict[str, Any], *, dt_seconds: int, registry: PluginRegist
     meta["producer"] = "worldsim"
     meta.setdefault("history", [])
     meta["history"].append({"t": new_t, "dtSeconds": int(dt_seconds), "plugins": [r["id"] for r in ctx.provenance if r.get("status") == "applied"]})
+    ledger = _accumulate_ledger(out, t=new_t, dt_seconds=int(dt_seconds), fluxes=ctx.fluxes)
     out.setdefault("provenance", {})["lastTick"] = {
         "t": new_t,
         "plugins": ctx.provenance,
         "fluxes": dict(ctx.fluxes),
         "events": list(ctx.events),
     }
-    out.setdefault("provenance", {})["budget"] = budget_report(out, t=new_t, dt_seconds=int(dt_seconds), prev_state=prev)
+    budget = budget_report(out, t=new_t, dt_seconds=int(dt_seconds), prev_state=prev)
     if ctx.fluxes:
-        out.setdefault("provenance", {})["budget"]["fluxes"] = dict(ctx.fluxes)
+        budget["fluxes"] = dict(ctx.fluxes)
+    budget["ledger"] = {"steps": ledger.get("steps"), "totals": ledger.get("totals", {})}
+    out.setdefault("provenance", {})["budget"] = budget
     return out

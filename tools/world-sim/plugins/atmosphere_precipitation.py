@@ -3,14 +3,27 @@ from __future__ import annotations
 
 ID = "atmosphere.precipitation"
 NAME = "Precipitation"
-VERSION = "0.2.1"
+VERSION = "0.3.0"
 SPHERE = "atmosphere"
 PHASES = ("simulation_tick",)
 DEPENDS_ON = ("atmosphere.terrain_wind", "lithosphere.terrain_features")
-PROVIDES = ("atmosphere.precipitation_rate_mm_day",)
+PROVIDES = ("atmosphere.precipitation_rate_mm_day", "atmosphere.precipitation_rain_mm_day", "atmosphere.precipitation_snow_mm_day")
 READS = ("atmosphere.cloud_fraction", "atmosphere.surface_temp_c", "atmosphere.wind_u_ms", "atmosphere.wind_v_ms", "static.elevation_m")
-WRITES = ("diagnostic.atmosphere.precipitation_rate_mm_day", "diagnostic.atmosphere.orographic_uplift")
-PARAMETERS = {"enabled": True, "base_mm_day": 5.0, "orographic_coeff": 0.0008, "lee_coeff": 0.0005, "max_multiplier": 3.0}
+WRITES = (
+    "diagnostic.atmosphere.precipitation_rate_mm_day",
+    "diagnostic.atmosphere.orographic_uplift",
+    "diagnostic.atmosphere.precipitation_rain_mm_day",
+    "diagnostic.atmosphere.precipitation_snow_mm_day",
+)
+PARAMETERS = {
+    "enabled": True,
+    "base_mm_day": 5.0,
+    "orographic_coeff": 0.0008,
+    "lee_coeff": 0.0005,
+    "max_multiplier": 3.0,
+    "snow_full_c": -2.0,
+    "rain_full_c": 2.0,
+}
 
 
 def activate(ctx):
@@ -62,11 +75,23 @@ def step(ctx):
     lee_coeff = float(params.get("lee_coeff", 0.0005))
     max_mult = float(params.get("max_multiplier", 3.0))
 
+    snow_full_c = float(params.get("snow_full_c", -2.0))
+    rain_full_c = float(params.get("rain_full_c", 2.0))
+    dt_days = max(1e-9, float(getattr(ctx, "dt_seconds", 86400)) / 86400.0)
+
     out = []
     uplift_out = []
+    rain_out = []
+    snow_out = []
+    total_precip = 0.0
+    total_rain = 0.0
+    total_snow = 0.0
+    n = 0
     for j, row in enumerate(c):
         rr = []
         ur = []
+        rain_row = []
+        snow_row = []
         for i, cv in enumerate(row):
             tv = float(t[j][i]) if t is not None else 15.0
             rate = max(0.0, base_mm_day * max(0.0, float(cv) - 0.2) * (1.0 + max(0.0, tv) / 60.0))
@@ -83,11 +108,37 @@ def step(ctx):
                 mult = 1.0 + oro_coeff * max(0.0, uplift) - lee_coeff * max(0.0, -uplift)
                 mult = max(0.1, min(max_mult, mult))
                 rate *= mult
+
+            # simple phase split by surface air temperature (proxy)
+            if tv <= snow_full_c:
+                snow_frac = 1.0
+            elif tv >= rain_full_c:
+                snow_frac = 0.0
+            else:
+                snow_frac = (rain_full_c - tv) / max(1e-6, (rain_full_c - snow_full_c))
+            snow_rate = rate * snow_frac
+            rain_rate = rate - snow_rate
+
             rr.append(rate)
             ur.append(uplift)
+            rain_row.append(rain_rate)
+            snow_row.append(snow_rate)
+            total_precip += rate * dt_days
+            total_rain += rain_rate * dt_days
+            total_snow += snow_rate * dt_days
+            n += 1
         out.append(rr)
         uplift_out.append(ur)
+        rain_out.append(rain_row)
+        snow_out.append(snow_row)
 
     diag = st.setdefault("layers", {}).setdefault("diagnostic", {})
     diag["atmosphere.precipitation_rate_mm_day"] = {"kind": "scalar", "units": "mm/day", "data": out, "proxy": True}
     diag["atmosphere.orographic_uplift"] = {"kind": "scalar", "units": "m*m/s_proxy", "data": uplift_out, "proxy": True}
+    diag["atmosphere.precipitation_rain_mm_day"] = {"kind": "scalar", "units": "mm/day", "data": rain_out, "proxy": True}
+    diag["atmosphere.precipitation_snow_mm_day"] = {"kind": "scalar", "units": "mm/day", "data": snow_out, "proxy": True}
+
+    if n > 0:
+        ctx.fluxes["atmosphere.precip_mm_mean"] = total_precip / n
+        ctx.fluxes["atmosphere.rain_mm_mean"] = total_rain / n
+        ctx.fluxes["atmosphere.snow_mm_mean"] = total_snow / n

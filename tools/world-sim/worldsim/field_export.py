@@ -52,7 +52,12 @@ def _field_id(layer: str, name: str) -> str:
         ("diagnostic", "terrain.slope"): "terrain.slope",
         ("diagnostic", "terrain.roughness"): "terrain.roughness",
         ("diagnostic", "atmosphere.precipitation_rate_mm_day"): "precipitation.rate_mm_day",
+        ("diagnostic", "atmosphere.precipitation_rain_mm_day"): "precipitation.rain_mm_day",
+        ("diagnostic", "atmosphere.precipitation_snow_mm_day"): "precipitation.snow_mm_day",
         ("diagnostic", "atmosphere.orographic_uplift"): "atmosphere.orographic_uplift",
+        ("diagnostic", "hydrology.runoff_mm_day"): "hydrology.runoff_mm_day",
+        ("diagnostic", "hydrology.infiltration_mm_day"): "hydrology.infiltration_mm_day",
+        ("diagnostic", "hydrology.freshwater_flux_proxy"): "hydrology.freshwater_flux_proxy",
     }
     return aliases.get((layer, name), f"state.{layer}.{name}")
 

@@ -3,14 +3,30 @@ from __future__ import annotations
 
 ID = "hydrosphere.freshwater_balance"
 NAME = "FreshwaterBalance"
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 SPHERE = "hydrosphere"
 PHASES = ("simulation_tick",)
-DEPENDS_ON = ("ocean.mixed_layer_thermal", "cryosphere.sea_ice", "atmosphere.precipitation")
+DEPENDS_ON = ("ocean.mixed_layer_thermal", "cryosphere.sea_ice", "atmosphere.precipitation", "hydrosphere.soil_moisture_bucket")
 PROVIDES = ("ocean.salinity_psu",)
-READS = ("ocean.salinity_psu", "atmosphere.cloud_fraction", "atmosphere.surface_temp_c", "atmosphere.precipitation_rate_mm_day", "static.ocean_mask", "cryosphere.sea_ice_fraction")
+READS = (
+    "ocean.salinity_psu",
+    "atmosphere.cloud_fraction",
+    "atmosphere.surface_temp_c",
+    "atmosphere.precipitation_rate_mm_day",
+    "atmosphere.precipitation_rain_mm_day",
+    "atmosphere.precipitation_snow_mm_day",
+    "hydrology.runoff_mm_day",
+    "static.ocean_mask",
+    "cryosphere.sea_ice_fraction",
+)
 WRITES = ("ocean.salinity_psu", "diagnostic.hydrology.freshwater_flux_proxy")
-PARAMETERS = {"enabled": True, "relaxation": 0.01, "precip_mm_day_to_flux": 0.02, "evap_coeff": 0.015}
+PARAMETERS = {
+    "enabled": True,
+    "relaxation": 0.01,
+    "precip_mm_day_to_flux": 0.02,
+    "evap_coeff": 0.015,
+    "runoff_to_ocean_frac": 0.35,
+}
 
 
 def activate(ctx):
@@ -28,6 +44,9 @@ def step(ctx):
     temp = _get(st, "initial", "atmosphere.surface_temp_c")
     clouds = _get(st, "initial", "atmosphere.cloud_fraction")
     precip_rate = _get(st, "diagnostic", "atmosphere.precipitation_rate_mm_day")
+    rain_rate = _get(st, "diagnostic", "atmosphere.precipitation_rain_mm_day")
+    snow_rate = _get(st, "diagnostic", "atmosphere.precipitation_snow_mm_day")
+    runoff_mm_day = _get(st, "diagnostic", "hydrology.runoff_mm_day")
     ocean = _get(st, "static", "ocean_mask")
     ice = _get(st, "initial", "cryosphere.sea_ice_fraction")
     if temp is None:
@@ -36,33 +55,64 @@ def step(ctx):
     relax=float(ctx.params.get("relaxation",0.01))
     precip_to_flux=float(ctx.params.get("precip_mm_day_to_flux",0.02))
     evap_coeff=float(ctx.params.get("evap_coeff",0.015))
+    runoff_to_ocean=float(ctx.params.get("runoff_to_ocean_frac",0.35))
     dt_days=max(1e-9, float(getattr(ctx, "dt_seconds", 86400)) / 86400.0)
     out=[]; flux=[]
     total_fw=0.0; n_ocean=0
+    total_precip=0.0; total_evap=0.0; total_runoff=0.0
     for j in range(ny):
         row=[]; frow=[]
         for i in range(nx):
             is_ocean = bool(ocean[j][i]) if ocean is not None else True
             s = float(sal[j][i]) if sal is not None else 35.0
-            if not is_ocean:
-                row.append(s); frow.append(0.0); continue
             t=float(temp[j][i]); c=float(clouds[j][i]) if clouds is not None else 0.3
-            icef=float(ice[j][i]) if ice is not None else 0.0
+            icef=max(0.0,min(1.0,float(ice[j][i]))) if ice is not None else 0.0
+            if not is_ocean:
+                # land runoff contributes to ocean budget proxy via global mean term below
+                row.append(s); frow.append(0.0)
+                if runoff_mm_day is not None:
+                    total_runoff += max(0.0, float(runoff_mm_day[j][i])) * dt_days
+                continue
             # proxy: precip freshens, evaporation (warm/clear) salinizes, ice cover suppresses evap
-            if precip_rate is not None:
-                precip = max(0.0, float(precip_rate[j][i])) * precip_to_flux
+            if rain_rate is not None or snow_rate is not None:
+                pr = max(0.0, float(rain_rate[j][i])) if rain_rate is not None else 0.0
+                ps = max(0.0, float(snow_rate[j][i])) if snow_rate is not None else 0.0
+                precip_mm = pr + ps
+            elif precip_rate is not None:
+                precip_mm = max(0.0, float(precip_rate[j][i]))
             else:
-                precip = max(0.0, c-0.2)
-            evap = evap_coeff * max(0.0, (t+10)/80) * (1.0-c) * (1.0 - 0.8*max(0.0,min(1.0,icef)))
+                precip_mm = max(0.0, c-0.2) / max(1e-9, precip_to_flux)
+            precip = precip_mm * precip_to_flux
+            evap = evap_coeff * max(0.0, (t+10)/80) * (1.0-c) * (1.0 - 0.8*icef)
             melt = 0.0  # placeholder hook for cryosphere meltwater coupling
             fw = (precip - evap - melt) * dt_days
             s2 = s + relax * (-fw * 5.0)  # freshening lowers salinity
             s2 = max(0.0, min(45.0, s2))
             row.append(s2); frow.append(fw)
             total_fw += fw; n_ocean += 1
+            total_precip += precip_mm * dt_days
+            total_evap += (evap / max(1e-9, precip_to_flux)) * dt_days
         out.append(row); flux.append(frow)
+
+    # apply a small distributed runoff-to-ocean freshening proxy (budget coupling hook)
+    if n_ocean and total_runoff > 0:
+        runoff_mean = (total_runoff * runoff_to_ocean / n_ocean) * precip_to_flux
+        for j in range(ny):
+            for i in range(nx):
+                is_ocean = bool(ocean[j][i]) if ocean is not None else True
+                if not is_ocean:
+                    continue
+                s = out[j][i]
+                s = max(0.0, min(45.0, s + relax * (-runoff_mean * 5.0)))
+                out[j][i] = s
+                flux[j][i] += runoff_mean
+        total_fw += runoff_mean * n_ocean
+
     st.setdefault("layers", {}).setdefault("initial", {})["ocean.salinity_psu"] = {"kind":"scalar","units":"psu","data":out,"proxy":True}
     st.setdefault("layers", {}).setdefault("diagnostic", {})["hydrology.freshwater_flux_proxy"] = {"kind":"scalar","units":"1","data":flux,"proxy":True}
     if n_ocean:
         ctx.fluxes["hydrosphere.freshwater_ocean_mean"] = total_fw / n_ocean
+        ctx.fluxes["hydrosphere.precip_ocean_mm_mean"] = total_precip / n_ocean
+        ctx.fluxes["hydrosphere.evap_ocean_mm_proxy_mean"] = total_evap / n_ocean
+        ctx.fluxes["hydrosphere.runoff_land_mm_sum"] = total_runoff
         ctx.fluxes["hydrosphere.freshwater_ocean_cells"] = float(n_ocean)
