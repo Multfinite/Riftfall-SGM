@@ -990,7 +990,9 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
         state_path = out_dir / "state.t000000.json"
         _state_export.write_t0_state(state_path, t0_state)
         (out_dir / "state.latest.json").write_text(state_path.read_text(encoding="utf-8"), encoding="utf-8", newline="\n")
+        (out_dir / "budget-report.json").write_text(json.dumps(budget_report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
         report["state"] = {"schema": t0_state.get("schema"), "file": "state.t000000.json", "t": 0}
+        report["budgetReportFile"] = "budget-report.json"
 
         # Полный манифест данных запуска: параметры + диагностика + перечень всех экспортированных слоёв.
         run_manifest = {
