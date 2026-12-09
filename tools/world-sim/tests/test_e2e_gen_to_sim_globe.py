@@ -68,9 +68,8 @@ def test_e2e_generated_t0_to_worldsim_deltas_and_globe_slices():
             assert doc["schema"] == "planet.field/1"
             assert len(doc["data"]["v"]) == ny
             assert len(doc["data"]["v"][0]) == nx
-            # also export terrain feature slice when present in state
-            terrain = out / "field-slices" / f"t{t:09d}" / "state.diagnostic.terrain.class.json"
-            # terrain class is produced by SIM plugin and may be exported after t0/ticks
+            # terrain class is produced by SIM plugin and exported after ticks
+            terrain = out / "field-slices" / f"t{t:09d}" / "terrain.class.json"
             if t > 0:
                 assert terrain.exists(), terrain
         print("ok")

@@ -40,12 +40,17 @@ def _field_id(layer: str, name: str) -> str:
         ("initial", "atmosphere.surface_temp_c"): "temperature.surface_c",
         ("initial", "atmosphere.cloud_fraction"): "cloudiness.total",
         ("initial", "atmosphere.precipitable_water_mm"): "moisture.precipitable_water_mm",
+        ("initial", "atmosphere.wind_u_ms"): "wind.u",
+        ("initial", "atmosphere.wind_v_ms"): "wind.v",
         ("initial", "ocean.sst_c"): "ocean.sst_c",
         ("initial", "ocean.salinity_psu"): "ocean.salinity_psu",
         ("initial", "cryosphere.sea_ice_fraction"): "cryosphere.sea_ice_fraction",
         ("initial", "cryosphere.snow_swe_m"): "cryosphere.snow_swe_m",
         ("initial", "hydrology.soil_moisture_m"): "hydrology.soil_moisture_m",
         ("diagnostic", "surface.albedo"): "albedo.surface",
+        ("diagnostic", "terrain.class"): "terrain.class",
+        ("diagnostic", "terrain.slope"): "terrain.slope",
+        ("diagnostic", "terrain.roughness"): "terrain.roughness",
     }
     return aliases.get((layer, name), f"state.{layer}.{name}")
 
