@@ -31,7 +31,9 @@ def run_plugins(ctx: SimulationContext, plugins: list[PluginSpec], *, phase: str
     results: list[dict[str, Any]] = []
     for plugin in plugins:
         rec: dict[str, Any] = {"id": plugin.id, "version": plugin.version, "sphere": plugin.sphere, "phase": phase, "status": "skipped"}
+        prev_params = ctx.params
         try:
+            ctx.params = {**(prev_params or {}), **(plugin.parameters or {})}
             if phase not in plugin.phases:
                 rec["reason"] = "phase-not-supported"
                 results.append(rec); continue
@@ -53,6 +55,8 @@ def run_plugins(ctx: SimulationContext, plugins: list[PluginSpec], *, phase: str
                 results.append(rec)
                 ctx.provenance.extend(results)
                 raise
+        finally:
+            ctx.params = prev_params
         results.append(rec)
     ctx.provenance.extend(results)
     return results

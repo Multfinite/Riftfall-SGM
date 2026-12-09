@@ -50,12 +50,14 @@ class PluginRegistry:
     def get(self, plugin_id: str) -> PluginSpec:
         return self._plugins[plugin_id]
 
-    def list(self, *, sphere: str | None = None, phase: str | None = None) -> list[PluginSpec]:
+    def list(self, *, sphere: str | None = None, phase: str | None = None, enabled_only: bool = False) -> list[PluginSpec]:
         items = list(self._plugins.values())
         if sphere:
             items = [p for p in items if p.sphere == sphere]
         if phase:
             items = [p for p in items if phase in p.phases]
+        if enabled_only:
+            items = [p for p in items if bool(p.parameters.get("enabled", True))]
         return self.resolve_order(items)
 
     def resolve_order(self, plugins: list[PluginSpec] | None = None) -> list[PluginSpec]:
