@@ -271,20 +271,28 @@ def _geostrophic_step(Z: np.ndarray, is_water: np.ndarray, lat_deg: np.ndarray,
 def apply_terrain_flow(u: np.ndarray, v: np.ndarray, height_m: np.ndarray | float | None,
                        lat_deg: np.ndarray, radius: float = EARTH_RADIUS_M,
                        *, drag_coeff: float = 0.35, slope_coeff: float = 0.15,
-                       block_height_m: float = 3000.0, channel_coeff: float = 0.10) -> tuple[np.ndarray, np.ndarray, dict]:
+                       block_height_m: float = 3000.0, channel_coeff: float = 0.10,
+                       gwd_coeff: float = 0.015, blocking_coeff: float = 0.8,
+                       stability_n: float = 0.012) -> tuple[np.ndarray, np.ndarray, dict]:
     """Terrain influence on near-surface flow via pluggable terrain entities.
 
     Terrain entities (mountains/highlands, hills/slopes, basins/depressions)
-    are represented as plugins in `terrain_flow.py`.
+    and subgrid parameterizations (low-level blocking, orographic GWD) are
+    represented as plugins in `terrain_flow.py`.
     """
     if height_m is None:
         return np.asarray(u, dtype=float), np.asarray(v, dtype=float), {"applied": False}
-    from .terrain_flow import MountainBarrierPlugin, HillSlopeDragPlugin, DepressionBasinChannelPlugin, apply_terrain_flow_plugins
+    from .terrain_flow import (
+        MountainBarrierPlugin, HillSlopeDragPlugin, DepressionBasinChannelPlugin,
+        LowLevelBlockingPlugin, OrographicGravityWaveDragPlugin, apply_terrain_flow_plugins,
+    )
 
     plugins = [
         MountainBarrierPlugin(block_height_m=block_height_m, drag_coeff=drag_coeff),
         HillSlopeDragPlugin(slope_coeff=slope_coeff),
         DepressionBasinChannelPlugin(channel_coeff=channel_coeff),
+        LowLevelBlockingPlugin(stability_n=stability_n, coeff=blocking_coeff),
+        OrographicGravityWaveDragPlugin(stability_n=stability_n, coeff=gwd_coeff),
     ]
     return apply_terrain_flow_plugins(u, v, height_m=np.asarray(height_m, dtype=float), lat_deg=np.asarray(lat_deg, dtype=float), radius=radius, plugins=plugins)
 

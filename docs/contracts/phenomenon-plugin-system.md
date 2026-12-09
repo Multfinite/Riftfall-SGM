@@ -106,7 +106,7 @@ register(plugin) / discover(path) / list(sphere, phase) / resolve_order() / run_
 
 Минимальный контракт влияния рельефа:
 - генерация/состояние: поля `height_m`, slope/roughness (или производные), class/id формы;
-- атмосфера: ветер учитывает рельеф (drag/blocking/deflection/channeling proxy или более строгая модель);
+- атмосфера: ветер учитывает рельеф (drag/deflection/channeling + subgrid parameterizations: low-level blocking, orographic gravity-wave drag proxy); полноценный non-hydrostatic/волновой CFD — отдельный этап при появлении вертикального state;
 - влага: орографические осадки и тень (уже есть базовая схема) должны использовать те же height/slope сущности;
 - симуляция: плагины могут добавлять новые формы/события (вулкан, uplift, erosion proxy) через registry.
 
