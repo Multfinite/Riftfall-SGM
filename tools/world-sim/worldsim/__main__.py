@@ -191,7 +191,14 @@ def main() -> int:
         "plugins": [p.id for p in loaded],
         "enabledPlugins": [p.id for p in loaded if bool(p.parameters.get("enabled", True))],
         "budget": (budget or {}).get("status"),
-        "storage": {"snapshotEvery": args.snapshot_every, "deltaEvery": args.delta_every, "deltaBase": args.delta_base},
+        "storage": {
+            "snapshotEvery": args.snapshot_every,
+            "deltaEvery": args.delta_every,
+            "deltaBase": args.delta_base,
+            "exportFieldsEvery": args.export_fields_every,
+            "exportFieldsDir": str(field_slices_dir),
+            "exportFieldsChangedOnly": bool(args.export_fields_changed_only),
+        },
     }, ensure_ascii=False))
     return 0
 
