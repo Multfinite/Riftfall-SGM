@@ -49,6 +49,9 @@ def build_t0_state(*, seed: int, epoch: str, params: Any, field: list[list[float
     w_mm = climate.get("moisture", {}).get("w")
     sst = climate.get("ocean", {}).get("t_ocean")
     sal = climate.get("ocean", {}).get("salinity")
+    wind = climate.get("wind") if isinstance(climate.get("wind"), dict) else {}
+    wind_u = wind.get("u")
+    wind_v = wind.get("v")
     sea_ice = None
     snow_swe = None
     # MVP proxies (explicitly marked as proxy in metadata): derive from annual T.
@@ -91,6 +94,8 @@ def build_t0_state(*, seed: int, epoch: str, params: Any, field: list[list[float
                 "atmosphere.surface_temp_c": {"kind": "scalar", "units": "C", "data": _f32_grid(t_annual) if t_annual is not None else []},
                 "atmosphere.cloud_fraction": {"kind": "scalar", "units": "1", "data": _f32_grid(cloud) if cloud is not None else []},
                 "atmosphere.precipitable_water_mm": {"kind": "scalar", "units": "mm", "data": _f32_grid(w_mm) if w_mm is not None else []},
+                "atmosphere.wind_u_ms": {"kind": "scalar", "units": "m/s", "data": _f32_grid(wind_u) if wind_u is not None else [], "proxy": False},
+                "atmosphere.wind_v_ms": {"kind": "scalar", "units": "m/s", "data": _f32_grid(wind_v) if wind_v is not None else [], "proxy": False},
                 "ocean.sst_c": {"kind": "scalar", "units": "C", "data": _f32_grid(sst) if sst is not None else []},
                 "ocean.salinity_psu": {"kind": "scalar", "units": "psu", "data": _f32_grid(sal) if sal is not None else []},
                 "cryosphere.sea_ice_fraction": {"kind": "scalar", "units": "1", "data": _f32_grid(sea_ice) if sea_ice is not None else [], "proxy": True},

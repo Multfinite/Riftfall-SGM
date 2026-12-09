@@ -46,6 +46,8 @@ def main() -> int:
     failures += check("state t=0", state.get("meta", {}).get("t") == 0)
     failures += check("static elevation present", "elevation_m" in state["layers"]["static"])
     failures += check("initial temp present", "atmosphere.surface_temp_c" in state["layers"]["initial"])
+    failures += check("initial wind u present", "atmosphere.wind_u_ms" in state["layers"]["initial"])
+    failures += check("initial wind v present", "atmosphere.wind_v_ms" in state["layers"]["initial"])
     failures += check("proxy flags present", state["layers"]["initial"]["cryosphere.sea_ice_fraction"].get("proxy") is True)
 
     budget = build_budget_report(climate=climate)
