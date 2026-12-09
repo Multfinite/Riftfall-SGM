@@ -28,6 +28,12 @@ python -m worldsim --state state.t000000.json --out out/ --steps 100 \
 
 Контракт: `docs/contracts/simulation-delta-storage.md` (`planet.state-delta/1`, операции, восстановление, layout).
 
+Восстановление полного состояния из дельты:
+
+```bash
+python -m worldsim.delta_apply --base out/state.t000000000.json --delta out/deltas/delta.t000086400.json --out /tmp/state.rebuilt.json
+```
+
 Дельты компактны для хранения состояния, но **для визуализации на глобусе нужны экспортированные полевые срезы** (полные 2D поля), а не только delta.
 
 ### Экспорт срезов для визуализации глобуса
