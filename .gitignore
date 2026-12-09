@@ -13,3 +13,7 @@ cmake-build-*/
 # planet-gen native kernel local build output
 tools/planet-gen/native/bin/
 
+# Python
+__pycache__/
+*.py[cod]
+*.pyd
