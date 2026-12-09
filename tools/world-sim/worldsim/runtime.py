@@ -33,9 +33,13 @@ def run_plugins(ctx: SimulationContext, plugins: list[PluginSpec], *, phase: str
         rec: dict[str, Any] = {"id": plugin.id, "version": plugin.version, "sphere": plugin.sphere, "phase": phase, "status": "skipped"}
         prev_params = ctx.params
         try:
-            ctx.params = {**(prev_params or {}), **(plugin.parameters or {})}
+            merged = {**(prev_params or {}), **(plugin.parameters or {})}
+            ctx.params = merged
             if phase not in plugin.phases:
                 rec["reason"] = "phase-not-supported"
+                results.append(rec); continue
+            if not bool(merged.get("enabled", True)):
+                rec["reason"] = "disabled"
                 results.append(rec); continue
             if not plugin.activate(ctx):
                 rec["reason"] = "activate-false"

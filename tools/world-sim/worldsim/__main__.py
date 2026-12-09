@@ -43,7 +43,7 @@ def main() -> int:
     budget = (state.get("provenance") or {}).get("budget")
     if budget is not None:
         (out / "budget-report.json").write_text(json.dumps(budget, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
-    print(json.dumps({"schema": state.get("schema"), "t": state.get("meta", {}).get("t"), "steps": args.steps, "plugins": [p.id for p in loaded], "budget": (budget or {}).get("status")}))
+    print(json.dumps({"schema": state.get("schema"), "t": state.get("meta", {}).get("t"), "steps": args.steps, "plugins": [p.id for p in loaded], "enabledPlugins": [p.id for p in loaded if bool(p.parameters.get('enabled', True))], "budget": (budget or {}).get("status")}))
     return 0
 
 
