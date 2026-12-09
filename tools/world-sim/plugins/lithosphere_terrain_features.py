@@ -34,10 +34,27 @@ def _to_grid(data):
     return None
 
 
+def _to_cell_grid(elev, grid):
+    ny = len(elev); nx = len(elev[0]) if ny else 0
+    gny = int((grid or {}).get("ny") or 0)
+    gnx = int((grid or {}).get("nx") or 0)
+    # node grid (ny+1 x nx+1) -> cell grid (ny x nx)
+    if gny and gnx and ny == gny + 1 and nx == gnx + 1:
+        out = []
+        for j in range(gny):
+            row = []
+            for i in range(gnx):
+                row.append((float(elev[j][i]) + float(elev[j][i+1]) + float(elev[j+1][i]) + float(elev[j+1][i+1])) / 4.0)
+            out.append(row)
+        return out
+    return elev
+
+
 def _compute(state, params):
     elev = _to_grid(_get(state, "static", "elevation_m"))
     if elev is None:
         return None
+    elev = _to_cell_grid(elev, state.get("grid"))
     ny = len(elev); nx = len(elev[0]) if ny else 0
     mountain_m = float(params.get("mountain_m", 1500.0))
     hill_m = float(params.get("hill_m", 300.0))
