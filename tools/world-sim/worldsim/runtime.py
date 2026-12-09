@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 from typing import Any
 
 from .plugins import PHASE_SIM_TICK, PluginRegistry, PluginSpec
 from .state import SCHEMA
+from .budgets import budget_report
 
 
 @dataclass
@@ -65,10 +67,12 @@ def step_state(state: dict[str, Any], *, dt_seconds: int, registry: PluginRegist
     ctx = SimulationContext(state=out, dt_seconds=int(dt_seconds), t=t)
     plugins = registry.list(phase=PHASE_SIM_TICK) if registry else []
     run_plugins(ctx, plugins, phase=PHASE_SIM_TICK, strict=strict)
-    meta["t"] = t + int(dt_seconds)
+    new_t = t + int(dt_seconds)
+    meta["t"] = new_t
     meta["dtSeconds"] = int(dt_seconds)
     meta["producer"] = "worldsim"
     meta.setdefault("history", [])
-    meta["history"].append({"t": meta["t"], "dtSeconds": int(dt_seconds), "plugins": [r["id"] for r in ctx.provenance if r.get("status") == "applied"]})
-    out.setdefault("provenance", {})["lastTick"] = {"t": meta["t"], "plugins": ctx.provenance}
+    meta["history"].append({"t": new_t, "dtSeconds": int(dt_seconds), "plugins": [r["id"] for r in ctx.provenance if r.get("status") == "applied"]})
+    out.setdefault("provenance", {})["lastTick"] = {"t": new_t, "plugins": ctx.provenance}
+    out.setdefault("provenance", {})["budget"] = budget_report(out, t=new_t, dt_seconds=int(dt_seconds))
     return out

@@ -147,4 +147,3 @@ def plugin_from_module(module: Any, *, source: str = "", overrides: dict[str, di
     )
 
 
-import json

@@ -965,10 +965,28 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
 
         # GEN-0 / C0: стартовое состояние мира (t=0) + бюджетный отчёт.
         from . import state_export as _state_export
+        from . import phenomenon_plugins as _phenom
         budget_report = _state_export.build_budget_report(climate=climate, t=0, dt_seconds=86400)
         report["budgets"] = budget_report
         epoch = f"{seed:#x}@c1"
         t0_state = _state_export.build_t0_state(seed=seed, epoch=epoch, params=params, field=field, climate=climate, report=report, mask=mask)
+        # Явления/процессы начальных условий через плагинную регистрацию (GEN-0).
+        phenom_registry = _phenom.PhenomenonRegistry()
+        phenom_dir = Path(__file__).resolve().parents[1] / "phenomenon_plugins"
+        try:
+            phenom_loaded = _phenom.load_python_dir(phenom_registry, phenom_dir)
+        except Exception:
+            phenom_loaded = []
+        phenom_results = _phenom.run_generation_plugins(
+            t0_state,
+            plugins=phenom_registry.list(phase=_phenom.PHASE_GENERATION),
+            climate=climate,
+            params=params,
+            strict=False,
+        )
+        t0_state.setdefault("provenance", {})["phenomenonPlugins"] = [p.summary() for p in phenom_loaded]
+        t0_state.setdefault("provenance", {})["phenomenonResults"] = phenom_results
+        report["phenomenonPlugins"] = [r for r in phenom_results if r.get("status") in {"applied", "error"}]
         state_path = out_dir / "state.t000000.json"
         _state_export.write_t0_state(state_path, t0_state)
         (out_dir / "state.latest.json").write_text(state_path.read_text(encoding="utf-8"), encoding="utf-8", newline="\n")
@@ -1119,10 +1137,27 @@ def export_only(out_dir: Path, *, source_dir: Path, export_fields: str,
 
     # GEN-0 / C0: state t=0 + budget report можно собрать из cache без пересчёта.
     from . import state_export as _state_export
+    from . import phenomenon_plugins as _phenom
     budget_report = _state_export.build_budget_report(climate=climate, t=0, dt_seconds=86400)
     report["budgets"] = budget_report
     epoch = f"{seed:#x}@c1"
     t0_state = _state_export.build_t0_state(seed=seed, epoch=epoch, params=params, field=field, climate=climate, report=report)
+    phenom_registry = _phenom.PhenomenonRegistry()
+    phenom_dir = Path(__file__).resolve().parents[1] / "phenomenon_plugins"
+    try:
+        phenom_loaded = _phenom.load_python_dir(phenom_registry, phenom_dir)
+    except Exception:
+        phenom_loaded = []
+    phenom_results = _phenom.run_generation_plugins(
+        t0_state,
+        plugins=phenom_registry.list(phase=_phenom.PHASE_GENERATION),
+        climate=climate,
+        params=params,
+        strict=False,
+    )
+    t0_state.setdefault("provenance", {})["phenomenonPlugins"] = [p.summary() for p in phenom_loaded]
+    t0_state.setdefault("provenance", {})["phenomenonResults"] = phenom_results
+    report["phenomenonPlugins"] = [r for r in phenom_results if r.get("status") in {"applied", "error"}]
     state_path = out_dir / "state.t000000.json"
     _state_export.write_t0_state(state_path, t0_state)
     (out_dir / "state.latest.json").write_text(state_path.read_text(encoding="utf-8"), encoding="utf-8", newline="\n")

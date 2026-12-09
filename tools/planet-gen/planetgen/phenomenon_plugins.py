@@ -164,3 +164,84 @@ def load_legacy_relief_plugins(directory: str | Path | None, overrides: list[str
         ov = overrides
     legacy = load_legacy(directory, ov)
     return [from_legacy_relief_plugin(p) for p in legacy]
+
+
+def plugin_from_module(module: Any, *, source: str = "", overrides: dict[str, dict[str, Any]] | None = None) -> PhenomenonPlugin:
+    overrides = overrides or {}
+    plugin_id = getattr(module, "ID", getattr(module, "NAME", None))
+    name = getattr(module, "NAME", plugin_id)
+    if not plugin_id or not name:
+        raise RuntimeError(f"plugin module missing ID/NAME: {source}")
+    params = dict(getattr(module, "PARAMETERS", {}))
+    params.update(overrides.get(str(plugin_id), {}))
+    params.update(overrides.get(str(name), {}))
+    return PhenomenonPlugin(
+        id=str(plugin_id), name=str(name), version=str(getattr(module, "VERSION", "0.0.0")),
+        sphere=str(getattr(module, "SPHERE", "unknown")), phases=tuple(getattr(module, "PHASES", ())),
+        depends_on=tuple(getattr(module, "DEPENDS_ON", ())), provides=tuple(getattr(module, "PROVIDES", ())),
+        reads=tuple(getattr(module, "READS", ())), writes=tuple(getattr(module, "WRITES", ())),
+        parameters=params,
+        activate=getattr(module, "activate", lambda ctx: True),
+        init_state=getattr(module, "init_state", getattr(module, "apply", None)),
+        step=getattr(module, "step", None),
+        diagnostics=getattr(module, "diagnostics", None),
+        source=source,
+    )
+
+
+def load_python_dir(registry: PhenomenonRegistry, directory: str | Path, overrides: dict[str, dict[str, Any]] | None = None) -> list[PhenomenonPlugin]:
+    overrides = overrides or {}
+    root = Path(directory)
+    if not root.is_dir():
+        return []
+    loaded: list[PhenomenonPlugin] = []
+    for path in sorted(root.glob("*.py")):
+        if path.name.startswith("_"):
+            continue
+        spec = importlib.util.spec_from_file_location(f"planetgen_phenom_{path.stem}", path)
+        if spec is None or spec.loader is None:
+            raise RuntimeError(f"cannot load plugin: {path}")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module
+        spec.loader.exec_module(module)
+        plugin = plugin_from_module(module, source=str(path), overrides=overrides)
+        registry.register(plugin)
+        loaded.append(plugin)
+    return registry.resolve_order(loaded)
+
+
+def run_generation_plugins(state: dict[str, Any], *, plugins: list[PhenomenonPlugin], climate: dict[str, Any] | None = None, params: Any = None, strict: bool = False) -> list[dict[str, Any]]:
+    ctx = {
+        "state": state,
+        "climate": climate,
+        "params": params,
+        "layers": state.setdefault("layers", {}),
+    }
+    # simple object wrapper
+    class Ctx:
+        pass
+    c = Ctx()
+    c.state = state
+    c.climate = climate
+    c.params = params
+    c.layers = state.setdefault("layers", {})
+    results = []
+    for plugin in plugins:
+        rec = {"id": plugin.id, "sphere": plugin.sphere, "phase": PHASE_GENERATION, "status": "skipped"}
+        try:
+            if PHASE_GENERATION not in plugin.phases:
+                rec["reason"] = "phase-not-supported"; results.append(rec); continue
+            if not plugin.activate(c):
+                rec["reason"] = "activate-false"; results.append(rec); continue
+            if plugin.init_state is None:
+                rec["reason"] = "no-handler"; results.append(rec); continue
+            plugin.init_state(c)
+            rec["status"] = "applied"
+            if plugin.diagnostics:
+                rec["diagnostics"] = plugin.diagnostics(c)
+        except Exception as e:
+            rec["status"] = "error"; rec["error"] = f"{type(e).__name__}: {e}"
+            if strict:
+                results.append(rec); raise
+        results.append(rec)
+    return results

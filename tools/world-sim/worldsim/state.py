@@ -12,6 +12,31 @@ def _is_number(x: Any) -> bool:
     return isinstance(x, (int, float)) and not isinstance(x, bool)
 
 
+def get_field_data(state: dict[str, Any], layer: str, field_id: str, default: Any = None) -> Any:
+    obj = state.get("layers", {}).get(layer, {}).get(field_id)
+    if isinstance(obj, dict) and "data" in obj:
+        return obj["data"]
+    if obj is None:
+        return default
+    return obj
+
+
+def set_field_data(state: dict[str, Any], layer: str, field_id: str, data: Any, *, kind: str = "scalar", units: str = "", **meta: Any) -> None:
+    layer_obj = state.setdefault("layers", {}).setdefault(layer, {})
+    cur = layer_obj.get(field_id)
+    if isinstance(cur, dict):
+        cur["data"] = data
+        if units:
+            cur["units"] = units
+        if kind:
+            cur["kind"] = kind
+        cur.update(meta)
+    else:
+        entry = {"kind": kind, "units": units, "data": data}
+        entry.update(meta)
+        layer_obj[field_id] = entry
+
+
 def load_state(path: str | Path) -> dict[str, Any]:
     path = Path(path)
     data = json.loads(path.read_text(encoding="utf-8"))
