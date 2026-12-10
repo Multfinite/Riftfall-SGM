@@ -3,10 +3,10 @@ from __future__ import annotations
 
 ID = "hydrosphere.freshwater_balance"
 NAME = "FreshwaterBalance"
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 SPHERE = "hydrosphere"
 PHASES = ("simulation_tick",)
-DEPENDS_ON = ("ocean.mixed_layer_thermal", "cryosphere.sea_ice", "atmosphere.precipitation", "hydrosphere.soil_moisture_bucket")
+DEPENDS_ON = ("ocean.mixed_layer_thermal", "cryosphere.sea_ice", "atmosphere.precipitation", "hydrosphere.soil_moisture_bucket", "cryosphere.snowpack")
 PROVIDES = ("ocean.salinity_psu",)
 READS = (
     "ocean.salinity_psu",
@@ -16,6 +16,7 @@ READS = (
     "atmosphere.precipitation_rain_mm_day",
     "atmosphere.precipitation_snow_mm_day",
     "hydrology.runoff_mm_day",
+    "cryosphere.snow_melt_mm_day",
     "static.ocean_mask",
     "cryosphere.sea_ice_fraction",
 )
@@ -47,6 +48,7 @@ def step(ctx):
     rain_rate = _get(st, "diagnostic", "atmosphere.precipitation_rain_mm_day")
     snow_rate = _get(st, "diagnostic", "atmosphere.precipitation_snow_mm_day")
     runoff_mm_day = _get(st, "diagnostic", "hydrology.runoff_mm_day")
+    snow_melt_mm_day = _get(st, "diagnostic", "cryosphere.snow_melt_mm_day")
     ocean = _get(st, "static", "ocean_mask")
     ice = _get(st, "initial", "cryosphere.sea_ice_fraction")
     if temp is None:

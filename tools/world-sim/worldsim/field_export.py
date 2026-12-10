@@ -46,6 +46,7 @@ def _field_id(layer: str, name: str) -> str:
         ("initial", "ocean.salinity_psu"): "ocean.salinity_psu",
         ("initial", "cryosphere.sea_ice_fraction"): "cryosphere.sea_ice_fraction",
         ("initial", "cryosphere.snow_swe_m"): "cryosphere.snow_swe_m",
+        ("diagnostic", "cryosphere.snow_melt_mm_day"): "cryosphere.snow_melt_mm_day",
         ("initial", "hydrology.soil_moisture_m"): "hydrology.soil_moisture_m",
         ("diagnostic", "surface.albedo"): "albedo.surface",
         ("diagnostic", "terrain.class"): "terrain.class",

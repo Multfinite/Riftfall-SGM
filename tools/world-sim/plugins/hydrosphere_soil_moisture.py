@@ -3,10 +3,10 @@ from __future__ import annotations
 
 ID = "hydrosphere.soil_moisture_bucket"
 NAME = "SoilMoistureBucket"
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 SPHERE = "hydrosphere"
 PHASES = ("simulation_tick",)
-DEPENDS_ON = ("atmosphere.temperature_relaxation", "atmosphere.precipitation")
+DEPENDS_ON = ("atmosphere.temperature_relaxation", "atmosphere.precipitation", "cryosphere.snowpack")
 PROVIDES = ("hydrology.soil_moisture_m", "hydrology.runoff_mm_day")
 READS = (
     "hydrology.soil_moisture_m",
@@ -14,6 +14,7 @@ READS = (
     "atmosphere.cloud_fraction",
     "atmosphere.precipitation_rate_mm_day",
     "atmosphere.precipitation_rain_mm_day",
+    "cryosphere.snow_melt_mm_day",
     "static.ocean_mask",
 )
 WRITES = ("hydrology.soil_moisture_m", "diagnostic.hydrology.runoff_mm_day", "diagnostic.hydrology.infiltration_mm_day")
@@ -43,6 +44,7 @@ def step(ctx):
     clouds = _get(st, "initial", "atmosphere.cloud_fraction")
     precip_rate = _get(st, "diagnostic", "atmosphere.precipitation_rate_mm_day")
     rain_rate = _get(st, "diagnostic", "atmosphere.precipitation_rain_mm_day")
+    snow_melt = _get(st, "diagnostic", "cryosphere.snow_melt_mm_day")
     ocean = _get(st, "static", "ocean_mask")
     if temp is None:
         return
@@ -78,7 +80,10 @@ def step(ctx):
                 precip_mm_day = max(0.0, float(precip_rate[j][i]))
             else:
                 precip_mm_day = max(0.0, (rain_gain * max(0.0, c - 0.2) * dt_days) / max(1e-9, precip_to_m * dt_days))
-            # partition rain into runoff/infiltration (proxy)
+            # add snowmelt as liquid water input on land
+            melt_mm_day = max(0.0, float(snow_melt[j][i])) if snow_melt is not None else 0.0
+            precip_mm_day += melt_mm_day
+            # partition rain+melt into runoff/infiltration (proxy)
             sat = max(0.0, min(1.0, s / max(1e-9, cap)))
             runoff_mm_day = precip_mm_day * min(0.95, runoff_fraction + 0.5 * sat)
             infil_mm_day = max(0.0, precip_mm_day - runoff_mm_day)
