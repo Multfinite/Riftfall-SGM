@@ -55,7 +55,12 @@ def build_t0_state(*, seed: int, epoch: str, params: Any, field: list[list[float
         water = _nonempty(climate.get("isWater"))
     t_annual = _nonempty(climate.get("t_annual"))
     if t_annual is None:
+        t_annual = _nonempty(climate.get("temperature_c"))
+    if t_annual is None:
         t_annual = _nonempty(climate.get("t_surf"))
+    if t_annual is None:
+        surf = climate.get("surface") or {}
+        t_annual = _nonempty(surf.get("t_sfc"))
     if t_annual is None:
         t_annual = _nonempty(climate.get("temperature_annual"))
     if t_annual is None:
@@ -77,10 +82,14 @@ def build_t0_state(*, seed: int, epoch: str, params: Any, field: list[list[float
         cloud = _nonempty(climate.get("cloudiness"))
     p_ann = _nonempty(moist.get("p_annual"))
     if p_ann is None:
+        p_ann = _nonempty(moist.get("precip_mm_year"))
+    if p_ann is None:
         p_month = _nonempty(climate.get("pMonthMm"))
         if p_month is not None:
             p_ann = np.asarray(p_month, dtype=np.float32).sum(axis=0)
     e_ann = _nonempty(moist.get("e_annual"))
+    if e_ann is None:
+        e_ann = _nonempty(moist.get("evap_mm_year"))
     w_mm = _nonempty(moist.get("w"))
     if w_mm is None:
         w_mm = _nonempty(climate.get("wMm"))
@@ -89,6 +98,8 @@ def build_t0_state(*, seed: int, epoch: str, params: Any, field: list[list[float
     if sst is None:
         sst = _nonempty(climate.get("sst"))
     sal = _nonempty(ocean.get("salinity"))
+    if sal is None:
+        sal = _nonempty(ocean.get("salinity_ppt"))
     if sal is None:
         sal = _nonempty(ocean.get("S"))
     if sal is None:
