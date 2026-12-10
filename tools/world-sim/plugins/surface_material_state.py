@@ -7,13 +7,21 @@ PARAMETERS={"enabled":True}
 def activate(ctx): return True
 def _get(s,l,f):
     o=s.get("layers",{}).get(l,{}).get(f); return o.get("data") if isinstance(o,dict) else None
+def _shape(g):
+    if not isinstance(g, list) or not g or not isinstance(g[0], list): return (0,0)
+    return (len(g), len(g[0]))
+
 def _emit(ctx):
     st=ctx.state; ocean=_get(st,"static","ocean_mask"); ice=_get(st,"initial","cryosphere.sea_ice_fraction"); soil=_get(st,"initial","hydrology.soil_moisture_m")
     if ocean is None: return
+    ny,nx=_shape(ocean)
+    if ny==0 or nx==0: return
+    if ice is not None and _shape(ice)!=(ny,nx): ice=None
+    if soil is not None and _shape(soil)!=(ny,nx): soil=None
     out=[]
-    for j in range(len(ocean)):
+    for j in range(ny):
         row=[]
-        for i in range(len(ocean[0])):
+        for i in range(nx):
             if bool(ocean[j][i]):
                 icef=float(ice[j][i]) if ice is not None else 0.0
                 row.append(1 if icef>=0.5 else 0)

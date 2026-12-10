@@ -35,6 +35,12 @@ def _get(s, l, f):
     return o.get("data") if isinstance(o, dict) else None
 
 
+def _shape(g):
+    if not isinstance(g, list) or not g or not isinstance(g[0], list):
+        return (0, 0)
+    return (len(g), len(g[0]))
+
+
 def _to_cell_grid(elev, grid):
     ny = len(elev); nx = len(elev[0]) if ny else 0
     gny = int((grid or {}).get("ny") or 0)
@@ -61,12 +67,16 @@ def step(ctx):
         return
     grid = st.get("grid") or {}
     ny = len(c); nx = len(c[0]) if ny else 0
+    if ny == 0 or nx == 0:
+        return
+    if t is not None and _shape(t) != (ny, nx):
+        t = None
     elev_c = _to_cell_grid(elev, grid) if elev is not None else None
-    if elev_c is not None and (len(elev_c) != ny or (ny and len(elev_c[0]) != nx)):
+    if elev_c is not None and _shape(elev_c) != (ny, nx):
         elev_c = None
-    if u is not None and (len(u) != ny or (ny and len(u[0]) != nx)):
+    if u is not None and _shape(u) != (ny, nx):
         u = None
-    if v is not None and (len(v) != ny or (ny and len(v[0]) != nx)):
+    if v is not None and _shape(v) != (ny, nx):
         v = None
 
     params = getattr(ctx, "params", PARAMETERS)

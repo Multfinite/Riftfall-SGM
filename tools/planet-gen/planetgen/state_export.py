@@ -27,6 +27,16 @@ def _u8_grid(field2d: Any) -> list[list[int]]:
     return [[int(x) for x in row] for row in arr]
 
 
+def _nonempty(v: Any) -> Any:
+    if v is None:
+        return None
+    if isinstance(v, np.ndarray):
+        return v if v.size > 0 else None
+    if isinstance(v, list):
+        return v if len(v) > 0 else None
+    return v
+
+
 def build_t0_state(*, seed: int, epoch: str, params: Any, field: list[list[float]], climate: dict[str, Any], report: dict[str, Any], mask: list[list[int]] | None = None) -> dict[str, Any]:
     """Build minimal planet.state/1 snapshot (t=0) from generation outputs.
 
@@ -39,16 +49,50 @@ def build_t0_state(*, seed: int, epoch: str, params: Any, field: list[list[float
     nx = max(0, nx1 - 1)
     ny = max(0, ny1 - 1)
 
-    # climate arrays are (ny,nx)
-    water = climate.get("is_water")
-    t_annual = climate.get("t_annual")
-    albedo = climate.get("albedo")
-    cloud = climate.get("moisture", {}).get("cloudiness")
-    p_ann = climate.get("moisture", {}).get("p_annual")
-    e_ann = climate.get("moisture", {}).get("e_annual")
-    w_mm = climate.get("moisture", {}).get("w")
-    sst = climate.get("ocean", {}).get("t_ocean")
-    sal = climate.get("ocean", {}).get("salinity")
+    # climate arrays are (ny,nx). Support both snake_case and pipeline camelCase.
+    water = _nonempty(climate.get("is_water"))
+    if water is None:
+        water = _nonempty(climate.get("isWater"))
+    t_annual = _nonempty(climate.get("t_annual"))
+    if t_annual is None:
+        t_annual = _nonempty(climate.get("t_surf"))
+    if t_annual is None:
+        t_annual = _nonempty(climate.get("temperature_annual"))
+    if t_annual is None:
+        t_month = _nonempty(climate.get("tMonth"))
+        if t_month is not None:
+            t_annual = np.asarray(t_month, dtype=np.float32).mean(axis=0)
+    albedo = _nonempty(climate.get("albedo"))
+    if albedo is None:
+        albedo = _nonempty(climate.get("albedo_annual"))
+    if albedo is None:
+        # derive simple albedo proxy from water/ice when pipeline doesn't export it directly
+        if water is not None and t_annual is not None:
+            w = np.asarray(water)
+            t = np.asarray(t_annual, dtype=np.float32)
+            albedo = np.where(w > 0, np.where(t <= -2.0, 0.6, 0.06), 0.2).astype(np.float32)
+    moist = climate.get("moisture") or {}
+    cloud = _nonempty(moist.get("cloudiness"))
+    if cloud is None:
+        cloud = _nonempty(climate.get("cloudiness"))
+    p_ann = _nonempty(moist.get("p_annual"))
+    if p_ann is None:
+        p_month = _nonempty(climate.get("pMonthMm"))
+        if p_month is not None:
+            p_ann = np.asarray(p_month, dtype=np.float32).sum(axis=0)
+    e_ann = _nonempty(moist.get("e_annual"))
+    w_mm = _nonempty(moist.get("w"))
+    if w_mm is None:
+        w_mm = _nonempty(climate.get("wMm"))
+    ocean = climate.get("ocean") or {}
+    sst = _nonempty(ocean.get("t_ocean"))
+    if sst is None:
+        sst = _nonempty(climate.get("sst"))
+    sal = _nonempty(ocean.get("salinity"))
+    if sal is None:
+        sal = _nonempty(ocean.get("S"))
+    if sal is None:
+        sal = _nonempty(climate.get("salinity"))
     wind = climate.get("wind") if isinstance(climate.get("wind"), dict) else {}
     wind_u = wind.get("u")
     wind_v = wind.get("v")
