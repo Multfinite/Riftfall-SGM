@@ -53,6 +53,50 @@ def test_drainage_routing_uses_runoff_budget():
     assert d['runoff_m3_day_total'] == 10000.0
     print('ok')
 
+def test_drainage_followup2_objects():
+    # reach geometry, catchments, water bodies, budget meta (D2)
+    reg=PluginRegistry(); reg.load_python_dir(Path(__file__).resolve().parents[1]/'plugins')
+    state={"schema":"planet.state/1","meta":{"t":0,"dtSeconds":86400},"grid":{"nx":5,"ny":3},
+    "layers":{"static":{"elevation_m":{"kind":"scalar","units":"m","data":[[50,40,30,20,10],[45,35,25,15,5],[40,30,20,10,0]]},
+    "ocean_mask":{"kind":"mask","units":"1","data":[[0,0,0,0,1],[0,0,0,0,1],[0,0,0,0,1]]},
+    "lake_mask":{"kind":"mask","units":"1","data":[[0,0,0,0,0],[0,0,0,0,0],[0,0,0,0,0]]},
+    "lake_id":{"kind":"label","units":"code","data":[[0,0,0,0,0],[0,0,0,0,0],[0,0,0,0,0]]},
+    "hydrosphere.river_mask":{"kind":"mask","units":"1","data":[[0,0,0,0,1],[0,0,1,0,1],[0,0,0,0,1]]},
+    "lithosphere.basin_id":{"kind":"mask","units":"code","data":[["b0","b0","b0","b0","b1"],["b0","b0","b0","b0","b1"],["b0","b0","b0","b0","b1"]]}},
+    "initial":{"atmosphere.surface_temp_c":{"kind":"scalar","units":"C","data":[[10,10,10,10,10],[10,10,10,10,10],[10,10,10,10,10]]},
+    "atmosphere.precipitation_mm_day":{"kind":"scalar","units":"mm/day","data":[[2,2,2,2,2],[2,2,2,2,2],[2,2,2,2,2]]}},
+    "diagnostic":{"hydrology.runoff_mm_day":{"kind":"scalar","units":"mm/day","data":[[5,5,5,5,5],[5,5,5,5,5],[5,5,5,5,5]]}}}}
+    out=step_state(state,dt_seconds=86400,registry=reg,strict=True)
+    diag=out['layers']['diagnostic']
+    reaches=diag['hydrosphere.river_reaches']['data']
+    assert isinstance(reaches, list) and len(reaches) >= 1
+    r0=reaches[0]
+    assert r0['reach_id']
+    assert r0['catchment_area_m2'] > 0
+    assert r0['width_m'] > 0 and r0['depth_m'] > 0
+    assert 'path_cells_ij' in r0 and len(r0['path_cells_ij']) >= 1
+    assert r0['velocity_m_s'] >= 0.0
+    cats=diag['hydrosphere.catchments']['data']
+    assert isinstance(cats, list) and len(cats) >= 1
+    assert any(c['basin_id'] == 'b0' for c in cats) or len(cats) >= 2
+    wbs=diag['hydrosphere.water_bodies']['data']
+    assert isinstance(wbs, list) and len(wbs) >= 1
+    assert any(w.get('body') == 'ocean' for w in wbs)
+    d=diag['hydrosphere.drainage_routing']['data']
+    for k in ('routing_total_m3_day','land_sink_m3_day','closure_residual_m3_day'):
+        assert k in d and d[k] is not None, k
+    assert d['routing_total_m3_day'] > 0
+    # closure: ocean + lake + land ~= routing total (per-m3day accounting, allow small slack)
+    resid = abs(d['closure_residual_m3_day'])
+    assert resid <= 0.05 * max(1.0, d['routing_total_m3_day']), (resid, d)
+    rn=diag['hydrosphere.river_network']['data']
+    segs=[x for x in rn if x.get('type')=='river_segment']
+    if segs:
+        assert segs[0].get('width_m', 0) > 0
+    print('ok')
+
+
 if __name__=='__main__':
     test_drainage_routing_grid_proxy()
     test_drainage_routing_uses_runoff_budget()
+    test_drainage_followup2_objects()

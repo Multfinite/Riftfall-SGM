@@ -15,7 +15,7 @@ VERSION = "0.3.0"
 SPHERE = "hydrology"
 PHASES = ("simulation_tick",)
 DEPENDS_ON = ("hydrosphere.soil_moisture_bucket",)
-PROVIDES = ("hydrosphere.river_discharge_m3s", "hydrosphere.drainage_flow_accum", "hydrosphere.flow_direction_d8")
+PROVIDES = ("hydrosphere.river_discharge_m3s", "hydrosphere.drainage_flow_accum", "hydrosphere.flow_direction_d8", "hydrosphere.river_reaches", "hydrosphere.catchments", "hydrosphere.water_bodies")
 READS = (
     "diagnostic.hydrology.runoff_mm_day",
     "initial.atmosphere.precipitation_mm_day",
@@ -37,7 +37,7 @@ WRITES = (
     "diagnostic.hydrosphere.river_network",
     "diagnostic.hydrosphere.drainage_routing",
 )
-PARAMETERS = {"enabled": True, "runoff_coeff": 0.35, "cell_area_m2": 1000000.0, "max_river_segments": 64}
+PARAMETERS = {"enabled": True, "runoff_coeff": 0.35, "cell_area_m2": 1000000.0, "max_river_segments": 64, "reach_width_coeff": 2.3, "reach_depth_coeff": 0.35, "min_width_m": 0.5, "min_depth_m": 0.1}
 
 
 def activate(ctx):
@@ -124,6 +124,57 @@ def _priority_flood(elev, sink_mask):
                 filled[jj][ii] = z  # fill depression
             heapq.heappush(pq, (filled[jj][ii], jj, ii))
     return filled
+
+
+def _lake_ids(lake_grid, lake_id_grid, ny, nx):
+    """Per-cell lake object id: explicit lake_id field if usable, else D8 connected component."""
+    ids = [[None]*nx for _ in range(ny)]
+    if lake_id_grid is not None and len(lake_id_grid)==ny and isinstance(lake_id_grid[0], list) and len(lake_id_grid[0])==nx:
+        for j in range(ny):
+            for i in range(nx):
+                if lake_grid[j][i] > 0.5:
+                    v = lake_id_grid[j][i]
+                    ids[j][i] = str(v) if v not in (None, "", 0, "0") else "lake_0"
+        if any(v is not None for row in ids for v in row):
+            return ids
+    seen = [[False]*nx for _ in range(ny)]
+    cc = 0
+    for j in range(ny):
+        for i in range(nx):
+            if lake_grid[j][i] > 0.5 and not seen[j][i]:
+                stack=[(j,i)]; cells=[]
+                seen[j][i]=True
+                while stack:
+                    cj,ci = stack.pop(); cells.append((cj,ci))
+                    for jj,ii in _neighbors8(cj,ci,ny,nx):
+                        if not seen[jj][ii] and lake_grid[jj][ii] > 0.5:
+                            seen[jj][ii]=True; stack.append((jj,ii))
+                lid = f"lake_cc_{cc}"
+                for cj,ci in cells: ids[cj][ci]=lid
+                cc+=1
+    return ids
+
+
+def _upstream_counts(downstream, n):
+    """Number of cells draining through each cell (reverse graph count, excluding self)."""
+    upstream = [0]*n
+    # topological order by elevation already used for accum; here do full DFS iteratively
+    from collections import deque
+    children = [[] for _ in range(n)]
+    for p,d in enumerate(downstream):
+        if 0 <= d < n and d != p:
+            children[d].append(p)
+    for p in range(n):
+        # count descendants via BFS
+        seen=set(); dq=deque(children[p])
+        seen.update(children[p])
+        while dq:
+            cur=dq.popleft()
+            for c in children[cur]:
+                if c not in seen:
+                    seen.add(c); dq.append(c)
+        upstream[p]=len(seen)
+    return upstream
 
 
 def _step_grid(ctx):
@@ -284,10 +335,143 @@ def _step_grid(ctx):
         })
 
     # per-object inflow (lake/ocean mass-balance link)
-    ocean_obj = {"type": "water_body_inflow", "body": "ocean", "inflow_m3_day": round(float(ocean_inflow), 6), "inflow_m3s": round(float(ocean_inflow)/86400.0, 9), "proxy": True}
+    ocean_inlet_cells = [p2 for p2 in range(n) if downstream[p2] >= 0 and ocean[downstream[p2] // nx][downstream[p2] % nx] > 0.5 and not sink_mask[p2 // nx][p2 % nx]]
+    ocean_obj = {"type": "water_body_inflow", "body": "ocean", "inflow_m3_day": round(float(ocean_inflow), 6), "inflow_m3s": round(float(ocean_inflow)/86400.0, 9), "inlet_cells_count": len(ocean_inlet_cells), "proxy": True}
     lake_obj = {"type": "water_body_inflow", "body": "lake", "inflow_m3_day": round(float(lake_inflow), 6), "inflow_m3s": round(float(lake_inflow)/86400.0, 9), "proxy": True}
     river_network.append(ocean_obj)
     river_network.append(lake_obj)
+
+    # --- D2: catchments (per basin object) ---
+    upstream_counts = _upstream_counts(downstream, n)
+    cell_w = cell_area ** 0.5
+    catchments = []
+    basin_cells = {}
+    basin_mouths = {}
+    for j in range(ny):
+        for i in range(nx):
+            bid2 = basin_grid[j][i] if basin_grid is not None else ("ocean" if ocean[j][i] > 0.5 else ("lake" if lake[j][i] > 0.5 else "land"))
+            basin_cells.setdefault(bid2, []).append((j, i))
+            p2 = idx(j, i)
+            d2 = downstream[p2]
+            if d2 >= 0:
+                dj, di = divmod(d2, nx)
+                if sink_mask[dj][di]:
+                    basin_mouths.setdefault(bid2, []).append((j, i))
+    for bid2, cells in sorted(basin_cells.items(), key=lambda kv: str(kv[0])):
+        out_p = basin_outlet.get(bid2)
+        mouths = basin_mouths.get(bid2, [])
+        # outlet = basin_outlet cell or mouth with max accum
+        if out_p is not None:
+            oj, oi = out_p["j"], out_p["i"]
+            osink = out_p.get("sink", "land")
+        elif mouths:
+            mj, mi = max(mouths, key=lambda c: (accum[idx(c[0], c[1])], -idx(c[0], c[1])))
+            oj, oi = mj, mi
+            osink = "ocean" if ocean[mj][mi] > 0.5 else ("lake" if lake[mj][mi] > 0.5 else "land")
+        else:
+            # no mouth: terminal cell with accum max
+            mj, mi = max(cells, key=lambda c: (accum[idx(c[0], c[1])], -idx(c[0], c[1])))
+            oj, oi = mj, mi
+            osink = "land"
+        total_accum = sum(accum[idx(j, i)] for j, i in cells)
+        catchments.append({
+            "type": "catchment",
+            "basin_id": bid2,
+            "cell_count": len(cells),
+            "area_m2": round(float(len(cells) * cell_area), 6),
+            "outlet_i": int(oi), "outlet_j": int(oj),
+            "sink": osink,
+            "mouth_cells": [[int(i), int(j)] for j, i in mouths[:32]],
+            "accum_m3_day": round(float(total_accum), 6),
+            "proxy": True,
+        })
+
+    # --- D2: river reaches geometry (enrich segments) ---
+    w_coeff = float(ctx.params.get("reach_width_coeff", 2.3))
+    d_coeff = float(ctx.params.get("reach_depth_coeff", 0.35))
+    min_w = float(ctx.params.get("min_width_m", 0.5))
+    min_d = float(ctx.params.get("min_depth_m", 0.1))
+    river_reaches = []
+    for seg in list(river_network):
+        if seg.get("type") != "river_segment":
+            continue
+        q_m3s = float(seg.get("discharge_m3s") or 0.0)
+        # empirical proxy [Г]: w = coeff * Q^0.5, d = coeff * Q^0.4
+        w_m = max(min_w, w_coeff * (q_m3s ** 0.5)) if q_m3s > 0 else min_w
+        d_m = max(min_d, d_coeff * (q_m3s ** 0.4)) if q_m3s > 0 else min_d
+        vel = (q_m3s / (w_m * d_m)) if w_m > 0 and d_m > 0 else 0.0
+        vel = max(0.0, min(10.0, float(vel)))
+        src_p = idx(int(seg["source_j"]), int(seg["source_i"]))
+        up_cells = upstream_counts[src_p] + 1 if 0 <= src_p < n else 1
+        catchment_area = float(up_cells * cell_area)
+        path_len = float(seg.get("cell_count", 1)) * cell_w
+        reach = dict(seg)
+        reach["type"] = "river_reach"
+        reach["reach_id"] = seg.get("segment_id")
+        reach["catchment_area_m2"] = round(catchment_area, 6)
+        reach["upstream_cells"] = int(up_cells)
+        reach["width_m"] = round(float(w_m), 6)
+        reach["depth_m"] = round(float(d_m), 6)
+        reach["velocity_m_s"] = round(float(vel), 6)
+        reach["path_length_m"] = round(float(path_len), 6)
+        reach["path_cells_ij"] = seg.get("path_ij", [])
+        river_reaches.append(reach)
+        # mirror key fields back onto the segment record (compat + convenience)
+        seg["reach_id"] = reach["reach_id"]
+        seg["catchment_area_m2"] = reach["catchment_area_m2"]
+        seg["width_m"] = reach["width_m"]
+        seg["depth_m"] = reach["depth_m"]
+        seg["velocity_m_s"] = reach["velocity_m_s"]
+        seg["path_length_m"] = reach["path_length_m"]
+        seg["path_cells_ij"] = reach["path_cells_ij"]
+
+    # --- D2: per-lake water bodies ---
+    lake_id_grid = _as_grid(_get(st, "static", "lake_id"))
+    lake_ids = _lake_ids(lake, lake_id_grid, ny, nx)
+    lake_inflow_by_id = {}
+    lake_mouth_by_id = {}
+    for p2 in range(n):
+        d2 = downstream[p2]
+        if d2 >= 0 and not sink_mask[p2 // nx][p2 % nx]:
+            dj, di = divmod(d2, nx)
+            lid = lake_ids[dj][di]
+            if lid is not None and lake[dj][di] > 0.5:
+                lake_inflow_by_id[lid] = lake_inflow_by_id.get(lid, 0.0) + accum[p2]
+                lake_mouth_by_id.setdefault(lid, []).append([int(p2 % nx), int(p2 // nx)])
+    water_bodies = []
+    water_bodies.append({
+        "type": "water_body",
+        "body": "ocean",
+        "inflow_m3_day": round(float(ocean_inflow), 6),
+        "inflow_m3s": round(float(ocean_inflow) / 86400.0, 9),
+        "inlet_cells_count": len(ocean_inlet_cells),
+        "proxy": True,
+    })
+    for lid, infl in sorted(lake_inflow_by_id.items(), key=lambda kv: str(kv[0])):
+        water_bodies.append({
+            "type": "water_body",
+            "body": "lake",
+            "lake_id": lid,
+            "inflow_m3_day": round(float(infl), 6),
+            "inflow_m3s": round(float(infl) / 86400.0, 9),
+            "mouth_cells": lake_mouth_by_id.get(lid, [])[:32],
+            "proxy": True,
+        })
+
+    # --- D2: routing budget inputs (precip/evap/infil means, grid when available) ---
+    precip_grid_in = _get(st, "diagnostic", "atmosphere.precipitation_mm_day")
+    if precip_grid_in is None:
+        precip_grid_in = _get(st, "initial", "atmosphere.precipitation_mm_day")
+    evap_grid_in = _get(st, "diagnostic", "hydrology.evaporation_mm_day")
+    if evap_grid_in is None:
+        evap_grid_in = _as_grid(_get(st, "initial", "hydrology.evaporation_mm_day"))
+    infil_grid_in = _get(st, "diagnostic", "hydrology.infiltration_mm_day")
+    precip_mm_mean = _mean(precip_grid_in, None) if _as_grid(precip_grid_in) is not None else None
+    evap_mm_mean = _mean(evap_grid_in, None) if _as_grid(evap_grid_in) is not None else None
+    infil_mm_mean = _mean(infil_grid_in, None) if _as_grid(infil_grid_in) is not None else None
+    routing_total_m3_day = float(sum(runoff_mm_grid[j][i] / 1000.0 * cell_area for j in range(ny) for i in range(nx)))
+    land_sink_m3_day = float(sum(accum[p2] for p2 in range(n) if downstream[p2] == -1 and not sink_mask[p2 // nx][p2 % nx]))
+    closure_residual = float(ocean_inflow + lake_inflow + land_sink_m3_day - routing_total_m3_day)
 
     if basin_outlet:
         for bid, info in sorted(basin_outlet.items(), key=lambda kv: (-kv[1]["accum_m3_day"], str(kv[0])))[:max_segments]:
@@ -307,6 +491,8 @@ def _step_grid(ctx):
     ctx.fluxes["hydrology.ocean_inflow_m3_day"] = float(ocean_inflow)
     ctx.fluxes["hydrology.lake_inflow_m3_day"] = float(lake_inflow)
     ctx.fluxes["hydrology.routing_runoff_m3_day_total"] = float(sum(accum[p] for p in range(n) if downstream[p] == -1))
+    ctx.fluxes["hydrology.land_sink_m3_day"] = float(land_sink_m3_day)
+    ctx.fluxes["hydrology.routing_closure_residual_m3_day"] = float(closure_residual)
     return {
         "mode": "grid_d8_priority_flood",
         "ny": ny, "nx": nx, "cell_area_m2": cell_area,
@@ -326,6 +512,15 @@ def _step_grid(ctx):
         "accum_m3_day_grid": accum_m3_day_grid,
         "discharge_m3s_grid": discharge_m3s_grid,
         "river_network": river_network,
+        "river_reaches": river_reaches,
+        "catchments": catchments,
+        "water_bodies": water_bodies,
+        "precip_mm_day_mean": (round(float(precip_mm_mean), 6) if precip_mm_mean is not None else None),
+        "evap_mm_day_mean": (round(float(evap_mm_mean), 6) if evap_mm_mean is not None else None),
+        "infil_mm_day_mean": (round(float(infil_mm_mean), 6) if infil_mm_mean is not None else None),
+        "routing_total_m3_day": round(float(routing_total_m3_day), 6),
+        "land_sink_m3_day": round(float(land_sink_m3_day), 6),
+        "closure_residual_m3_day": round(float(closure_residual), 6),
         "flow_accum": round(float(outlet_accum_m3_day / max(1.0, cell_area)), 6),
         "discharge_m3s": round(float(outlet_discharge_m3s), 9),
     }
@@ -372,6 +567,9 @@ def step(ctx):
     diag["hydrosphere.river_discharge_m3s_grid"] = {"kind": "scalar", "units": "m3/s", "data": grid["discharge_m3s_grid"], "proxy": True}
     diag["hydrosphere.drainage_flow_accum_m3_day_grid"] = {"kind": "scalar", "units": "m3/day", "data": grid["accum_m3_day_grid"], "proxy": True}
     diag["hydrosphere.river_network"] = {"kind": "table", "units": "1", "data": grid["river_network"], "proxy": True, "source": "derived"}
+    diag["hydrosphere.river_reaches"] = {"kind": "table", "units": "1", "data": grid.get("river_reaches", []), "proxy": True, "source": "derived"}
+    diag["hydrosphere.catchments"] = {"kind": "table", "units": "1", "data": grid.get("catchments", []), "proxy": True, "source": "derived"}
+    diag["hydrosphere.water_bodies"] = {"kind": "table", "units": "1", "data": grid.get("water_bodies", []), "proxy": True, "source": "derived"}
     diag["hydrosphere.drainage_routing"] = {
         "kind": "meta", "units": "1", "proxy": True,
         "data": {
@@ -387,6 +585,12 @@ def step(ctx):
             "runoff_m3_day_total": grid["runoff_m3_day_total"],
             "ocean_inflow_m3_day": grid["ocean_inflow_m3_day"],
             "lake_inflow_m3_day": grid["lake_inflow_m3_day"],
+            "precip_mm_day_mean": grid.get("precip_mm_day_mean"),
+            "evap_mm_day_mean": grid.get("evap_mm_day_mean"),
+            "infil_mm_day_mean": grid.get("infil_mm_day_mean"),
+            "routing_total_m3_day": grid.get("routing_total_m3_day"),
+            "land_sink_m3_day": grid.get("land_sink_m3_day"),
+            "closure_residual_m3_day": grid.get("closure_residual_m3_day"),
             "basin_flow_accum": grid["basin_flow_accum_m3_day"],
         },
     }
