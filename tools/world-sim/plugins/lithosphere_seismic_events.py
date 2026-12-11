@@ -10,8 +10,8 @@ SPHERE = "lithosphere"
 PHASES = ("simulation_tick",)
 DEPENDS_ON = ()
 PROVIDES = ("lithosphere.seismic_event", "lithosphere.seismic_rate", "lithosphere.seismic_potential")
-READS = ("diagnostic.lithosphere.boundary_type", "diagnostic.lithosphere.strain_rate", "diagnostic.lithosphere.fault_density", "diagnostic.lithosphere.seismic_potential")
-WRITES = ("diagnostic.lithosphere.seismic_rate", "diagnostic.lithosphere.seismic_event_count", "diagnostic.lithosphere.seismic_potential")
+READS = ("diagnostic.lithosphere.boundary_type", "diagnostic.lithosphere.strain_rate", "diagnostic.lithosphere.fault_density", "diagnostic.lithosphere.seismic_potential", "static.lithosphere.province_type", "static.lithosphere.crust_type", "static.lithosphere.crust_age_s", "initial.energy.heat_flow_wm2")
+WRITES = ("diagnostic.lithosphere.seismic_rate", "diagnostic.lithosphere.seismic_event_count", "diagnostic.lithosphere.seismic_potential", "diagnostic.lithosphere.seismic_source")
 PARAMETERS = {"enabled": True, "max_rate": 4.0, "base_proxy_rate": 0.05}
 
 # Q6 mapping baseline
@@ -78,9 +78,10 @@ def _as_grid(v):
     return None
 
 
-def _potential_grid(boundary, strain, fault, max_rate):
+def _potential_grid(boundary, strain, fault, max_rate, heat=None, crust=None, age_s=None):
     bg=_as_grid(boundary); sg=_as_grid(strain); fg=_as_grid(fault)
-    ref = bg or sg or fg
+    hg=_as_grid(heat); cg=_as_grid(crust); ag=_as_grid(age_s)
+    ref = bg or sg or fg or hg or cg or ag
     if ref is None: return None
     ny=len(ref); nx=len(ref[0]) if ny else 0
     out=[]
@@ -90,7 +91,14 @@ def _potential_grid(boundary, strain, fault, max_rate):
             b = bg[j][i] if bg and j < len(bg) and i < len(bg[j]) else 0
             s = float(sg[j][i]) if sg and j < len(sg) and i < len(sg[j]) and isinstance(sg[j][i],(int,float)) else 0.0
             f = float(fg[j][i]) if fg and j < len(fg) and i < len(fg[j]) and isinstance(fg[j][i],(int,float)) else 0.0
+            h = float(hg[j][i]) if hg and j < len(hg) and i < len(hg[j]) and isinstance(hg[j][i],(int,float)) else 0.0
+            ct = str(cg[j][i]) if cg and j < len(cg) and i < len(cg[j]) else ""
+            age = float(ag[j][i]) if ag and j < len(ag) and i < len(ag[j]) and isinstance(ag[j][i],(int,float)) else 0.0
             p = max(0.0, abs(s)*0.20 + max(0.0,f)*0.35 + (0.10 if str(b) in _BOUNDARY_SOURCE else 0.0))
+            # real-field boosters [Г]: high heat flow / active oceanic crust / young crust proxy
+            if h > 0.12: p += min(0.15, (h - 0.12) * 0.8)
+            if ct == "oceanic" and str(b) in _BOUNDARY_SOURCE: p += 0.05
+            if age > 0 and age < 2_000_000_000 * 31_557_600: p += 0.02  # <~2Ga young/active proxy
             row.append(max(0.0, min(1.0, p / max(1e-9, float(max_rate)))))
         out.append(row)
     return out
@@ -102,6 +110,9 @@ def step(ctx):
     strain = _layer(st, "diagnostic", "lithosphere.strain_rate")
     fault = _layer(st, "diagnostic", "lithosphere.fault_density")
     potential = _layer(st, "diagnostic", "lithosphere.seismic_potential")
+    heat = _layer(st, "initial", "energy.heat_flow_wm2")
+    crust = _layer(st, "static", "lithosphere.crust_type")
+    age_s = _layer(st, "static", "lithosphere.crust_age_s")
 
     strain_m = _mean(strain, 0.0)
     fault_m = _mean(fault, 0.0)
@@ -141,9 +152,16 @@ def step(ctx):
     diag = st.setdefault("layers", {}).setdefault("diagnostic", {})
     diag["lithosphere.seismic_rate"] = {"kind": "scalar", "units": "1/tick", "data": rate, "proxy": mode != "field"}
     diag["lithosphere.seismic_event_count"] = {"kind": "scalar", "units": "count", "data": count, "proxy": mode != "field"}
-    pot_grid = _potential_grid(boundary, strain, fault, max_rate)
+    pot_grid = _potential_grid(boundary, strain, fault, max_rate, heat=heat, crust=crust, age_s=age_s)
     if pot_grid is not None and _layer(st, "diagnostic", "lithosphere.seismic_potential") is None:
         diag["lithosphere.seismic_potential"] = {"kind":"scalar","units":"1","data":pot_grid,"proxy":True}
+    diag["lithosphere.seismic_source"] = {"kind":"meta","units":"1","data":{
+        "mode": mode, "boundary_kind": bkind, "source_kind": source_kind,
+        "used_fields": [k for k,v in {
+            "boundary_type": boundary, "strain_rate": strain, "fault_density": fault,
+            "seismic_potential": potential, "heat_flow_wm2": heat, "crust_type": crust, "crust_age_s": age_s
+        }.items() if v is not None]
+    }, "proxy": True}
 
 def init_state(ctx):
     step(ctx)
