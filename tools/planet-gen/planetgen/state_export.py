@@ -176,27 +176,57 @@ def build_t0_state(*, seed: int, epoch: str, params: Any, field: list[list[float
     return state
 
 
+def _first_present(*values: Any) -> Any:
+    """First non-empty candidate, so real CLIMATE-07 keys win over legacy ones."""
+    for value in values:
+        found = _nonempty(value)
+        if found is not None:
+            return found
+    return None
+
+
 def build_budget_report(*, climate: dict[str, Any], t: int = 0, dt_seconds: int = 86400) -> dict[str, Any]:
     checks: list[dict[str, Any]] = []
-    # numeric sanity
+    # numeric sanity — read the real `climate_full` keys produced by
+    # `planetgen.climate.pipeline.run_pipeline`; keep legacy snake_case keys as
+    # fallbacks for hand-built / archived states. Without this the finite checks
+    # silently validate empty arrays (limit=0) and the budget is vacuously "ok".
     def finite(name: str, arr: Any) -> None:
-        a = np.asarray(arr, dtype=float)
+        a = np.asarray(arr, dtype=float) if arr is not None else np.asarray([], dtype=float)
         ok = bool(np.isfinite(a).all())
         checks.append({"id": f"numeric.finite.{name}", "status": "ok" if ok else "fail", "value": int(np.isfinite(a).sum()), "limit": int(a.size)})
 
-    finite("t_annual", climate.get("t_annual", []))
-    finite("precip", climate.get("moisture", {}).get("p_annual", []))
-    finite("evap", climate.get("moisture", {}).get("e_annual", []))
-    if "albedo" in climate:
-        a = np.asarray(climate["albedo"], dtype=float)
+    moisture = climate.get("moisture") if isinstance(climate.get("moisture"), dict) else {}
+    surface = climate.get("surface") if isinstance(climate.get("surface"), dict) else {}
+    t_annual = _first_present(
+        climate.get("temperature_c"), climate.get("temperature_annual"),
+        climate.get("t_annual"), climate.get("t_surf"), surface.get("t_sfc"),
+    )
+    p_ann = _first_present(moisture.get("precip_mm_year"), moisture.get("p_annual"))
+    e_ann = _first_present(moisture.get("evap_mm_year"), moisture.get("e_annual"))
+    finite("t_annual", t_annual)
+    finite("precip", p_ann)
+    finite("evap", e_ann)
+
+    albedo = _first_present(climate.get("albedo"), climate.get("albedo_annual"), surface.get("albedo"))
+    if albedo is not None:
+        a = np.asarray(albedo, dtype=float)
         checks.append({"id": "range.albedo", "status": "ok" if bool(((a >= 0) & (a <= 1)).all()) else "fail", "min": float(np.min(a)), "max": float(np.max(a))})
 
-    # water balance proxy from moisture diagnostics
-    mdiag = climate.get("diagnostics", {}).get("moisture", {})
-    bal = mdiag.get("balanceRatio")
+    # Water balance: real pipeline stores the *relative imbalance* (0 = perfect)
+    # under diagnostics.waterBalance.balanceRatio; the legacy/mock convention was
+    # a ratio to 1.0 under diagnostics.moisture.balanceRatio. Support both so the
+    # real climate_full budget stays "ok" and older states keep their meaning.
+    diagnostics = climate.get("diagnostics") if isinstance(climate.get("diagnostics"), dict) else {}
+    water_balance = diagnostics.get("waterBalance") if isinstance(diagnostics.get("waterBalance"), dict) else {}
+    legacy_moist = diagnostics.get("moisture") if isinstance(diagnostics.get("moisture"), dict) else {}
+    if water_balance.get("balanceRatio") is not None:
+        bal, target = water_balance.get("balanceRatio"), 0.0
+    else:
+        bal, target = legacy_moist.get("balanceRatio"), 1.0
     if bal is not None:
         b = float(bal)
-        checks.append({"id": "water.global.balance_ratio", "status": "ok" if abs(b - 1.0) <= 0.05 else "warn", "value": b, "target": 1.0, "limitAbs": 0.05})
+        checks.append({"id": "water.global.balance_ratio", "status": "ok" if abs(b - target) <= 0.05 else "warn", "value": b, "target": target, "limitAbs": 0.05})
 
     status = "ok"
     if any(c["status"] == "fail" for c in checks):
