@@ -96,7 +96,46 @@ def test_drainage_followup2_objects():
     print('ok')
 
 
+def test_drainage_followup3_all_rivers():
+    # все реки (не top-K): reach объекты с Strahler, lake volume/level, evap proxy, per-catchment budget
+    reg=PluginRegistry(); reg.load_python_dir(Path(__file__).resolve().parents[1]/'plugins')
+    state={"schema":"planet.state/1","meta":{"t":0,"dtSeconds":86400},"grid":{"nx":7,"ny":3},
+    "layers":{"static":{"elevation_m":{"kind":"scalar","units":"m","data":[[70,60,50,40,30,20,10],[65,55,45,35,25,15,5],[60,50,40,30,20,10,0]]},
+    "ocean_mask":{"kind":"mask","units":"1","data":[[0,0,0,0,0,0,1],[0,0,0,0,0,0,1],[0,0,0,0,0,0,1]]},
+    "lake_mask":{"kind":"mask","units":"1","data":[[0,0,0,0,0,0,0],[0,0,1,1,0,0,0],[0,0,0,0,0,0,0]]},
+    "lake_id":{"kind":"label","units":"code","data":[[0,0,0,0,0,0,0],[0,0,"L1","L1",0,0,0],[0,0,0,0,0,0,0]]},
+    "hydrosphere.river_mask":{"kind":"mask","units":"1","data":[[0,0,0,0,0,0,1],[0,0,1,1,0,0,1],[0,0,1,0,0,0,1]]},
+    "lithosphere.basin_id":{"kind":"mask","units":"code","data":[["b0","b0","b0","b0","b1","b1","b1"],["b0","b0","b0","b0","b1","b1","b1"],["b0","b0","b0","b0","b1","b1","b1"]]}},
+    "initial":{"atmosphere.surface_temp_c":{"kind":"scalar","units":"C","data":[[20,20,20,20,20,20,20],[20,20,20,20,20,20,20],[20,20,20,20,20,20,20]]},
+    "atmosphere.cloud_fraction":{"kind":"scalar","units":"1","data":[[0.4,0.4,0.4,0.4,0.4,0.4,0.4],[0.4,0.4,0.4,0.4,0.4,0.4,0.4],[0.4,0.4,0.4,0.4,0.4,0.4,0.4]]}},
+    "diagnostic":{"hydrology.runoff_mm_day":{"kind":"scalar","units":"mm/day","data":[[5,5,5,5,5,5,5],[5,5,5,5,5,5,5],[5,5,5,5,5,5,5]]}}}}
+    out=step_state(state,dt_seconds=86400,registry=reg,strict=True)
+    diag=out['layers']['diagnostic']
+    reaches=diag['hydrosphere.river_reaches']['data']
+    # нужно хотя бы 2 river reach объекта (все реки, не топ-1)
+    assert len(reaches) >= 2, reaches
+    for r in reaches:
+        assert r['strahler_order'] >= 1
+        assert r['width_m'] > 0 and r['depth_m'] > 0
+        assert r['catchment_area_m2'] > 0
+    d=diag['hydrosphere.drainage_routing']['data']
+    assert d.get('evap_mm_day_mean') is not None, d
+    wbs=diag['hydrosphere.water_bodies']['data']
+    lakes=[w for w in wbs if w.get('body')=='lake']
+    # озеро L1 должно существовать как объект (если inflow>0) с volume/level
+    if lakes:
+        l0=lakes[0]
+        assert l0.get('area_m2', 0) > 0
+        assert l0.get('volume_m3_proxy', 0) > 0
+        assert 'level_m' in l0
+    cats=diag['hydrosphere.catchments']['data']
+    assert all('upstream_basins' in c for c in cats)
+    assert all('budget_residual_m3_day' in c for c in cats)
+    print('ok')
+
+
 if __name__=='__main__':
     test_drainage_routing_grid_proxy()
     test_drainage_routing_uses_runoff_budget()
     test_drainage_followup2_objects()
+    test_drainage_followup3_all_rivers()
