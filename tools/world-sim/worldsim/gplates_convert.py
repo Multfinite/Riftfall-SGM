@@ -71,15 +71,86 @@ def _normalize_frame(obj: Any, *, fallback_t_s: int | None = None, where: str = 
     return {"t_s": t_s, "plates": plates}
 
 
+
+# --- Minimal GPML text extraction (offline, no pyGPlates/XSD/GML runtime) ---
+_GPML_TOKEN_RE = re.compile(r"\{[^}]+\}|[<>]|\"[^\"]*\"|\S+")
+
+def _local_tag(name: str) -> str:
+    return name.split("}", 1)[-1].split(":")[-1].strip().lower()
+
+def _lonlat_from_gpml_text(text: str, name_hint: str = ""):
+    """Best-effort extract (name, lon, lat) triples from GPML text.
+
+    Handles common export shapes: <gml:Point><gml:pos>22.0 -25.0</gml:pos> and
+    <Lat>22.0</Lat><Lon>-25.0</Lon>, optionally nearby `plate`/`FeatureId`/`name`.
+    This is intentionally tolerant/offline; invalid coordinates are filtered.
+    """
+    low = text.lower()
+    hits = []
+
+    # <pos>lat lon</pos> (GML axis order: lat lon)
+    for m in re.finditer(r"<[^>]*pos[^>]*>\s*([\-0-9\.eE+]+)\s+([\-0-9\.eE+]+)\s*</[^>]*pos[^>]*>", text, flags=re.I):
+        try:
+            lat, lon = float(m.group(1)), float(m.group(2))
+        except Exception:
+            continue
+        if -90 <= lat <= 90 and -180 <= lon <= 180:
+            hits.append((name_hint or "gpml-plate", lon, lat))
+
+    # <Lat>..</Lat> ... <Lon>..</Lon> (any order) pairs by nearest distance
+    lats = []
+    lons = []
+    for m in re.finditer(r"<[^>]*lat[^>]*>\s*([\-0-9\.eE+]+)\s*</[^>]*lat[^>]*>", text, flags=re.I):
+        try: lats.append((m.start(), float(m.group(1))))
+        except Exception: pass
+    for m in re.finditer(r"<[^>]*lon[^>]*>\s*([\-0-9\.eE+]+)\s*</[^>]*lon[^>]*>", text, flags=re.I):
+        try: lons.append((m.start(), float(m.group(1))))
+        except Exception: pass
+    if lats and lons:
+        for pos, lat in lats:
+            lon = min(lons, key=lambda t: abs(t[0] - pos))[1]
+            if -90 <= lat <= 90 and -180 <= lon <= 180:
+                hits.append((name_hint or "gpml-plate", lon, lat))
+
+    return hits
+
+
+def _frames_from_gpml_file(path: Path, *, fallback_t_s: int | None = None, name_hint: str = "") -> list[dict[str, Any]]:
+    text = path.read_text(encoding="utf-8", errors="ignore")
+    plates_hits = _lonlat_from_gpml_text(text, name_hint=name_hint)
+    if not plates_hits:
+        # fall back to JSON-ish shape inside the same file
+        try:
+            obj = json.loads(text)
+        except Exception as exc:
+            raise ValueError(f"no GPML coordinates found in {path}") from exc
+        return [_normalize_frame(obj, fallback_t_s=fallback_t_s, where=f"{path.name}")]
+    uniq: dict[tuple[float, float], int] = {}
+    plates: list[dict[str, Any]] = []
+    for _name, lon, lat in plates_hits:
+        key = (round(float(lon), 6), round(float(lat), 6))
+        if key in uniq:
+            continue
+        uniq[key] = len(plates)
+        plates.append({"id": name_hint or f"gpml-plate-{len(plates)+1}", "lon": float(lon), "lat": float(lat)})
+    if fallback_t_s is None:
+        m = re.search(r"(?:t_s|time|age)[^0-9]*([0-9]+)", text, flags=re.I)
+        fallback_t_s = int(m.group(1)) if m else 0
+    return [{"t_s": int(fallback_t_s), "plates": plates}]
+
+
 def _frames_from_input(path: Path) -> list[dict[str, Any]]:
     if path.is_dir():
-        files = sorted(path.glob("*.json"))
+        files = sorted(path.glob("*.json")) + sorted(path.glob("*.gpml")) + sorted(path.glob("*.xml"))
         if not files:
-            raise ValueError(f"no *.json frame files in {path}")
+            raise ValueError(f"no *.json/*.gpml/*.xml frame files in {path}")
         frames = []
         for fp in files:
             m = re.search(r"(\d+)", fp.stem)
             fallback = int(m.group(1)) if m else None
+            if fp.suffix.lower() in (".gpml", ".xml"):
+                frames.extend(_frames_from_gpml_file(fp, fallback_t_s=fallback))
+                continue
             obj = _read_json(fp)
             # allow either frame object or manifest-like container
             if isinstance(obj, dict) and isinstance(obj.get("frames"), list):
@@ -89,6 +160,11 @@ def _frames_from_input(path: Path) -> list[dict[str, Any]]:
                 frames.append(_normalize_frame(obj, fallback_t_s=fallback, where=fp.name))
         frames.sort(key=lambda f: (int(f["t_s"]), json.dumps(f, sort_keys=True)))
         return frames
+
+    if path.suffix.lower() in (".gpml", ".xml"):
+        m = re.search(r"(\d+)", path.stem)
+        fallback = int(m.group(1)) if m else None
+        return _frames_from_gpml_file(path, fallback_t_s=fallback)
 
     obj = _read_json(path)
     if isinstance(obj, list):

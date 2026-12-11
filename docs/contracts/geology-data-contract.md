@@ -556,7 +556,7 @@ v1 — только `lat/lon` или та же grid планеты [А] Q8; ин
 
 ## 9.1 TODO
 - TODO: GPlates converter (GPML/rotation/history) -> planet.plate-history/1 (own contract). [А Q10/Q2]
-  - [И] Minimal offline adapter implemented: `tools/world-sim/worldsim/gplates_convert.py` converts exported JSON frames/dir to `planet.plate-history/1` (manifest+frames). Full GPML/rotation parsing — still TODO [?].
+  - [И] Minimal offline adapter implemented: `tools/world-sim/worldsim/gplates_convert.py` converts exported JSON frames/dir and minimal GPML text (`<pos>lat lon</pos>`, `<Lat>/<Lon>`) to `planet.plate-history/1` (manifest+frames). Full pyGPlates/GPML topology/rotation model — still TODO [?].
 
 ## 10. Открытые вопросы и гипотезы
 
