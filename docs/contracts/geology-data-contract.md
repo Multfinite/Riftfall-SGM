@@ -1,15 +1,15 @@
 ---
 id: contracts.geology-data
-title: "Контракт: данные геологии (plate/basin/fault/seismic/ore/drainage) и импорт внешней истории плит"
+title: "Контракт: данные геологии (plate/basin/fault/seismic/resources/drainage) и импорт внешней истории плит"
 type: contract
 status: draft
 authority: none
 visibility: internal
-version: "0.1.0"
+version: "0.2.0"
 updated: "2026-12-11"
 question: "Какой минимальный машинно-читаемый набор геологических данных хранить в planet.state/1 и как импортировать историю литосферных плит без симуляции движения плит в SIM"
 reader: "Разработчики GEN-0/SIM-0 плагинов lithosphere/hydrosphere/energy, QA и визуализации"
-source: "docs/contracts/planet-state-contract.md [А]; docs/contracts/simulation-delta-storage.md [А]; docs/contracts/phenomenon-plugin-system.md [А]; docs/plans/geology-foundation-research.md [И]; tools/planet-gen/planetgen/state_export.py [И]; tools/planet-gen/planetgen/plates.py [И]; tools/planet-gen/planetgen/hydro.py [И]; tools/planet-gen/planetgen/field.py [И]; tools/world-sim/worldsim/runtime.py [И]"
+source: "docs/contracts/planet-state-contract.md [А]; docs/contracts/simulation-delta-storage.md [А]; docs/contracts/phenomenon-plugin-system.md [А]; docs/plans/geology-foundation-research.md [И]; tools/planet-gen/planetgen/state_export.py [И]; tools/planet-gen/planetgen/plates.py [И]; tools/planet-gen/planetgen/hydro.py [И]; tools/planet-gen/planetgen/field.py [И]; tools/world-sim/worldsim/runtime.py [И]; решения владельца W0 по Q1–Q12 [А]"
 ---
 
 # Контракт данных геологии `planet.geology/1`
@@ -17,9 +17,12 @@ source: "docs/contracts/planet-state-contract.md [А]; docs/contracts/simulation
 ## 0. Границы и обозначения
 
 - Этот документ — **расширение** `planet.state/1`, а не новая версия state. Новые поля и классы
-  слоёв добавляются аддитивно; существующие поля `planet.state/1` не переопределяются [Г].
+  слоёв (`event`, `history`) добавляются аддитивно; существующие поля `planet.state/1` не
+  переопределяются [А] Q1. Старый ридер, не знающий новые классы слоёв, обязан их проигнорировать [А] Q1.
 - **Движение литосферных плит не симулируется.** История плит читается как внешний ресурс
-  (§7); SIM не интегрирует вращение/Euler-полюса и не меняет `plate_id` по тикам [А-требование задачи, Г-реализация].
+  (§7); SIM не интегрирует вращение/Euler-полюса и не меняет `plate_id` по тикам [А] Q10/Q2.
+  Одиночный кадр истории = плиты не двигаются [А] Q10/Q2. Собственный контракт ресурса допустим [А] Q10;
+  конвертер GPlates/GPML в ядро не тащится — TODO [?] (тонкий адаптер, без XSD/GML).
 - Метки provenance в тексте: `[А]` решение владельца/существующий контракт, `[И]` факт из кода
   репозитория, `[В]` вычислено/выведено автором проекта, `[Г]` гипотеза/предложение, `[?]` открытый вопрос.
   **Если у строки или поля нет явной метки, её статус — `[Г]`** (проект контракта, не утверждён).
@@ -27,18 +30,21 @@ source: "docs/contracts/planet-state-contract.md [А]; docs/contracts/simulation
   для изменения кода без отдельного решения владельца.
 - Учтён отчёт T1 `docs/plans/geology-foundation-research.md` [И]: он подтверждает, что ни одна
   из четырёх запрошенных сущностей сейчас не попадает в `planet.state/1`, и предлагает имена
-  полей, совместимые с `planet-state-contract.md` (aliases даны в §4.2/§4.3/§4.7). Ранги
-  Must/Should/Could в репозитории не зафиксированы [?], таблица §3 — рабочая гипотеза.
+  полей, совместимые с `planet-state-contract.md` (aliases даны в §4.2/§4.3/§4.7).
+  **Must/Should/Could — описательные метки объёма, не приоритеты: весь перечисленный объём
+  входит в работу [А].** Расхождение T1/T2 по руде снято: руда — отдельный домен `resources`,
+  расширяемый плагинами [А] Q5/Q11.
 
 ### 0.1 Идентификаторы схем
 
 | id | Роль | Статус |
 | --- | --- | --- |
-| `contracts.geology-data/0.1.0` | этот контракт | draft [В] |
-| `planet.geology/1` | профиль расширения `planet.state/1` (геологические поля) | предлагаемый [Г] |
-| `planet.plate-history/1` | внешний ресурс истории плит (§7) | предлагаемый [Г] |
+| `contracts.geology-data/0.2.0` | этот контракт | draft [В] |
+| `planet.geology/1` | профиль расширения `planet.state/1` (геологические поля) | принят аддитивно [А] Q1 |
+| `planet.plate-history/1` | внешний ресурс истории плит (§7) | собственный контракт допустим [А] Q10/Q2; конвертер GPlates — TODO [?] |
 | `planet.geology/record/1` | форма record-объектов в слоях `table/event/history` | предлагаемый [Г] |
-| `planet.state/1`, `planet.state-delta/1`, `planet.field/1` | базовые контракты, не меняются | существуют [А] |
+| `planet.state/1`, `planet.state-delta/1` | базовые контракты — аддитивно расширены в W0 (v0.2.0) | [А] Q1/Q2/Q12 |
+| `planet.field/1` | базовый контракт; реестр расширяется (§8.1) | [А] Q9; запись в реестр — TODO [?] |
 
 ### 0.2 Пространство имён полей
 
@@ -47,10 +53,14 @@ source: "docs/contracts/planet-state-contract.md [А]; docs/contracts/simulation
 | `lithosphere.` | `lithosphere` | `lithosphere.plate_id`, `lithosphere.basin_id` |
 | `hydrosphere.` | `hydrosphere` | `hydrosphere.river_network`, `hydrosphere.lake_id` |
 | `energy.` | `energy` | `energy.heat_flow_wm2`, `energy.magmatic_activity` |
+| `resources.` | `resources` (отдельный расширяемый домен) | `resources.ore_class`, `resources.ore_potential`, `resources.deposit_class` |
 
 Совместимость: существующие поля `hydrology.river_discharge_m3s`, `energy.volcanic_heat_wm2`
 (`planet-state-contract.md`, `energy_volcanic_forcing.py`) сохраняют свои имена; новые поля не
-переименовывают старые, а при необходимости указывают `aliasOf` в объекте поля [Г].
+переименовывают старые, а при необходимости указывают `aliasOf` в объекте поля [А] Q5.
+Домен `resources.` — канонический для руд/ресурсов [А] Q5; прежние `lithosphere.ore_*` сохранены
+как алиасы (`aliasOf: resources.*`) — обратная совместимость не ломается [А] Q5. Система ресурсов
+не ограничена реальными рудами: реальные руды — примеры плагинов, домен расширяем [А] Q5.
 
 ## 1. Общая модель поля (field object)
 
@@ -78,13 +88,15 @@ source: "docs/contracts/planet-state-contract.md [А]; docs/contracts/simulation
 Правила:
 
 1. `units` обязателен у всех полей, включая `table` (для таблиц номинально `"1"`) [А]。
-2. `kind` ограничен множеством `scalar|vector|mask|table` — новый kind не вводится; `event`/`history` — тоже `table` с `recordSchema` [Г].
+2. `kind` ограничен множеством `scalar|vector|mask|table` — новый kind не вводится; `event`/`history` — тоже `table` с `recordSchema` [А] Q1.
 3. `proxy: true` обязателен, если поле вычислено из других полей или задано внешним приближением;
    происхождение поясняется в `provenance.proxy` [А-практика `state_export.py`, И].
 4. `source` обязателен для всех геологических полей: `generated` (GEN), `imported` (внешний ресурс §7),
    `derived` (SIM-плагин из state). `imported` требует ссылку §7.3 [Г].
 5. `NaN/Inf` запрещены в `static`/`initial`; у `diagnostic` ошибка фиксируется отдельно [А].
 6. Для `table`record'ы immutable по `recordId`;Changes — только добавление/замена целого record по id [Г].
+7. Единица возраста/времени геоистории — `Ma` (миллионы лет) [А] Q3: `crust_age_ma`, `ageMa`,
+   `ageRange` измеряются в Ma; скорости вращения остаются `deg/Myr` (Myr ≡ Ma как длительность) [А] Q3.
 
 ## 2. Слои
 
@@ -97,9 +109,10 @@ source: "docs/contracts/planet-state-contract.md [А]; docs/contracts/simulation
 | `history` | **append-only** | GEN (bake)/импорт (§7) | добавление record/кадра | нет | да как справочник |
 
 Совместимость: `event`/`history` — новые ключи внутри `layers`; старый ридер, который знает только
-`static/initial/diagnostic`, обязан их проигнорировать. Требуется явное подтверждение владельца, что
-это совместимое расширение `planet.state/1`, а не переход на `planet.state/2` [?] (§10 Q1).
-`planet.state-delta/1` в части `layers` должен быть расширен на два новых класса [?] (§10 Q2).
+`static/initial/diagnostic`, обязан их проигнорировать [А] Q1. Подтверждено владельцем: это
+совместимое расширение `planet.state/1`, а не переход на `planet.state/2` [А] Q1.
+`planet.state-delta/1` в части `layers` расширен на два новых класса в
+`docs/contracts/simulation-delta-storage.md` [А] Q2; семантика упорядоченных изменений — [А] Q12.
 
 ### 2.1 Минимальный снимок с расширением
 
@@ -130,9 +143,11 @@ source: "docs/contracts/planet-state-contract.md [А]; docs/contracts/simulation
 }
 ```
 
-## 3. Приоритеты Must / Should / Could
+## 3. Объём и метки Must / Should / Could (не приоритеты)
 
-Tier пишется в объекте поля как `"tier": "must|should|could"` [Г]. Таблица покрытия:
+Must/Should/Could — описательные метки объёма, а **НЕ приоритеты**: весь перечисленный объём
+входит в работу [А]. Метка пишется в объекте поля как `"tier": "must|should|could"` и не
+используется для исключения, откладывания или ослабления проверок полей [А]. Таблица покрытия:
 
 | Подсистема | Must | Should | Could |
 | --- | --- | --- | --- |
@@ -143,26 +158,26 @@ Tier пишется в объекте поля как `"tier": "must|should|coul
 | Сейсмика | `seismic_potential`, `seismic_event` (id/t/тип/магнитуда) | каталог событий, `focal_mechanism_proxy` | ground-motion proxy, сценарии цунами |
 | Тепловой поток/магматизм | `energy.heat_flow_wm2` (прокси) | `magmatic_province_id`, `magmatic_activity`, событие извержения | детальная геохимия/временные ряды магматизма |
 | Осадки/литология | `lithology_class` (грубый класс) | `sediment_class`, `sediment_env`, мощность по слоям | полная стратиграфия, литофации |
-| Руда | `ore_class` (barren/low/moderate/high) | `ore_deposit_class`, `ore_confidence` | минеральные ассоциации, рудные модели |
+| Руда/ресурсы | `resources.ore_class` (barren/low/moderate/high), `resources.ore_potential` | `resources.resource_kind`, `resources.deposit_class`, `resources.confidence` | минеральные ассоциации, рудные модели, новые виды ресурсов |
 | Дренаж/реки | `river_network` (id/узлы/водосбор), `lake_id`, `river_width_m` | `river_discharge_m3s`, `river_depth_m`, `catchment_id` | эволюция сети/авпульсия, палеодренаж |
-| История плит (импорт) | `provenance.externalRefs` + один кадр/refs | multiframe timeline, интерполяция [Г] | read-at-sim через адаптер, палео-пересчёт |
+| История плит (импорт) | `provenance.externalRefs` + один кадр/refs | multiframe timeline, интерполяция `linear|static` [А] Q7 | read-at-sim через адаптер, палео-пересчёт |
 
-Все перечисленные в задаче темы покрыты минимум одним уровнем; детальная точность — на усмотрение
-решения владельца [Г].
+Все перечисленные в задаче темы входят в объём работ [А]; метки `tier` лишь группируют поля,
+а не задают порядок или приоритет [А]. Полнота таксономий границ/разломов и ресурсов — [А] Q5/Q6.
 
 ## 4. Поля и записи
 
 ### 4.1 Тектонический каркас (Must/Should)
 
-| Field ID | Tier | Слой | kind | units / values | proxy | Источник/комментарий |
+| Field ID | Метка | Слой | kind | units / values | proxy | Источник/комментарий |
 | --- | --- | --- | --- | --- | --- | --- |
 | `lithosphere.plate_id` | must | static | mask | code `1..N`, `0=unassigned` | false | id из `Plate.plate_id`, `plates.geojson` [И] |
 | `lithosphere.crust_type` | must | static | mask | `oceanic|continental|mixed` | false | `Plate.crust`, `CRUST_TYPES` [И] |
-| `lithosphere.crust_age_ma` | must | static | scalar | `Ma`, `>=0` | true | `Plate.age` — псевдовозраст 0..1 [И]; перевод в Ma — [Г], Q3 |
+| `lithosphere.crust_age_ma` | must | static | scalar | `Ma`, `>=0` | true | `Plate.age` — псевдовозраст 0..1 [И]; единица — Ma [А] Q3; закон перевода 0..1 → Ma — [Г] Q3 |
 | `lithosphere.terrane_id` | should | static | mask | code `1..M` | true | террейн — тектонический блок внутри/между плитами [Г] |
 | `lithosphere.craton_province_id` | should | static | mask | code `1..K` | true | кратон/провинция континентальной коры [Г] |
 | `lithosphere.boundary_id` | must | static/table | table | code | false | сегмент границы, ссылается на 2 plate_id [Г] |
-| `lithosphere.boundary_type` | must | diagnostic | mask | enum §5.1 | true | тип границы [Г] |
+| `lithosphere.boundary_type` | must | diagnostic | mask | enum §5.2 | true | тип границы; полная научная таксономия [А] Q6 |
 | `lithosphere.strain_rate` | must | diagnostic | scalar | `1/s`, `>=0` | true | скалярная интенсивность [Г] |
 | `lithosphere.strain_rate_s1`, `lithosphere.strain_rate_s2` | should | diagnostic | scalar | `1/s` | true | главные компоненты [Г] |
 | `lithosphere.strain_rate_azimuth_deg` | should | diagnostic | scalar | `deg`, `[0,180)` | true | ориентация s1 [Г] |
@@ -185,11 +200,11 @@ Record границы:
 (`v = ω × r`), `_boundary_kind` (`convergent|divergent|transform`, порог 5 мм/год), сетки
 `converge/ridge/trench/rift/transform` и `closing_grid` (скорость сближения). GEN их считает, но
 в state не экспортирует; именно отсюда берутся `boundary_type`/`strain_rate` [И/Г]. Таксономия §5.2
-расширяет три существующих класса [Г].
+расширяет три существующих класса [А] Q6.
 
 ### 4.2 Бассейны и разломы (Must/Should)
 
-| Field ID | Tier | Слой | kind | units / values | proxy | Комментарий |
+| Field ID | Метка | Слой | kind | units / values | proxy | Комментарий |
 | --- | --- | --- | --- | --- | --- | --- |
 | `lithosphere.basin_id` | must | static | mask | code `1..B` | false | id бассейна; alias `ocean_basin_id`/`lake_basin_id` из `planet-state-contract.md` [А/И/Г] |
 | `lithosphere.basin_type` | must | static | mask | enum §5.8 | true | `rift|foreland|intracratonic|flexural|...` [Г] |
@@ -216,7 +231,7 @@ Record бассейна/разлома:
 
 ### 4.3 Сейсмика (Must/Should)
 
-| Field ID | Tier | Слой | kind | units / values | proxy | Комментарий |
+| Field ID | Метка | Слой | kind | units / values | proxy | Комментарий |
 | --- | --- | --- | --- | --- | --- | --- |
 | `lithosphere.seismic_potential` | must | diagnostic | mask | enum §5.4 | true | класс потенциальной сейсмичности; alias `seismic.hazard_proxy` [И/Г] |
 | `lithosphere.seismic_probability` | should | diagnostic | scalar | `[0,1]` | true | шаг-вероятность события [Г] |
@@ -238,12 +253,13 @@ Record события (общий формат для `seismic_event`, магм�
 ```
 
 Связь с runtime: `ctx.events` уже собирается в `provenance.lastTick.events` [И]
-(`worldsim/runtime.py`). Каноническим хранилищем считается `layers.event`, а запись в
-`provenance.lastTick.events` — зеркало для совместимости [Г]; дублирование не должно расходиться [?] Q4.
+(`worldsim/runtime.py`). Каноническое хранилище сейсмособытий — `layers.event.*` [А] Q4;
+`provenance.lastTick.events` — зеркало/индекс для отладки [А] Q4. Дублирование не должно
+расходиться: зеркало обязано совпадать с каноном [А] Q4.
 
 ### 4.4 Тепловой поток и магматизм (Must/Should)
 
-| Field ID | Tier | Слой | kind | units / values | proxy | Комментарий |
+| Field ID | Метка | Слой | kind | units / values | proxy | Комментарий |
 | --- | --- | --- | --- | --- | --- | --- |
 | `energy.heat_flow_wm2` | must | initial/diagnostic | scalar | `W/m2`, `>=0` | true | базовый geothermal ~0.09 Вт/м² [И] `energy_volcanic_forcing.py` |
 | `energy.volcanic_heat_wm2` | should | diagnostic | scalar | `W/m2` | true | уже существует [И] |
@@ -253,32 +269,39 @@ Record события (общий формат для `seismic_event`, магм�
 
 ### 4.5 Осадки и литология (Must/Should)
 
-| Field ID | Tier | Слой | kind | units / values | proxy | Комментарий |
+| Field ID | Метка | Слой | kind | units / values | proxy | Комментарий |
 | --- | --- | --- | --- | --- | --- | --- |
 | `lithosphere.lithology_class` | must | static | mask | enum §5.5 | true | грубый класс [Г] |
 | `lithosphere.sediment_class` | should | static | mask | enum §5.5 | true | [Г] |
 | `lithosphere.sediment_env` | should | diagnostic | mask | `marine|lacustrine|fluvial|aeolian|glacial` | true | [Г] |
 | `lithosphere.stratigraphic_unit_id` | could | static/table | table | code | true | [Г] |
 
-### 4.6 Руда (Must/Should/Could)
+### 4.6 Руды и ресурсы — домен `resources` (Must/Should/Could как метки)
 
-| Field ID | Tier | Слой | kind | units / values | proxy | Комментарий |
+Руда/ресурсы — отдельный домен `resources`, расширяемый плагинами; система **не ограничена
+реальными рудами**: реальные руды (магматические, седекс, скарновые, порфировые, россыпные,
+испарительные) — лишь примеры плагинов [А] Q5. В домен входят также энергетические, водные,
+биомассные и иные ресурсы [А] Q5. Сохранены алиасы прежних `lithosphere.ore_*` [А] Q5.
+
+| Field ID | Метка | Слой | kind | units / values | proxy | Комментарий |
 | --- | --- | --- | --- | --- | --- | --- |
-| `lithosphere.ore_class` | must | diagnostic | mask | enum §5.6 | true | потенциальная рудоносность по классу [Г] |
-| `lithosphere.ore_potential` | must | diagnostic | scalar | `[0,1]` | true | оценка; alias `ore.enrichment_proxy` [И/Г] |
-| `lithosphere.ore_deposit_class` | should | diagnostic | mask | `magmatic|sedex|skarn|porphyry|placer|evaporite` | true | [Г] |
-| `lithosphere.ore_confidence` | should | diagnostic | scalar | `[0,1]` | true | [Г] |
-| `lithosphere.mineral_assemblage` | could | table | table | record | true | [Г] |
+| `resources.ore_class` | must | diagnostic | mask | enum §5.6 | true | потенциальная рудоносность/ресурсность; alias `lithosphere.ore_class` [А] Q5 |
+| `resources.ore_potential` | must | diagnostic | scalar | `[0,1]` | true | оценка; alias `lithosphere.ore_potential`, `ore.enrichment_proxy` [И/А] |
+| `resources.resource_kind` | should | diagnostic | mask | enum §5.9 | true | вид ресурса (руда/энергия/вода/…); расширяемо [А] Q5 |
+| `resources.deposit_class` | should | diagnostic | mask | enum §5.10 | true | класс месторождения; alias `lithosphere.ore_deposit_class` [А] Q5 |
+| `resources.confidence` | should | diagnostic | scalar | `[0,1]` | true | alias `lithosphere.ore_confidence` [А] Q5 |
+| `resources.mineral_assemblage` | could | table | table | record | true | alias `lithosphere.mineral_assemblage` [А] Q5 |
 
-Входные прокси для руды (все уже в контракте): `lithology_class`, `heat_flow_wm2`,
-`fault_id`, `boundary_type`, `sediment_thickness_m`, `magmatic_activity` [Г]. Пороги классов — Q5.
+Входные прокси (все уже в контракте): `lithology_class`, `energy.heat_flow_wm2`,
+`fault_id`, `boundary_type`, `sediment_thickness_m`, `magmatic_activity` [И/Г]. Пороги классов
+и веса прокси остаются на усмотрение плагина — конкретные числа не зафиксированы [Г] Q5.
 
 ### 4.7 Дренаж и речная сеть (Must/Should)
 
 Базируется на существующей модели `hydro.py`: priority-flood → озёра → направления стока →
 цепочки рек [И]. Сохранять физический порядок расчёта обязательно [И].
 
-| Field ID | Tier | Слой | kind | units / values | proxy | Комментарий |
+| Field ID | Метка | Слой | kind | units / values | proxy | Комментарий |
 | --- | --- | --- | --- | --- | --- | --- |
 | `hydrosphere.river_network` | must | static/table | table | record ниже | false | id, узлы, водосбор [И/Г] |
 | `hydrosphere.river_mask` | must | static | mask | code `0/1` | false | растеризованная сеть [И] |
@@ -305,7 +328,7 @@ Record реки:
 
 ### 4.8 История плит в state (Must/Should)
 
-| Field ID | Tier | Слой | kind | units / values | proxy | Комментарий |
+| Field ID | Метка | Слой | kind | units / values | proxy | Комментарий |
 | --- | --- | --- | --- | --- | --- | --- |
 | `provenance.externalRefs` | must | provenance | table | record §7.3 | false | пустой массив = история не импортирована [Г] |
 | `lithosphere.plate_history_ref` | must | history | table | record §7.3 | false | ссылка на кадр(ы); alias `plate_history` [И/Г] |
@@ -316,12 +339,29 @@ Record реки:
 ### 5.1 `crust_type`
 `["continental","oceanic","mixed"]` [И] `plates.py::CRUST_TYPES`.
 
-### 5.2 `boundary_type` [Г]
-`["divergent","convergent","transform","collision","passive","fracture_zone","undefined"]`.
-Таксономия уточняется [?] Q6.
+### 5.2 `boundary_type` — полная научная таксономия [А] Q6
 
-### 5.3 `fault_type` [Г]
-`["normal","reverse","strike_slip","oblique","thrust","unknown"]`.
+Принцип [А] Q6: полная научная таксономия границ + `other`/расширяемо; список не ограничен
+ядром, новые значения задаются плагинами. Базовый перечень [А/Г] Q6:
+`["divergent","convergent","subduction","collision","transform","passive","fracture_zone",
+"triple_junction","intraplate","accretionary","back_arc","other","undefined"]`.
+
+Маппинг из существующих GEN-классов `_boundary_kind` = `convergent|divergent|transform` [И]
+`field.py:83-99` — обязателен [А] Q6:
+
+| GEN `field.py` [И] | Канон `boundary_type` [А] Q6 | Уточнение [Г] Q6 |
+| --- | --- | --- |
+| `convergent` | `convergent` | `subduction` (океан/континент) или `collision` (континент/континент) по proxy коры |
+| `divergent` | `divergent` | `ridge` (океан) / `rift` (континент) по proxy коры |
+| `transform` | `transform` | `fracture_zone`, если смещения нет |
+
+### 5.3 `fault_type` — полная научная таксономия [А] Q6
+
+Принцип [А] Q6: полная научная таксономия разломов + `other`/расширяемо. Базовый перечень
+[А/Г] Q6:
+`["normal","reverse","thrust","strike_slip","strike_slip_normal","strike_slip_reverse",
+"oblique","detachment","listric","transform_fault","other","unknown"]`.
+Знак `slip_rate_mm_yr` согласован с типом (§6.4); подтипы задаются плагинами [А] Q6.
 
 ### 5.4 `seismic_potential` [Г]
 `["none","low","moderate","high","very_high"]`.
@@ -330,14 +370,28 @@ Record реки:
 `["igneous","sedimentary","metamorphic","unconsolidated","water","ice","unknown"]`;
 `sediment_class` = подмножество `sedimentary` + `unconsolidated`.
 
-### 5.6 `ore_class` [Г]
-`["barren","low","moderate","high","very_high","unknown"]`.
+### 5.6 `ore_class` / `resource_class` [Г] Q5
+`["barren","low","moderate","high","very_high","other","unknown"]`; домен `resources`
+расширяем плагинами, `other` — обязательный вариант для новых классов [А] Q5. Пороги — [Г] Q5.
 
 ### 5.7 `event_type` [Г]
 `["earthquake","volcanic_eruption","magmatic_intrusion","flood","landslide","basin_subsidence_pulse"]`.
 
 ### 5.8 `basin_type` [Г]
-`["ocean","lake","rift","foreland","intracratonic","flexural","depression","unknown"]`.
+`["ocean","lake","rift","foreland","intracratonic","flexural","depression","other","unknown"]`.
+
+### 5.9 `resource_kind` [А] Q5
+`["metallic_ore","industrial_mineral","energy_resource","water_resource","biomass","carbon",
+"other","unknown"]`. Реальные руды — примеры; список расширяем плагинами [А] Q5.
+
+### 5.10 `deposit_class` [А/Г] Q5
+`["magmatic","sedex","skarn","porphyry","placer","evaporite","banded_iron","laterite",
+"hydrothermal","sedimentary","other","unknown"]`. Реальные руды — примеры, не исчерпывающий
+список; домен расширяем [А] Q5.
+
+### 5.11 `interpolation_mode` [А] Q7
+`["linear","static"]`. `linear` — интерполяция между кадрами; `static` — одиночный кадр
+(`frameCount <= 1`) или отсутствие соседнего кадра [А] Q7. Вариант `nearest` не применяется [А] Q7.
 
 ## 6. Связи и целостность
 
@@ -352,10 +406,11 @@ Record реки:
 
 **Принцип:** SIM не моделирует движение плит. Внешний ресурс — read-only справочник кадров;
 GEN может «запечь» (`bake-at-gen`) нужный кадр в `static`, SIM может читать другой кадр через
-адаптер (`read-at-sim`), но не интегрирует угловую скорость [А-требование, Г-механика].
-Обоснование [И] `ALGORITHMS.md:109,117` (через отчёт T1 §4): «плиты статичны, реконструкций во
-времени нет», GPlates/GPML отклонён из-за сложности XSD/GML — внешний формат вводится **тонким
-адаптером** с нормализацией в простой JSON/табличный вид, без зависимости ядра от XSD/GML.
+адаптер (`read-at-sim`), но не интегрирует угловую скорость [А] Q10/Q2. Одиночный срез =
+плиты не двигаются [А] Q10/Q2. **Собственный контракт ресурса допустим** [А] Q10/Q2;
+конвертер GPlates/GPML — TODO [?] (ядро не зависит от XSD/GML), внешний формат вводится
+**тонким адаптером** с нормализацией в простой JSON/табличный вид [И] `ALGORITHMS.md:109,117`
+(через T1 §4).
 
 ### 7.1 Структура ресурса
 
@@ -398,6 +453,7 @@ GEN может «запечь» (`bake-at-gen`) нужный кадр в `static
 
 Поля `plateId/crust/poleLat/poleLon/omegaDegMy` совпадают с уже экспортируемыми
 `plate-poles.geojson` [И]; `polygon` — как `plates.geojson` [И]. `terraneId` — расширение [Г].
+`ageMa`/`ageRange` измеряются в Ma [А] Q3; `omegaDegMy` — в `deg/Myr` (Myr ≡ Ma как длительность) [А] Q3.
 
 ### 7.3 Ссылка из `planet.state`
 
@@ -426,12 +482,16 @@ GEN может «запечь» (`bake-at-gen`) нужный кадр в `static
 | `bake-at-gen` (рекомендуется) | читает кадр, пишет `static.plate_id`/`plates` | только читает `static` | детерминизм и офлайн-прогон [Г] |
 | `read-at-sim` | пишет только `externalRefs` | адаптер читает кадр по `ageMa`, кэширует | timeout/cache/read-only fallback по образцу `population_service_adapter` [А] |
 
-Интерполяция между кадрами (линейная по Euler-параметрам vs ближайший кадр) — `[Г]`, Q7.
-Преобразование палео-системы отсчёта в фиксированную сетку планеты — `[Г]`, Q8.
+Интерполяция кадров — `interpolation: linear|static` [А] Q7: `linear` по Euler-параметрам между
+кадрами, `static` при одиночном кадре (`frameCount <= 1`) или отсутствии соседнего кадра [А] Q7;
+вариант `nearest` не применяется [А] Q7 (enum §5.11).
+Координаты v1 — только `lat/lon` или та же grid планеты [А] Q8; иная палео-система отсчёта
+приводится к контракту конвертером [А] Q8 (TODO [?] для конкретного ресурса).
 
 ### 7.5 Запреты
 
-- Запрещено менять `omegaDegMy` или пересчитывать `plate_id` в тике SIM [А-требование].
+- Запрещено менять `omegaDegMy` или пересчитывать `plate_id` в тике SIM [А] Q10/Q2;
+  одиночный срез = плиты не двигаются [А] Q10/Q2.
 - Запрещено молча подменять отсутствующий ресурс «нулевой историей»: пишется `status: skipped`
   и причина [А].
 - Запрещено хранить в ресурсе секреты/ключи доступа; только citation/license/url [А-perm].
@@ -440,16 +500,35 @@ GEN может «запечь» (`bake-at-gen`) нужный кадр в `static
 
 | Контракт/механизм | Как используется | Статус |
 | --- | --- | --- |
-| `planet.state/1` | все поля — аддитивные ключи внутри `layers`/`provenance` | [А/Г], Q1 |
-| `planet.state-delta/1` | `static` меняется только `set` при импорте; `initial` — `sparse`; `event/history` — `set` полного `data` или `sparse` | [А/Г], Q2 |
-| `planet.field/1` | растеризованные срезы: `lithosphere.plate_id`, `lithosphere.seismic_potential`, `lithosphere.ore_class`, `lithosphere.heat_flow_wm2`, `hydrosphere.river_mask` | [Г]; реестр полей venue — Q9 |
-| Plugin registry | `SPHERE=lithosphere|hydrosphere|energy`, `PROVIDES/READS/WRITES` по §4; конфликт WRITES запрещён | [А] |
-| Event bus SIM | `ctx.events` → `layers.event` → `provenance.lastTick.events` | [И/Г], Q4 |
+| `planet.state/1` | все поля — аддитивные ключи внутри `layers`/`provenance` | [А] Q1 |
+| `planet.state-delta/1` | `static` — `set` при импорте; `initial` — `sparse`; `event/history` — упорядоченный список изменений (`sparse`/`append`), `len` опционален | [А] Q2/Q12 |
+| `planet.field/1` | растеризованные срезы: `lithosphere.plate_id`, `lithosphere.seismic_potential`, `resources.ore_potential`, `energy.heat_flow_wm2`, `hydrosphere.river_mask`; расширение реестра — §8.1 | [А] Q9 |
+| Plugin registry | `SPHERE=lithosphere|hydrosphere|energy` (существующий список), `PROVIDES/READS/WRITES` по §4; конфликт WRITES запрещён; домен `resources` — отдельный расширяемый домен [А] Q5 (запись сферы в реестр — cross-scope TODO [?]) | [А] Q5 |
+| Event bus SIM | `ctx.events` → `layers.event.*` (канон) → `provenance.lastTick.events` (зеркало/индекс) | [А] Q4 |
 | Бюджеты | сейсмика/магматизм — flux/ledger через `fluxMeta` (`kind: proxy_forcing`) | [И/Г] |
+
+### 8.1 Расширение реестра `planet.field/1` (Q9) [А]
+
+Реестр `planet.field/1` расширяется аддитивно; код не источник — запись в реестр обязательна
+[А] Q9, по образцу `tools/planet-gen/docs/field-export-format.md §3` [И]. Предлагаемые fieldId
+(имена — [Г]; фактическая запись в реестр вне зоны W0 — cross-scope TODO [?]):
+
+| fieldId | kind | units | Источник в state | Срез |
+| --- | --- | --- | --- | --- |
+| `geo.plate_id` | scalar | code | `lithosphere.plate_id` | always |
+| `geo.boundary_type` | scalar | code | `lithosphere.boundary_type` | all |
+| `geo.seismic_potential` | scalar | code | `lithosphere.seismic_potential` | always |
+| `geo.ore_potential` | scalar | 1 | `resources.ore_potential` | all |
+| `geo.heat_flow` | scalar | W/m2 | `energy.heat_flow_wm2` | all |
+| `geo.lithology_class` | scalar | code | `lithosphere.lithology_class` | all |
+| `water.river_mask` | scalar | code | `hydrosphere.river_mask` | all |
+
+v1 — только `lat/lon` или та же grid планеты [А] Q8; иная система координат приводится
+конвертером [А] Q8.
 
 Предлагаемые id плагинов (добавляются в реестр, не в этот контракт) [Г]:
 `lithosphere.plates`, `lithosphere.boundaries`, `lithosphere.basins`, `lithosphere.faults`,
-`lithosphere.seismicity`, `lithosphere.magmatism`, `lithosphere.ore`, `hydrosphere.rivers`,
+`lithosphere.seismicity`, `lithosphere.magmatism`, `resources.ore`, `hydrosphere.rivers`,
 `energy.heat_flow`.
 
 ## 9. Проверки приёмки
@@ -461,7 +540,7 @@ GEN может «запечь» (`bake-at-gen`) нужный кадр в `static
 | G3 | Tier | каждое геологическое поле имеет `tier ∈ {must,should,could}` |
 | G4 | Покрытие | `plate_id` задан в каждой ячейке; `0` — только вне области импорта |
 | G5 | Ссылки | все `*Id` из static/record разрешаются в справочники |
-| G6 | Перечисления | значения `boundary_type`/`fault_type`/`ore_class`/`seismic_potential` ∈ §5 |
+| G6 | Перечисления | значения `boundary_type`/`fault_type`/`ore_class`/`resource_kind`/`deposit_class`/`seismic_potential` ∈ §5 |
 | G7 | Прокси | у производных полей `proxy:true` и заполнен `provenance.proxy` |
 | G8 | История | `externalRefs[].status` задан; при `skipped` есть причина |
 | G9 | SIM | ни один плагин `simulation_tick` не меняет `static.plate_id`/`omegaDegMy` |
@@ -471,23 +550,29 @@ GEN может «запечь» (`bake-at-gen`) нужный кадр в `static
 | G13 | Детерминизм | одинаковый seed + resourceSha256 + плагины → побайтово равные поля |
 | G14 | Сетки [И/Г] | у каждого поля декларирован `layout`: `elevation_m` — node `[ny+1][nx+1]`, новые геополя — cell `[ny][nx]`; форма проверена тестом |
 | G15 | Вода [И] | `lake_level_m`/`river_discharge_m3s >= 0`, замыкание global water без молчаливого clamp (`world-sim-budgets.md`) |
+| G16 | Интерполяция [А] Q7 | при `frameCount <= 1` задан `interpolation: static`; иначе значение из §5.11 (`linear|static`) |
+| G17 | Ресурсы [А] Q5 | поля `resources.*` расширяемы; алиасы `lithosphere.ore_*` сохранены; enum содержит `other` |
+| G18 | Порядок дельт [А] Q12 | изменения применяются в порядке списка; `len` отсутствует или игнорируется; `append` — обычное изменение |
 
 ## 10. Открытые вопросы и гипотезы
 
-| ID | Вопрос | Метка |
+Все вопросы Q1–Q12 закрыты решениями владельца [А] (задача W0); оставшиеся неопределённости
+помечены `[Г]`/`[?]` в строках ниже и не блокируют объём работ.
+
+| ID | Бывший вопрос | Статус и решение [А] |
 | --- | --- | --- |
-| Q1 | `event`/`history` — совместимое расширение `planet.state/1` или нужен `planet.state/2`? | [?] |
-| Q2 | Кто обновляет `simulation-delta-storage.md` для новых классов слоёв? | [?] |
-| Q3 | Перевод `Plate.age` (0..1) в `crust_age_ma`: диапазон и закон | [Г][?] |
-| Q4 | Каноническое хранилище событий: `layers.event` или `provenance.lastTick.events`? | [?] |
-| Q5 | Пороги `ore_class` и веса входных прокси | [Г][?] |
-| Q6 | Утверждённая таксономия `boundary_type`/`fault_type` | [Г][?] |
-| Q7 | Интерполяция кадров истории плит (nearest vs linear) | [Г][?] |
-| Q8 | Палео-reference frame → сетка планеты (нужен ли поворот координат) | [Г][?] |
-| Q9 | Расширение реестра `planet.field/1` §3 новыми fieldId | [?] |
-| Q10 | Конкретный внешний ресурс истории плит (citation/license/url) не выбран | [?] |
-| Q11 | T1 учтён: имена/aliases согласованы. **Расхождение рангов**: T1 предлагает руду `Could`, сейсмику `Should`, историю плит `Should`; здесь базовый `ore_class` — `must` (пользователь просит «более полноценную руду»), а детальные рудные классы — `should/could`. Итоговый ранг за владельцем | [И][?] |
-| Q12 | Семантика `sparse` для добавления record за концом массива | [?] |
+| Q1 | `event`/`history` — расширение или `state/2`? | **[А] закрыт:** аддитивные ключи в `planet.state/1`, не `state/2`; старый ридер игнорирует |
+| Q2 | Кто обновляет `simulation-delta-storage.md` для новых слоёв? | **[А] закрыт:** контракт обновлён в W0 (`docs/contracts/simulation-delta-storage.md`, классы `event`/`history`); конкретный ресурс — см. Q10 [?] |
+| Q3 | Единица возраста/времени геоистории | **[А] закрыт:** `Ma` (миллионы лет); [Г] закон перевода `Plate.age` 0..1 → Ma |
+| Q4 | Каноническое хранилище событий | **[А] закрыт:** `layers.event.*` — канон; `provenance.lastTick.events` — зеркало/индекс для отладки |
+| Q5 | Домен руд/ресурсов и пороги | **[А] закрыт:** отдельный домен `resources`, расширяемый плагинами; реальные руды — примеры; [Г] пороги и веса прокси |
+| Q6 | Таксономия `boundary_type`/`fault_type` | **[А] закрыт:** полная научная таксономия + `other`/расширяемо + маппинг `convergent|divergent|transform` (§5.2–5.3) |
+| Q7 | Интерполяция кадров истории | **[А] закрыт:** `linear|static`; одиночный кадр → `static` (§5.11); `nearest` не используется |
+| Q8 | Палео-система отсчёта → сетка планеты | **[А] закрыт:** v1 — `lat/lon` или та же grid; иначе конвертер к контракту (TODO [?]) |
+| Q9 | Расширение реестра `planet.field/1` | **[А] закрыт:** реестр расширяется, описание в §8.1; [?] фактическая запись в `tools/planet-gen/docs/field-export-format.md §3` (вне зоны W0) |
+| Q10 | Внешний ресурс истории плит | **[А] закрыт:** собственный контракт допустим; конвертер GPlates — TODO [?]; [?] конкретный citation/license/url не выбран (Seeker) |
+| Q11 | Расхождение рангов T1/T2 по руде | **[А] закрыт:** Must/Should/Could — не приоритеты, весь объём в работу; рейтинг не требуется |
+| Q12 | Семантика `sparse` и добавление record | **[А] закрыт:** дельта — упорядоченный список изменений; `len` опционален/игнорируется; порядок применения важен; `append` — обычное изменение в списке |
 
 ## 11. Источники
 
@@ -504,3 +589,8 @@ GEN может «запечь» (`bake-at-gen`) нужный кадр в `static
 - `[И] tools/world-sim/worldsim/runtime.py` — event bus, `lastTick`, ledger, delta-слой initial.
 - `[И] tools/world-sim/plugins/lithosphere_terrain_features.py`, `energy_volcanic_forcing.py` — существующие поля.
 - `[И] tools/planet-gen/docs/field-export-format.md` — `planet.field/1`, реестр, проверки F1–F6.
+- `[А] решения владельца W0 по Q1–Q12` — зафиксированы в задаче и отражены в §10 (v0.2.0).
+
+Cross-scope (вне зоны W0, не менялось): `tools/planet-gen/docs/field-export-format.md §3` — фактическая
+запись новых fieldId (Q9); `docs/contracts/phenomenon-plugin-system.md` — реестр сфер для домена
+`resources` (Q5). Оба пункта — TODO [?]; код не изменялся.
