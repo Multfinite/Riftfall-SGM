@@ -9,9 +9,9 @@ VERSION = "0.1.0"
 SPHERE = "lithosphere"
 PHASES = ("simulation_tick",)
 DEPENDS_ON = ()
-PROVIDES = ("lithosphere.seismic_event", "lithosphere.seismic_rate")
+PROVIDES = ("lithosphere.seismic_event", "lithosphere.seismic_rate", "lithosphere.seismic_potential")
 READS = ("diagnostic.lithosphere.boundary_type", "diagnostic.lithosphere.strain_rate", "diagnostic.lithosphere.fault_density", "diagnostic.lithosphere.seismic_potential")
-WRITES = ("diagnostic.lithosphere.seismic_rate", "diagnostic.lithosphere.seismic_event_count")
+WRITES = ("diagnostic.lithosphere.seismic_rate", "diagnostic.lithosphere.seismic_event_count", "diagnostic.lithosphere.seismic_potential")
 PARAMETERS = {"enabled": True, "max_rate": 4.0, "base_proxy_rate": 0.05}
 
 # Q6 mapping baseline
@@ -72,6 +72,30 @@ def _det_u01(key: str) -> float:
     return int.from_bytes(h, "big") / float(2**64)
 
 
+def _as_grid(v):
+    if isinstance(v, list) and v and isinstance(v[0], list):
+        return v
+    return None
+
+
+def _potential_grid(boundary, strain, fault, max_rate):
+    bg=_as_grid(boundary); sg=_as_grid(strain); fg=_as_grid(fault)
+    ref = bg or sg or fg
+    if ref is None: return None
+    ny=len(ref); nx=len(ref[0]) if ny else 0
+    out=[]
+    for j in range(ny):
+        row=[]
+        for i in range(nx):
+            b = bg[j][i] if bg and j < len(bg) and i < len(bg[j]) else 0
+            s = float(sg[j][i]) if sg and j < len(sg) and i < len(sg[j]) and isinstance(sg[j][i],(int,float)) else 0.0
+            f = float(fg[j][i]) if fg and j < len(fg) and i < len(fg[j]) and isinstance(fg[j][i],(int,float)) else 0.0
+            p = max(0.0, abs(s)*0.20 + max(0.0,f)*0.35 + (0.10 if str(b) in _BOUNDARY_SOURCE else 0.0))
+            row.append(max(0.0, min(1.0, p / max(1e-9, float(max_rate)))))
+        out.append(row)
+    return out
+
+
 def step(ctx):
     st = ctx.state
     boundary = _layer(st, "diagnostic", "lithosphere.boundary_type")
@@ -83,15 +107,16 @@ def step(ctx):
     fault_m = _mean(fault, 0.0)
     pot_m = _mean(potential, -1.0)
     bkind = _mode_kind(boundary)
+    max_rate = float(ctx.params.get("max_rate", 4.0))
 
     if pot_m >= 0.0:
-        rate = max(0.0, min(float(ctx.params.get("max_rate", 4.0)), pot_m * float(ctx.params.get("max_rate", 4.0))))
+        rate = max(0.0, min(max_rate, pot_m * max_rate))
         mode = "field"
     else:
         rate = float(ctx.params.get("base_proxy_rate", 0.05)) + max(0.0, strain_m) * 0.20 + max(0.0, fault_m) * 0.35
         if bkind in _BOUNDARY_SOURCE:
             rate += 0.10
-        rate = max(0.0, min(float(ctx.params.get("max_rate", 4.0)), rate))
+        rate = max(0.0, min(max_rate, rate))
         mode = "proxy"
 
     # deterministic count
@@ -116,6 +141,9 @@ def step(ctx):
     diag = st.setdefault("layers", {}).setdefault("diagnostic", {})
     diag["lithosphere.seismic_rate"] = {"kind": "scalar", "units": "1/tick", "data": rate, "proxy": mode != "field"}
     diag["lithosphere.seismic_event_count"] = {"kind": "scalar", "units": "count", "data": count, "proxy": mode != "field"}
+    pot_grid = _potential_grid(boundary, strain, fault, max_rate)
+    if pot_grid is not None and _layer(st, "diagnostic", "lithosphere.seismic_potential") is None:
+        diag["lithosphere.seismic_potential"] = {"kind":"scalar","units":"1","data":pot_grid,"proxy":True}
 
 def init_state(ctx):
     step(ctx)
