@@ -37,18 +37,47 @@ def _get(state, layer, fid):
     return obj.get("data") if isinstance(obj, dict) else None
 
 
+def _shape(g):
+    if not isinstance(g, (list, tuple)) or not g or not isinstance(g[0], (list, tuple)):
+        return (0, 0)
+    return (len(g), len(g[0]))
+
+
+def _checked(ctx, value, field, ny, nx):
+    """Return a 2D input only when it matches the driving grid; else report why."""
+    if value is None:
+        return None
+    vy, vx = _shape(value)
+    if vy == 0 or vx == 0:
+        ctx.degrade("empty-grid", field=field, expected=[ny, nx], actual=[vy, vx], action="ignored")
+        return None
+    if (vy, vx) != (ny, nx):
+        ctx.degrade("shape-mismatch", field=field, expected=[ny, nx], actual=[vy, vx], action="ignored")
+        return None
+    return value
+
+
 def step(ctx):
     st = ctx.state
-    soil = _get(st, "initial", "hydrology.soil_moisture_m")
     temp = _get(st, "initial", "atmosphere.surface_temp_c")
-    clouds = _get(st, "initial", "atmosphere.cloud_fraction")
-    precip_rate = _get(st, "diagnostic", "atmosphere.precipitation_rate_mm_day")
-    rain_rate = _get(st, "diagnostic", "atmosphere.precipitation_rain_mm_day")
-    snow_melt = _get(st, "diagnostic", "cryosphere.snow_melt_mm_day")
-    ocean = _get(st, "static", "ocean_mask")
     if temp is None:
+        ctx.skip("missing-input", field="initial.atmosphere.surface_temp_c")
         return
-    ny = len(temp); nx = len(temp[0]) if ny else 0
+    ny, nx = _shape(temp)
+    if ny == 0 or nx == 0:
+        ctx.skip("empty-grid", field="initial.atmosphere.surface_temp_c", actual=[ny, nx])
+        return
+    soil = _checked(ctx, _get(st, "initial", "hydrology.soil_moisture_m"),
+                    "initial.hydrology.soil_moisture_m", ny, nx)
+    clouds = _checked(ctx, _get(st, "initial", "atmosphere.cloud_fraction"),
+                      "initial.atmosphere.cloud_fraction", ny, nx)
+    precip_rate = _checked(ctx, _get(st, "diagnostic", "atmosphere.precipitation_rate_mm_day"),
+                           "diagnostic.atmosphere.precipitation_rate_mm_day", ny, nx)
+    rain_rate = _checked(ctx, _get(st, "diagnostic", "atmosphere.precipitation_rain_mm_day"),
+                         "diagnostic.atmosphere.precipitation_rain_mm_day", ny, nx)
+    snow_melt = _checked(ctx, _get(st, "diagnostic", "cryosphere.snow_melt_mm_day"),
+                         "diagnostic.cryosphere.snow_melt_mm_day", ny, nx)
+    ocean = _checked(ctx, _get(st, "static", "ocean_mask"), "static.ocean_mask", ny, nx)
     cap = float(ctx.params.get("capacity_m", 0.2))
     rain_gain = float(ctx.params.get("rain_gain", 0.01))
     evap_loss = float(ctx.params.get("evap_loss", 0.008))

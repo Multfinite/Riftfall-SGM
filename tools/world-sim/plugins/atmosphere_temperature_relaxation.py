@@ -24,16 +24,43 @@ def _get_data(state, layer, fid):
     return None
 
 
+def _shape(g):
+    if not isinstance(g, (list, tuple)) or not g or not isinstance(g[0], (list, tuple)):
+        return (0, 0)
+    return (len(g), len(g[0]))
+
+
+def _checked(ctx, value, field, ny, nx):
+    """Return a 2D input only when it matches the driving grid; else report why."""
+    if value is None:
+        return None
+    vy, vx = _shape(value)
+    if vy == 0 or vx == 0:
+        ctx.degrade("empty-grid", field=field, expected=[ny, nx], actual=[vy, vx], action="ignored")
+        return None
+    if (vy, vx) != (ny, nx):
+        ctx.degrade("shape-mismatch", field=field, expected=[ny, nx], actual=[vy, vx], action="ignored")
+        return None
+    return value
+
+
 def step(ctx):
     state = ctx.state
     t = _get_data(state, "initial", "atmosphere.surface_temp_c")
     if t is None:
+        ctx.skip("missing-input", field="initial.atmosphere.surface_temp_c")
         return
-    forcing = _get_data(state, "diagnostic", "energy.solar_forcing_wm2")
-    clouds = _get_data(state, "initial", "atmosphere.cloud_fraction")
-    albedo = _get_data(state, "diagnostic", "surface.albedo")
+    ny, nx = _shape(t)
+    if ny == 0 or nx == 0:
+        ctx.skip("empty-grid", field="initial.atmosphere.surface_temp_c", actual=[ny, nx])
+        return
     relax = float(getattr(ctx, "params", {}).get("relaxation", PARAMETERS["relaxation"]))
-    ny = len(t); nx = len(t[0]) if ny else 0
+    forcing = _checked(ctx, _get_data(state, "diagnostic", "energy.solar_forcing_wm2"),
+                       "diagnostic.energy.solar_forcing_wm2", ny, nx)
+    clouds = _checked(ctx, _get_data(state, "initial", "atmosphere.cloud_fraction"),
+                      "initial.atmosphere.cloud_fraction", ny, nx)
+    albedo = _checked(ctx, _get_data(state, "diagnostic", "surface.albedo"),
+                      "diagnostic.surface.albedo", ny, nx)
     out = []
     for j in range(ny):
         row = []

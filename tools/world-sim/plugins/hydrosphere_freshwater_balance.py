@@ -39,21 +39,52 @@ def _get(state, layer, fid):
     return obj.get("data") if isinstance(obj, dict) else None
 
 
+def _shape(g):
+    if not isinstance(g, (list, tuple)) or not g or not isinstance(g[0], (list, tuple)):
+        return (0, 0)
+    return (len(g), len(g[0]))
+
+
+def _checked(ctx, value, field, ny, nx):
+    """Return a 2D input only when it matches the driving grid; else report why."""
+    if value is None:
+        return None
+    vy, vx = _shape(value)
+    if vy == 0 or vx == 0:
+        ctx.degrade("empty-grid", field=field, expected=[ny, nx], actual=[vy, vx], action="ignored")
+        return None
+    if (vy, vx) != (ny, nx):
+        ctx.degrade("shape-mismatch", field=field, expected=[ny, nx], actual=[vy, vx], action="ignored")
+        return None
+    return value
+
+
 def step(ctx):
     st = ctx.state
-    sal = _get(st, "initial", "ocean.salinity_psu")
     temp = _get(st, "initial", "atmosphere.surface_temp_c")
-    clouds = _get(st, "initial", "atmosphere.cloud_fraction")
-    precip_rate = _get(st, "diagnostic", "atmosphere.precipitation_rate_mm_day")
-    rain_rate = _get(st, "diagnostic", "atmosphere.precipitation_rain_mm_day")
-    snow_rate = _get(st, "diagnostic", "atmosphere.precipitation_snow_mm_day")
-    runoff_mm_day = _get(st, "diagnostic", "hydrology.runoff_mm_day")
-    snow_melt_mm_day = _get(st, "diagnostic", "cryosphere.snow_melt_mm_day")
-    ocean = _get(st, "static", "ocean_mask")
-    ice = _get(st, "initial", "cryosphere.sea_ice_fraction")
     if temp is None:
+        ctx.skip("missing-input", field="initial.atmosphere.surface_temp_c")
         return
-    ny=len(temp); nx=len(temp[0]) if ny else 0
+    ny, nx = _shape(temp)
+    if ny == 0 or nx == 0:
+        ctx.skip("empty-grid", field="initial.atmosphere.surface_temp_c", actual=[ny, nx])
+        return
+    sal = _checked(ctx, _get(st, "initial", "ocean.salinity_psu"), "initial.ocean.salinity_psu", ny, nx)
+    clouds = _checked(ctx, _get(st, "initial", "atmosphere.cloud_fraction"),
+                      "initial.atmosphere.cloud_fraction", ny, nx)
+    precip_rate = _checked(ctx, _get(st, "diagnostic", "atmosphere.precipitation_rate_mm_day"),
+                           "diagnostic.atmosphere.precipitation_rate_mm_day", ny, nx)
+    rain_rate = _checked(ctx, _get(st, "diagnostic", "atmosphere.precipitation_rain_mm_day"),
+                         "diagnostic.atmosphere.precipitation_rain_mm_day", ny, nx)
+    snow_rate = _checked(ctx, _get(st, "diagnostic", "atmosphere.precipitation_snow_mm_day"),
+                         "diagnostic.atmosphere.precipitation_snow_mm_day", ny, nx)
+    runoff_mm_day = _checked(ctx, _get(st, "diagnostic", "hydrology.runoff_mm_day"),
+                             "diagnostic.hydrology.runoff_mm_day", ny, nx)
+    snow_melt_mm_day = _checked(ctx, _get(st, "diagnostic", "cryosphere.snow_melt_mm_day"),
+                                "diagnostic.cryosphere.snow_melt_mm_day", ny, nx)
+    ocean = _checked(ctx, _get(st, "static", "ocean_mask"), "static.ocean_mask", ny, nx)
+    ice = _checked(ctx, _get(st, "initial", "cryosphere.sea_ice_fraction"),
+                   "initial.cryosphere.sea_ice_fraction", ny, nx)
     relax=float(ctx.params.get("relaxation",0.01))
     precip_to_flux=float(ctx.params.get("precip_mm_day_to_flux",0.02))
     evap_coeff=float(ctx.params.get("evap_coeff",0.015))

@@ -22,12 +22,37 @@ def _get(state, layer, fid):
     return obj.get("data") if isinstance(obj, dict) else None
 
 
+def _shape(g):
+    if not isinstance(g, (list, tuple)) or not g or not isinstance(g[0], (list, tuple)):
+        return (0, 0)
+    return (len(g), len(g[0]))
+
+
+def _checked(ctx, value, field, ny, nx):
+    """Return a 2D input only when it matches the driving grid; else report why."""
+    if value is None:
+        return None
+    vy, vx = _shape(value)
+    if vy == 0 or vx == 0:
+        ctx.degrade("empty-grid", field=field, expected=[ny, nx], actual=[vy, vx], action="ignored")
+        return None
+    if (vy, vx) != (ny, nx):
+        ctx.degrade("shape-mismatch", field=field, expected=[ny, nx], actual=[vy, vx], action="ignored")
+        return None
+    return value
+
+
 def step(ctx):
     st = ctx.state
     t = _get(st, "initial", "atmosphere.surface_temp_c")
     if t is None:
+        ctx.skip("missing-input", field="initial.atmosphere.surface_temp_c")
         return
-    ocean = _get(st, "static", "ocean_mask")
+    ny, nx = _shape(t)
+    if ny == 0 or nx == 0:
+        ctx.skip("empty-grid", field="initial.atmosphere.surface_temp_c", actual=[ny, nx])
+        return
+    ocean = _checked(ctx, _get(st, "static", "ocean_mask"), "static.ocean_mask", ny, nx)
     freeze = float(getattr(ctx, "params", {}).get("freeze_c", -2.0))
     full = float(getattr(ctx, "params", {}).get("full_ice_c", -20.0))
     out = []

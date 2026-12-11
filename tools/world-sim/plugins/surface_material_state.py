@@ -8,16 +8,32 @@ def activate(ctx): return True
 def _get(s,l,f):
     o=s.get("layers",{}).get(l,{}).get(f); return o.get("data") if isinstance(o,dict) else None
 def _shape(g):
-    if not isinstance(g, list) or not g or not isinstance(g[0], list): return (0,0)
+    if not isinstance(g, (list, tuple)) or not g or not isinstance(g[0], (list, tuple)): return (0,0)
     return (len(g), len(g[0]))
 
+def _checked(ctx, value, field, ny, nx):
+    """Return a 2D input only when it matches the driving grid; else report why."""
+    if value is None: return None
+    vy, vx = _shape(value)
+    if vy == 0 or vx == 0:
+        ctx.degrade("empty-grid", field=field, expected=[ny, nx], actual=[vy, vx], action="ignored")
+        return None
+    if (vy, vx) != (ny, nx):
+        ctx.degrade("shape-mismatch", field=field, expected=[ny, nx], actual=[vy, vx], action="ignored")
+        return None
+    return value
+
 def _emit(ctx):
-    st=ctx.state; ocean=_get(st,"static","ocean_mask"); ice=_get(st,"initial","cryosphere.sea_ice_fraction"); soil=_get(st,"initial","hydrology.soil_moisture_m")
-    if ocean is None: return
+    st=ctx.state; ocean=_get(st,"static","ocean_mask")
+    if ocean is None:
+        ctx.skip("missing-input", field="static.ocean_mask")
+        return
     ny,nx=_shape(ocean)
-    if ny==0 or nx==0: return
-    if ice is not None and _shape(ice)!=(ny,nx): ice=None
-    if soil is not None and _shape(soil)!=(ny,nx): soil=None
+    if ny==0 or nx==0:
+        ctx.skip("empty-grid", field="static.ocean_mask", actual=[ny, nx])
+        return
+    ice=_checked(ctx, _get(st,"initial","cryosphere.sea_ice_fraction"), "initial.cryosphere.sea_ice_fraction", ny, nx)
+    soil=_checked(ctx, _get(st,"initial","hydrology.soil_moisture_m"), "initial.hydrology.soil_moisture_m", ny, nx)
     out=[]
     for j in range(ny):
         row=[]

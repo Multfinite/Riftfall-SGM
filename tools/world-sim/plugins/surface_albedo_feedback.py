@@ -22,18 +22,52 @@ def _get(state, layer, fid):
     return obj.get("data") if isinstance(obj, dict) else None
 
 
+def _shape(g):
+    if not isinstance(g, (list, tuple)) or not g or not isinstance(g[0], (list, tuple)):
+        return (0, 0)
+    return (len(g), len(g[0]))
+
+
+def _checked(ctx, value, field, ny, nx):
+    """Return a 2D input only when it matches the driving grid; else report why."""
+    if value is None:
+        return None
+    vy, vx = _shape(value)
+    if vy == 0 or vx == 0:
+        ctx.degrade("empty-grid", field=field, expected=[ny, nx], actual=[vy, vx], action="ignored")
+        return None
+    if (vy, vx) != (ny, nx):
+        ctx.degrade("shape-mismatch", field=field, expected=[ny, nx], actual=[vy, vx], action="ignored")
+        return None
+    return value
+
+
 def step(ctx):
     st = ctx.state
     albedo = _get(st, "diagnostic", "surface.albedo")
-    ice = _get(st, "initial", "cryosphere.sea_ice_fraction")
-    soil = _get(st, "initial", "hydrology.soil_moisture_m")
     ocean = _get(st, "static", "ocean_mask")
     if albedo is None:
-        # try to bootstrap from ocean mask
+        # try to bootstrap from ocean mask, but report that the primary input was absent
         if ocean is None:
+            ctx.skip("missing-input", field="diagnostic.surface.albedo",
+                     fallback="static.ocean_mask unavailable")
             return
-        albedo = [[0.06 if ocean[j][i] else 0.2 for i in range(len(ocean[0]))] for j in range(len(ocean))]
-    ny = len(albedo); nx = len(albedo[0]) if ny else 0
+        oy, ox = _shape(ocean)
+        if oy == 0 or ox == 0:
+            ctx.skip("empty-grid", field="static.ocean_mask", actual=[oy, ox],
+                     fallback_for="diagnostic.surface.albedo")
+            return
+        ctx.degrade("input-bootstrap", field="diagnostic.surface.albedo", from_field="static.ocean_mask")
+        albedo = [[0.06 if ocean[j][i] else 0.2 for i in range(ox)] for j in range(oy)]
+    ny, nx = _shape(albedo)
+    if ny == 0 or nx == 0:
+        ctx.skip("empty-grid", field="diagnostic.surface.albedo", actual=[ny, nx])
+        return
+    ocean = _checked(ctx, ocean, "static.ocean_mask", ny, nx)
+    ice = _checked(ctx, _get(st, "initial", "cryosphere.sea_ice_fraction"),
+                   "initial.cryosphere.sea_ice_fraction", ny, nx)
+    soil = _checked(ctx, _get(st, "initial", "hydrology.soil_moisture_m"),
+                    "initial.hydrology.soil_moisture_m", ny, nx)
     out=[]
     for j in range(ny):
         row=[]

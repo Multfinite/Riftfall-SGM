@@ -19,12 +19,30 @@ class SimulationContext:
     fluxes: dict[str, float] = field(default_factory=dict)
     events: list[dict[str, Any]] = field(default_factory=list)
     provenance: list[dict[str, Any]] = field(default_factory=list)
+    # Machine-readable input diagnostics emitted by plugins. A "skip" means the
+    # plugin cannot apply at all; "degraded" means it applies but ignores an
+    # empty/mismatched input. run_plugins folds these into the provenance record.
+    input_events: list[dict[str, Any]] = field(default_factory=list)
 
     def get_layer(self, cls: str, field_id: str, default: Any = None) -> Any:
         return self.state.get("layers", {}).get(cls, {}).get(field_id, default)
 
     def set_layer(self, cls: str, field_id: str, value: Any) -> None:
         self.state.setdefault("layers", {}).setdefault(cls, {})[field_id] = value
+
+    def _record_input(self, kind: str, reason: str, details: dict[str, Any]) -> None:
+        self.input_events.append({"kind": kind, "reason": str(reason), "details": dict(details)})
+
+    def skip(self, reason: str, **details: Any) -> None:
+        """Report that the plugin cannot apply; the record becomes status=skipped.
+
+        Convention: call skip(...) then return from step/init_state immediately.
+        """
+        self._record_input("skip", reason, details)
+
+    def degrade(self, reason: str, **details: Any) -> None:
+        """Report an ignored empty/mismatched input while still applying."""
+        self._record_input("degraded", reason, details)
 
 
 def detect_write_conflicts(plugins: list[PluginSpec]) -> list[dict[str, Any]]:
@@ -55,6 +73,7 @@ def run_plugins(ctx: SimulationContext, plugins: list[PluginSpec], *, phase: str
     for plugin in plugins:
         rec: dict[str, Any] = {"id": plugin.id, "version": plugin.version, "sphere": plugin.sphere, "phase": phase, "status": "skipped"}
         prev_params = ctx.params
+        before_events = len(ctx.input_events)
         try:
             merged = {**(prev_params or {}), **(plugin.parameters or {})}
             ctx.params = merged
@@ -72,9 +91,20 @@ def run_plugins(ctx: SimulationContext, plugins: list[PluginSpec], *, phase: str
                 rec["reason"] = "no-handler"
                 results.append(rec); continue
             fn(ctx)
-            rec["status"] = "applied"
-            if plugin.diagnostics:
-                rec["diagnostics"] = plugin.diagnostics(ctx)
+            events = ctx.input_events[before_events:]
+            skips = [e for e in events if e.get("kind") == "skip"]
+            degraded = [e for e in events if e.get("kind") == "degraded"]
+            if skips:
+                # A plugin that called ctx.skip(...) must not be reported as applied.
+                rec["status"] = "skipped"
+                rec["reason"] = skips[0]["reason"]
+                rec["skipEvents"] = skips
+            else:
+                rec["status"] = "applied"
+                if plugin.diagnostics:
+                    rec["diagnostics"] = plugin.diagnostics(ctx)
+            if degraded:
+                rec["degradedInputs"] = degraded
         except Exception as e:
             rec["status"] = "error"
             rec["error"] = f"{type(e).__name__}: {e}"
@@ -131,9 +161,19 @@ def step_state(state: dict[str, Any], *, dt_seconds: int, registry: PluginRegist
     meta.setdefault("history", [])
     meta["history"].append({"t": new_t, "dtSeconds": int(dt_seconds), "plugins": [r["id"] for r in ctx.provenance if r.get("status") == "applied"]})
     ledger = _accumulate_ledger(out, t=new_t, dt_seconds=int(dt_seconds), fluxes=ctx.fluxes)
+    skipped = [
+        {"id": r.get("id"), "phase": r.get("phase"), "reason": r.get("reason"), "skipEvents": r.get("skipEvents", [])}
+        for r in ctx.provenance if r.get("status") == "skipped"
+    ]
+    degraded = [
+        {"id": r.get("id"), "phase": r.get("phase"), "degradedInputs": r.get("degradedInputs", [])}
+        for r in ctx.provenance if r.get("degradedInputs")
+    ]
     out.setdefault("provenance", {})["lastTick"] = {
         "t": new_t,
         "plugins": ctx.provenance,
+        "skipped": skipped,
+        "degraded": degraded,
         "fluxes": dict(ctx.fluxes),
         "events": list(ctx.events),
     }
@@ -141,5 +181,6 @@ def step_state(state: dict[str, Any], *, dt_seconds: int, registry: PluginRegist
     if ctx.fluxes:
         budget["fluxes"] = dict(ctx.fluxes)
     budget["ledger"] = {"steps": ledger.get("steps"), "totals": ledger.get("totals", {})}
+    budget["context"] = {"skippedPlugins": skipped, "degradedPlugins": degraded}
     out.setdefault("provenance", {})["budget"] = budget
     return out

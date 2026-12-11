@@ -32,22 +32,47 @@ def _get(state, layer, fid):
     return obj.get("data") if isinstance(obj, dict) else None
 
 
+def _shape(g):
+    if not isinstance(g, (list, tuple)) or not g or not isinstance(g[0], (list, tuple)):
+        return (0, 0)
+    return (len(g), len(g[0]))
+
+
+def _checked(ctx, value, field, ny, nx):
+    """Return a 2D input only when it matches the driving grid; else report why."""
+    if value is None:
+        return None
+    vy, vx = _shape(value)
+    if vy == 0 or vx == 0:
+        ctx.degrade("empty-grid", field=field, expected=[ny, nx], actual=[vy, vx], action="ignored")
+        return None
+    if (vy, vx) != (ny, nx):
+        ctx.degrade("shape-mismatch", field=field, expected=[ny, nx], actual=[vy, vx], action="ignored")
+        return None
+    return value
+
+
 def step(ctx):
     st = ctx.state
     temp = _get(st, "initial", "atmosphere.surface_temp_c")
     if temp is None:
+        ctx.skip("missing-input", field="initial.atmosphere.surface_temp_c")
         return
-    snow_rate = _get(st, "diagnostic", "atmosphere.precipitation_snow_mm_day")
-    swe = _get(st, "initial", "cryosphere.snow_swe_m")
-    ocean = _get(st, "static", "ocean_mask")
+    ny, nx = _shape(temp)
+    if ny == 0 or nx == 0:
+        ctx.skip("empty-grid", field="initial.atmosphere.surface_temp_c", actual=[ny, nx])
+        return
 
     melt_factor = float(getattr(ctx, "params", PARAMETERS).get("melt_mm_day_per_c", 3.0))
     freeze_c = float(getattr(ctx, "params", PARAMETERS).get("freeze_threshold_c", 0.0))
     max_swe_m = float(getattr(ctx, "params", PARAMETERS).get("max_swe_m", 50.0))
     dt_days = max(1e-9, float(getattr(ctx, "dt_seconds", 86400)) / 86400.0)
 
-    ny = len(temp)
-    nx = len(temp[0]) if ny else 0
+    snow_rate = _checked(ctx, _get(st, "diagnostic", "atmosphere.precipitation_snow_mm_day"),
+                         "diagnostic.atmosphere.precipitation_snow_mm_day", ny, nx)
+    swe = _checked(ctx, _get(st, "initial", "cryosphere.snow_swe_m"),
+                   "initial.cryosphere.snow_swe_m", ny, nx)
+    ocean = _checked(ctx, _get(st, "static", "ocean_mask"), "static.ocean_mask", ny, nx)
     out = []
     melt_out = []
     total_snow = 0.0

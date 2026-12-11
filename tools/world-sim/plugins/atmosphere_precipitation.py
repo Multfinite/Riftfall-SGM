@@ -36,9 +36,23 @@ def _get(s, l, f):
 
 
 def _shape(g):
-    if not isinstance(g, list) or not g or not isinstance(g[0], list):
+    if not isinstance(g, (list, tuple)) or not g or not isinstance(g[0], (list, tuple)):
         return (0, 0)
     return (len(g), len(g[0]))
+
+
+def _checked(ctx, value, field, ny, nx):
+    """Return a 2D input only when it matches the driving grid; else report why."""
+    if value is None:
+        return None
+    vy, vx = _shape(value)
+    if vy == 0 or vx == 0:
+        ctx.degrade("empty-grid", field=field, expected=[ny, nx], actual=[vy, vx], action="ignored")
+        return None
+    if (vy, vx) != (ny, nx):
+        ctx.degrade("shape-mismatch", field=field, expected=[ny, nx], actual=[vy, vx], action="ignored")
+        return None
+    return value
 
 
 def _to_cell_grid(elev, grid):
@@ -59,25 +73,33 @@ def _to_cell_grid(elev, grid):
 def step(ctx):
     st = ctx.state
     c = _get(st, "initial", "atmosphere.cloud_fraction")
-    t = _get(st, "initial", "atmosphere.surface_temp_c")
-    u = _get(st, "initial", "atmosphere.wind_u_ms")
-    v = _get(st, "initial", "atmosphere.wind_v_ms")
-    elev = _get(st, "static", "elevation_m")
     if c is None:
+        ctx.skip("missing-input", field="initial.atmosphere.cloud_fraction")
         return
     grid = st.get("grid") or {}
-    ny = len(c); nx = len(c[0]) if ny else 0
-    if ny == 0 or nx == 0:
+    cy, cx = _shape(c)
+    if cy == 0 or cx == 0:
+        ctx.skip("empty-grid", field="initial.atmosphere.cloud_fraction", actual=[cy, cx])
         return
-    if t is not None and _shape(t) != (ny, nx):
-        t = None
+    ny, nx = cy, cx
+    t = _checked(ctx, _get(st, "initial", "atmosphere.surface_temp_c"),
+                 "initial.atmosphere.surface_temp_c", ny, nx)
+    u = _checked(ctx, _get(st, "initial", "atmosphere.wind_u_ms"),
+                 "initial.atmosphere.wind_u_ms", ny, nx)
+    v = _checked(ctx, _get(st, "initial", "atmosphere.wind_v_ms"),
+                 "initial.atmosphere.wind_v_ms", ny, nx)
+    elev = _get(st, "static", "elevation_m")
+    if elev is not None:
+        ey, ex = _shape(elev)
+        gny = int(grid.get("ny") or 0); gnx = int(grid.get("nx") or 0)
+        cell_aligned = bool(gny and gnx and ey == gny + 1 and ex == gnx + 1)
+        expected = [gny + 1, gnx + 1] if cell_aligned else [ny, nx]
+        if (ey, ex) != tuple(expected):
+            reason = "empty-grid" if (ey == 0 or ex == 0) else "shape-mismatch"
+            ctx.degrade(reason, field="static.elevation_m", expected=expected,
+                        actual=[ey, ex], action="ignored")
+            elev = None
     elev_c = _to_cell_grid(elev, grid) if elev is not None else None
-    if elev_c is not None and _shape(elev_c) != (ny, nx):
-        elev_c = None
-    if u is not None and _shape(u) != (ny, nx):
-        u = None
-    if v is not None and _shape(v) != (ny, nx):
-        v = None
 
     params = getattr(ctx, "params", PARAMETERS)
     base_mm_day = float(params.get("base_mm_day", 5.0))

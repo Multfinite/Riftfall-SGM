@@ -55,3 +55,15 @@ python -m worldsim --state state.t000000.json --out out/ --steps 100 \
 
 ## Плагинные явления
 См. `docs/contracts/phenomenon-plugin-system.md`.
+
+### Диагностика пропусков и деградированных входов
+Плагин, который не может примениться (поле из `READS` отсутствует или его сетка пуста),
+вызывает `ctx.skip(reason, **details)` и сразу возвращается из `step`/`init_state`.
+Если опциональное поле есть, но его сетка не совпадает с ведущей, плагин вызывает
+`ctx.degrade(...)` и продолжает с умалчиваемым значением — это не молчаливый no-op.
+Коды причин: `missing-input`, `empty-grid`, `shape-mismatch`.
+
+Записи попадают в `provenance.lastTick.plugins` (`status`, `reason`, `skipEvents`,
+`degradedInputs`), а сводка — в `provenance.lastTick.skipped/degraded` и
+`provenance.budget.context.skippedPlugins/degradedPlugins`.
+

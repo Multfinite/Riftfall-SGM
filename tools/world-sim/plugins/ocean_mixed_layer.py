@@ -22,15 +22,40 @@ def _get(state, layer, fid):
     return obj.get("data") if isinstance(obj, dict) else None
 
 
+def _shape(g):
+    if not isinstance(g, (list, tuple)) or not g or not isinstance(g[0], (list, tuple)):
+        return (0, 0)
+    return (len(g), len(g[0]))
+
+
+def _checked(ctx, value, field, ny, nx):
+    """Return a 2D input only when it matches the driving grid; else report why."""
+    if value is None:
+        return None
+    vy, vx = _shape(value)
+    if vy == 0 or vx == 0:
+        ctx.degrade("empty-grid", field=field, expected=[ny, nx], actual=[vy, vx], action="ignored")
+        return None
+    if (vy, vx) != (ny, nx):
+        ctx.degrade("shape-mismatch", field=field, expected=[ny, nx], actual=[vy, vx], action="ignored")
+        return None
+    return value
+
+
 def step(ctx):
     st = ctx.state
-    sst = _get(st, "initial", "ocean.sst_c")
     tair = _get(st, "initial", "atmosphere.surface_temp_c")
-    ocean = _get(st, "static", "ocean_mask")
-    forcing = _get(st, "diagnostic", "energy.solar_forcing_wm2")
     if tair is None:
+        ctx.skip("missing-input", field="initial.atmosphere.surface_temp_c")
         return
-    ny = len(tair); nx = len(tair[0]) if ny else 0
+    ny, nx = _shape(tair)
+    if ny == 0 or nx == 0:
+        ctx.skip("empty-grid", field="initial.atmosphere.surface_temp_c", actual=[ny, nx])
+        return
+    sst = _checked(ctx, _get(st, "initial", "ocean.sst_c"), "initial.ocean.sst_c", ny, nx)
+    ocean = _checked(ctx, _get(st, "static", "ocean_mask"), "static.ocean_mask", ny, nx)
+    forcing = _checked(ctx, _get(st, "diagnostic", "energy.solar_forcing_wm2"),
+                       "diagnostic.energy.solar_forcing_wm2", ny, nx)
     relax = float(ctx.params.get("relaxation", 0.02))
     out = []
     for j in range(ny):
