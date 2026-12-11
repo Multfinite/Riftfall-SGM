@@ -8,6 +8,298 @@ import numpy as np
 
 SCHEMA = "planet.state/1"
 
+# ── каркас геополей (W1-G1V1) ────────────────────────────────────────────────
+# Источники: docs/contracts/geology-data-contract.md v0.2.0 [А],
+# docs/contracts/planet-state-contract.md v0.2.0 [А],
+# docs/plans/geology-foundation-plan.md §3.4 G1.0 [И/Г].
+#
+# [А] Q3: возраст/время геоистории — uint64 СЕКУНД геологической эпохи.
+# 0 = нет данных / точка отсчёта. Это НЕ Ma и НЕ функция от meta.dtSeconds
+# (dtSeconds — шаг симуляции, а не геологическое время).
+GEO_TIME_UNITS = "s"
+GEO_TIME_DTYPE = "uint64"
+GEO_TIME_ZERO = 0
+GEO_RECORD_SCHEMA = "planet.geology/record/1"
+
+# [А] Q6: полные таксономии + `other`/`undefined`; код 0 = undefined/unknown.
+BOUNDARY_TYPE_NAMES = [
+    "undefined", "divergent", "convergent", "subduction", "collision",
+    "transform", "passive", "fracture_zone", "triple_junction",
+    "intraplate", "accretionary", "back_arc", "other",
+]
+FAULT_TYPE_NAMES = [
+    "unknown", "normal", "reverse", "thrust", "strike_slip",
+    "strike_slip_normal", "strike_slip_reverse", "oblique", "detachment",
+    "listric", "transform_fault", "other",
+]
+BASIN_TYPE_NAMES = [
+    "unknown", "ocean", "lake", "rift", "foreland", "intracratonic",
+    "flexural", "depression", "other",
+]
+CRUST_TYPE_NAMES = ["oceanic", "continental", "mixed"]
+PROVINCE_TYPE_NAMES = ["undifferentiated", "craton", "terrane", "other"]
+SEISMIC_NAMES = ["none", "low", "moderate", "high", "very_high"]
+LITHOLOGY_NAMES = [
+    "unknown", "igneous", "sedimentary", "metamorphic", "unconsolidated",
+    "water", "ice",
+]
+ORE_CLASS_NAMES = ["unknown", "barren", "low", "moderate", "high", "very_high", "other"]
+RESOURCE_KIND_NAMES = [
+    "unknown", "metallic_ore", "industrial_mineral", "energy_resource",
+    "water_resource", "biomass", "carbon", "other",
+]
+DEPOSIT_CLASS_NAMES = [
+    "unknown", "magmatic", "sedex", "skarn", "porphyry", "placer",
+    "evaporite", "banded_iron", "laterite", "hydrothermal", "sedimentary",
+    "other",
+]
+
+# [А] Q5/Q6/Q9/Q3: пояснения прокси и единиц для provenance состояния t=0.
+GEO_PROXY_NOTES = {
+    "plateId": "t0 placeholder: single global plate id=1 until plate-history bake-at-gen (I2.1); 0=unassigned",
+    "crustType": "proxy from water mask: 0=oceanic, 1=continental (mixed reserved for G2.1)",
+    "crustAge": "uint64 geological seconds, 0=no data/epoch; NOT Ma and NOT derived from meta.dtSeconds",
+    "provinceType": "t0 placeholder: 0=undifferentiated province (terrane/craton reserved for G2.1)",
+    "boundaryType": "t0 placeholder: 0=undefined; GEN convergent|divergent|transform mapping reserved for G2.2 [А] Q6",
+    "strainRate": "t0 zero proxy (1/s); derived from boundary closing rate in G2.2",
+    "faultDensity": "t0 zero proxy (km/km2); derived from fault segments in G2.2",
+    "basins": "t0 zero placeholder: basin_id=0 means no basin; subsidence/sediment/lake_basin reserved for G2.3",
+    "heatFlow": "constant 0.09 W/m2 geothermal baseline proxy (energy_volcanic_forcing)",
+    "drainage": "t0 placeholders: river_mask=0, lake_id=0, empty river_network; routing reserved for G2.5",
+    "resources": "generic extensible resources.* placeholder: enum contains other/unknown; real ores are plugin examples only [А] Q5",
+}
+GEO_UNIT_NOTES = {
+    "crustAge": GEO_TIME_UNITS,
+    "strainRate": "1/s",
+    "faultDensity": "km/km2",
+    "heatFlow": "W/m2",
+    "sedimentThickness": "m",
+    "orePotential": "1",
+}
+GEO_ALIASES = {
+    "lithosphere.ore_class": "resources.ore_class",
+    "lithosphere.ore_potential": "resources.ore_potential",
+    "lithosphere.ore_deposit_class": "resources.deposit_class",
+    "lithosphere.ore_confidence": "resources.confidence",
+    "ore.enrichment_proxy": "resources.ore_potential",
+    "hydrology.river_discharge_m3s": "hydrosphere.river_discharge_m3s",
+    "hydrology.lake_level_m": "hydrosphere.lake_level_m",
+    "groundwater_m": "hydrosphere.groundwater_m",
+    "seismic.hazard_proxy": "lithosphere.seismic_potential",
+    "ocean_basin_id": "lithosphere.basin_id",
+    "lake_basin_id": "lithosphere.basin_id",
+    "plate_history": "lithosphere.plate_history_ref",
+}
+
+
+def _geo_legend(names: list[str]) -> dict[str, str]:
+    return {str(i): name for i, name in enumerate(names)}
+
+
+def boundary_type_code(gen_kind: str, crust_a: str | None = None,
+                       crust_b: str | None = None, *, has_slip: bool = True) -> int:
+    """[А] Q6: обязательный маппинг GEN `_boundary_kind` → код канона §5.2.
+
+    GEN (`field.py`) даёт `convergent|divergent|transform` [И]. Уточнения по
+    коре/смещению — [Г] Q6: ocean/continent → `subduction`, continent/continent
+    → `collision`, transform без смещения → `fracture_zone`. Неизвестное
+    значение → `other`; `undefined` зарезервирован за отсутствием границы.
+    """
+    kind = str(gen_kind or "").strip().lower()
+    if kind == "convergent":
+        if crust_a == "continental" and crust_b == "continental":
+            name = "collision"
+        elif "oceanic" in (crust_a, crust_b):
+            name = "subduction"
+        else:
+            name = "convergent"
+    elif kind == "divergent":
+        # ridge/rift — уточнение плагина [Г] Q6; канон §5.2 хранит `divergent`.
+        name = "divergent"
+    elif kind == "transform":
+        name = "transform" if has_slip else "fracture_zone"
+    elif kind in BOUNDARY_TYPE_NAMES:
+        name = kind
+    else:
+        name = "other"
+    return BOUNDARY_TYPE_NAMES.index(name)
+
+
+def _geo_grid(ny: int, nx: int, value: Any, dtype: Any) -> list:
+    """Cell-сетка [ny][nx] без NaN/Inf (G2/G14)."""
+    return np.full((ny, nx), value, dtype=dtype).tolist()
+
+
+def _geo_field(*, kind: str, units: str, data: Any, tier: str, **extra: Any) -> dict:
+    """Карточка геополя: kind/units/data обязательны (G2), tier обязателен (G3)."""
+    obj = {"kind": kind, "units": units, "data": data, "layout": "cell",
+           "tier": tier, "source": extra.pop("source", "generated"),
+           "proxy": bool(extra.pop("proxy", True))}
+    obj.update(extra)
+    return obj
+
+
+def build_geology_scaffold(*, ny: int, nx: int, water: Any = None) -> dict[str, dict[str, dict]]:
+    """Минимально валидные geo/water/resource-заглушки для `t=0` [Г].
+
+    Все растровые поля — cell `[ny][nx]`; таблицы пустые или содержат по одному
+    placeholder-объекту, чтобы ссылки `*Id` разрешались (G5).
+    Реальные значения приходят в волнах G2.x; здесь только каркас по
+    контрактным ID из geology-data-contract.md §4/§5.
+    """
+    crust = np.full((ny, nx), 1, dtype=np.uint8)  # 1 = continental (default)
+    if water is not None:
+        w = np.asarray(water)
+        if w.shape == (ny, nx):
+            crust = np.where(w > 0, 0, 1).astype(np.uint8)  # 0 = oceanic
+    u8_zero = _geo_grid(ny, nx, 0, np.uint8)
+    u64_zero = _geo_grid(ny, nx, GEO_TIME_ZERO, np.uint64)
+    f32_zero = _geo_grid(ny, nx, 0.0, np.float32)
+    heat = _geo_grid(ny, nx, 0.09, np.float32)  # базовый geothermal proxy
+
+    plates_table = [{
+        "recordId": "plate:1", "recordSchema": GEO_RECORD_SCHEMA, "type": "plate",
+        "plateId": 1, "crust": "continental",
+        "poleLat": 0.0, "poleLon": 0.0, "omegaDegMy": 0.0,
+        "crustAgeS": GEO_TIME_ZERO, "ageUnit": GEO_TIME_UNITS,
+        "proxy": True, "source": "generated", "producer": "lithosphere.plates@0.1.0",
+    }]
+
+    return {
+        "static": {
+            "lithosphere.plate_id": _geo_field(
+                kind="mask", units="code", data=_geo_grid(ny, nx, 1, np.uint8),
+                tier="must", producer="lithosphere.plates@0.1.0",
+                legend={"0": "unassigned", "1": "single global plate (placeholder)"}),
+            "lithosphere.crust_type": _geo_field(
+                kind="mask", units="code", data=crust.tolist(), tier="must",
+                producer="lithosphere.plates@0.1.0",
+                legend=_geo_legend(CRUST_TYPE_NAMES)),
+            "lithosphere.crust_age_s": _geo_field(
+                kind="scalar", units=GEO_TIME_UNITS, data=u64_zero, tier="must",
+                producer="lithosphere.plates@0.1.0", dtype=GEO_TIME_DTYPE,
+                zero=GEO_TIME_ZERO,
+                note="uint64 geological epoch seconds; 0=no data; NOT Ma; NOT dtSeconds"),
+            "lithosphere.province_type": _geo_field(
+                kind="mask", units="code", data=u8_zero, tier="should",
+                producer="lithosphere.plates@0.1.0",
+                legend=_geo_legend(PROVINCE_TYPE_NAMES)),
+            "lithosphere.plates": _geo_field(
+                kind="table", units="1", data=plates_table, tier="must",
+                producer="lithosphere.plates@0.1.0", recordSchema=GEO_RECORD_SCHEMA,
+                appendOnly=False),
+            "lithosphere.basin_id": _geo_field(
+                kind="mask", units="code", data=u8_zero, tier="must",
+                producer="lithosphere.basins@0.1.0", legend={"0": "no basin"}),
+            "lithosphere.basin_type": _geo_field(
+                kind="mask", units="code", data=u8_zero, tier="must",
+                producer="lithosphere.basins@0.1.0",
+                legend=_geo_legend(BASIN_TYPE_NAMES)),
+            "lithosphere.fault_id": _geo_field(
+                kind="mask", units="code", data=u8_zero, tier="must",
+                producer="lithosphere.faults@0.1.0", legend={"0": "no fault"}),
+            "lithosphere.fault_type": _geo_field(
+                kind="mask", units="code", data=u8_zero, tier="must",
+                producer="lithosphere.faults@0.1.0",
+                legend=_geo_legend(FAULT_TYPE_NAMES)),
+            "hydrosphere.river_mask": _geo_field(
+                kind="mask", units="code", data=u8_zero, tier="must",
+                producer="hydrosphere.rivers@0.1.0", legend={"0": "no river", "1": "river"}),
+            "hydrosphere.river_width_m": _geo_field(
+                kind="scalar", units="m", data=f32_zero, tier="must",
+                producer="hydrosphere.rivers@0.1.0"),
+            "hydrosphere.lake_id": _geo_field(
+                kind="mask", units="code", data=u8_zero, tier="must",
+                producer="hydrosphere.rivers@0.1.0", legend={"0": "no lake"}),
+            "hydrosphere.river_network": _geo_field(
+                kind="table", units="1", data=[], tier="must", proxy=False,
+                producer="hydrosphere.rivers@0.1.0",
+                recordSchema=GEO_RECORD_SCHEMA, appendOnly=False),
+            "lithosphere.boundaries": _geo_field(
+                kind="table", units="1", data=[], tier="must", proxy=False,
+                producer="lithosphere.boundaries@0.1.0",
+                recordSchema=GEO_RECORD_SCHEMA, appendOnly=False),
+        },
+        "initial": {
+            "lithosphere.sediment_thickness_m": _geo_field(
+                kind="scalar", units="m", data=f32_zero, tier="must",
+                producer="lithosphere.basins@0.1.0"),
+            "lithosphere.basin_subsidence_rate_mm_yr": _geo_field(
+                kind="scalar", units="mm/year", data=f32_zero, tier="must",
+                producer="lithosphere.basins@0.1.0"),
+            "lithosphere.fault_slip_rate_mm_yr": _geo_field(
+                kind="scalar", units="mm/year", data=f32_zero, tier="must",
+                producer="lithosphere.faults@0.1.0"),
+            "energy.heat_flow_wm2": _geo_field(
+                kind="scalar", units="W/m2", data=heat, tier="must",
+                producer="energy.heat_flow@0.1.0"),
+            "hydrosphere.lake_level_m": _geo_field(
+                kind="scalar", units="m", data=f32_zero, tier="must",
+                producer="hydrosphere.rivers@0.1.0", proxy=False),
+            "hydrosphere.river_discharge_m3s": _geo_field(
+                kind="scalar", units="m3/s", data=f32_zero, tier="should",
+                producer="hydrosphere.rivers@0.1.0"),
+            "hydrosphere.river_depth_m": _geo_field(
+                kind="scalar", units="m", data=f32_zero, tier="should",
+                producer="hydrosphere.rivers@0.1.0"),
+        },
+        "diagnostic": {
+            "lithosphere.boundary_type": _geo_field(
+                kind="mask", units="code", data=u8_zero, tier="must",
+                producer="lithosphere.boundaries@0.1.0",
+                legend=_geo_legend(BOUNDARY_TYPE_NAMES)),
+            "lithosphere.strain_rate": _geo_field(
+                kind="scalar", units="1/s", data=f32_zero, tier="must",
+                producer="lithosphere.boundaries@0.1.0"),
+            "lithosphere.fault_density": _geo_field(
+                kind="scalar", units="km/km2", data=f32_zero, tier="must",
+                producer="lithosphere.faults@0.1.0"),
+            "lithosphere.seismic_potential": _geo_field(
+                kind="mask", units="code", data=u8_zero, tier="must",
+                producer="lithosphere.seismicity@0.1.0",
+                legend=_geo_legend(SEISMIC_NAMES)),
+            "lithosphere.lithology_class": _geo_field(
+                kind="mask", units="code", data=u8_zero, tier="must",
+                producer="lithosphere.lithology@0.1.0",
+                legend=_geo_legend(LITHOLOGY_NAMES)),
+            "resources.ore_class": _geo_field(
+                kind="mask", units="code", data=u8_zero, tier="must",
+                producer="resources.ore@0.1.0",
+                legend=_geo_legend(ORE_CLASS_NAMES),
+                aliasOf="lithosphere.ore_class"),
+            "resources.ore_potential": _geo_field(
+                kind="scalar", units="1", data=f32_zero, tier="must",
+                producer="resources.ore@0.1.0",
+                aliasOf="lithosphere.ore_potential"),
+            "resources.resource_kind": _geo_field(
+                kind="mask", units="code", data=u8_zero, tier="should",
+                producer="resources.ore@0.1.0",
+                legend=_geo_legend(RESOURCE_KIND_NAMES)),
+            "resources.deposit_class": _geo_field(
+                kind="mask", units="code", data=u8_zero, tier="should",
+                producer="resources.ore@0.1.0",
+                legend=_geo_legend(DEPOSIT_CLASS_NAMES),
+                aliasOf="lithosphere.ore_deposit_class"),
+            "resources.confidence": _geo_field(
+                kind="scalar", units="1", data=f32_zero, tier="should",
+                producer="resources.ore@0.1.0",
+                aliasOf="lithosphere.ore_confidence"),
+        },
+        "event": {
+            "lithosphere.seismic_event": _geo_field(
+                kind="table", units="1", data=[], tier="must", source="derived",
+                producer="lithosphere.seismicity@0.1.0",
+                recordSchema=GEO_RECORD_SCHEMA, appendOnly=True),
+        },
+        "history": {
+            "lithosphere.plate_history_ref": _geo_field(
+                kind="table", units="1", data=[], tier="must", source="imported",
+                proxy=False, producer="plate-history-importer@0.1.0",
+                recordSchema=GEO_RECORD_SCHEMA, appendOnly=True,
+                interpolation="static"),  # [А] Q7/G16: кадров нет → static, не nearest
+        },
+    }
+
 
 def _arr2(a: Any) -> list:
     if isinstance(a, np.ndarray):
@@ -189,6 +481,23 @@ def build_t0_state(*, seed: int, epoch: str, params: Any, field: list[list[float
             },
         },
     }
+    # W1-G1V1: аддитивный каркас геополей (Q1) по контрактным ID из T2 §4/§5.
+    # Placeholder'ы минимально валидны: cell-сетка [ny][nx], tier, units,
+    # proxy/provenance, пустые append-only таблицы event/history.
+    for layer_name, fields in build_geology_scaffold(ny=ny, nx=nx, water=water).items():
+        state["layers"].setdefault(layer_name, {}).update(fields)
+    provenance = state["provenance"]
+    provenance["proxy"].update(GEO_PROXY_NOTES)
+    provenance["units"].update(GEO_UNIT_NOTES)
+    provenance["aliases"] = dict(GEO_ALIASES)
+    provenance["externalRefs"] = []  # история плит не импортирована (T2 §4.8)
+    provenance["geologicalTime"] = {
+        "unit": GEO_TIME_UNITS,
+        "dtype": GEO_TIME_DTYPE,
+        "zero": GEO_TIME_ZERO,
+        "note": "geological epoch seconds; not Ma; independent of meta.dtSeconds",
+    }
+
     if mask is not None:
         state["layers"]["static"]["lake_mask"] = {"kind": "mask", "units": "1", "data": _u8_grid(mask)}
     return state

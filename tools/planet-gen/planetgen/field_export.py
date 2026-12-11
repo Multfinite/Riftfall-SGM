@@ -165,13 +165,105 @@ FIELD_REGISTRY: list[dict] = [
      "source": "SURFACE_CORRECTIONS", "scope": "always"},
     {"fieldId": "spin.velocity", "kind": "vector", "units": "m/s",
      "source": "VELOCITY", "scope": "always"},
+    # ── W1-G1V1 / [А] Q9: гео- и водные срезы planet.field/1 ────────────────
+    # Источник значений — карточки planet.state/1 (stateLayer/stateField).
+    # `scope: "always"` — по T2 §8.1; остальные — `--export-fields all`.
+    {"fieldId": "geo.plate_id", "kind": "scalar", "units": "code",
+     "source": "STATE:lithosphere.plate_id", "scope": "always",
+     "stateLayer": "static", "stateField": "lithosphere.plate_id", "proxy": True},
+    {"fieldId": "geo.seismic_potential", "kind": "scalar", "units": "code",
+     "source": "STATE:lithosphere.seismic_potential", "scope": "always",
+     "stateLayer": "diagnostic", "stateField": "lithosphere.seismic_potential", "proxy": True},
+    {"fieldId": "geo.boundary_type", "kind": "scalar", "units": "code",
+     "source": "STATE:lithosphere.boundary_type", "scope": "all",
+     "stateLayer": "diagnostic", "stateField": "lithosphere.boundary_type", "proxy": True},
+    {"fieldId": "geo.crust_type", "kind": "scalar", "units": "code",
+     "source": "STATE:lithosphere.crust_type", "scope": "all",
+     "stateLayer": "static", "stateField": "lithosphere.crust_type", "proxy": True},
+    {"fieldId": "geo.crust_age_s", "kind": "scalar", "units": "s",
+     "source": "STATE:lithosphere.crust_age_s", "scope": "all",
+     "stateLayer": "static", "stateField": "lithosphere.crust_age_s", "proxy": True,
+     "precisionNote": "canonical uint64 seconds live in planet.state/1; slice is a float32 view"},
+    {"fieldId": "geo.province_type", "kind": "scalar", "units": "code",
+     "source": "STATE:lithosphere.province_type", "scope": "all",
+     "stateLayer": "static", "stateField": "lithosphere.province_type", "proxy": True},
+    {"fieldId": "geo.strain_rate", "kind": "scalar", "units": "1/s",
+     "source": "STATE:lithosphere.strain_rate", "scope": "all",
+     "stateLayer": "diagnostic", "stateField": "lithosphere.strain_rate", "proxy": True},
+    {"fieldId": "geo.fault_density", "kind": "scalar", "units": "km/km2",
+     "source": "STATE:lithosphere.fault_density", "scope": "all",
+     "stateLayer": "diagnostic", "stateField": "lithosphere.fault_density", "proxy": True},
+    {"fieldId": "geo.basin_id", "kind": "scalar", "units": "code",
+     "source": "STATE:lithosphere.basin_id", "scope": "all",
+     "stateLayer": "static", "stateField": "lithosphere.basin_id", "proxy": True},
+    {"fieldId": "geo.basin_type", "kind": "scalar", "units": "code",
+     "source": "STATE:lithosphere.basin_type", "scope": "all",
+     "stateLayer": "static", "stateField": "lithosphere.basin_type", "proxy": True},
+    {"fieldId": "geo.sediment_thickness_m", "kind": "scalar", "units": "m",
+     "source": "STATE:lithosphere.sediment_thickness_m", "scope": "all",
+     "stateLayer": "initial", "stateField": "lithosphere.sediment_thickness_m", "proxy": True},
+    {"fieldId": "geo.heat_flow", "kind": "scalar", "units": "W/m2",
+     "source": "STATE:energy.heat_flow_wm2", "scope": "all",
+     "stateLayer": "initial", "stateField": "energy.heat_flow_wm2", "proxy": True},
+    {"fieldId": "geo.lithology_class", "kind": "scalar", "units": "code",
+     "source": "STATE:lithosphere.lithology_class", "scope": "all",
+     "stateLayer": "diagnostic", "stateField": "lithosphere.lithology_class", "proxy": True},
+    {"fieldId": "geo.ore_class", "kind": "scalar", "units": "code",
+     "source": "STATE:resources.ore_class", "scope": "all",
+     "stateLayer": "diagnostic", "stateField": "resources.ore_class", "proxy": True},
+    {"fieldId": "geo.ore_potential", "kind": "scalar", "units": "1",
+     "source": "STATE:resources.ore_potential", "scope": "all",
+     "stateLayer": "diagnostic", "stateField": "resources.ore_potential", "proxy": True},
+    {"fieldId": "water.river_mask", "kind": "scalar", "units": "code",
+     "source": "STATE:hydrosphere.river_mask", "scope": "all",
+     "stateLayer": "static", "stateField": "hydrosphere.river_mask", "proxy": True},
+    {"fieldId": "water.lake_id", "kind": "scalar", "units": "code",
+     "source": "STATE:hydrosphere.lake_id", "scope": "all",
+     "stateLayer": "static", "stateField": "hydrosphere.lake_id", "proxy": True},
+    {"fieldId": "water.river_discharge_m3s", "kind": "scalar", "units": "m3/s",
+     "source": "STATE:hydrosphere.river_discharge_m3s", "scope": "all",
+     "stateLayer": "initial", "stateField": "hydrosphere.river_discharge_m3s", "proxy": True},
 ]
+
+# [А] Q9/Q5: обратная совместимость — старые state/записи-алиасы резолвятся
+# в канонический fieldId реестра. В select_field_ids алиасы не попадают.
+FIELD_ALIASES = {
+    "lithosphere.plate_id": "geo.plate_id",
+    "lithosphere.crust_type": "geo.crust_type",
+    "lithosphere.crust_age_s": "geo.crust_age_s",
+    "lithosphere.province_type": "geo.province_type",
+    "lithosphere.boundary_type": "geo.boundary_type",
+    "lithosphere.strain_rate": "geo.strain_rate",
+    "lithosphere.fault_density": "geo.fault_density",
+    "lithosphere.basin_id": "geo.basin_id",
+    "lithosphere.basin_type": "geo.basin_type",
+    "lithosphere.sediment_thickness_m": "geo.sediment_thickness_m",
+    "lithosphere.seismic_potential": "geo.seismic_potential",
+    "lithosphere.lithology_class": "geo.lithology_class",
+    "lithosphere.ore_class": "geo.ore_class",
+    "lithosphere.ore_potential": "geo.ore_potential",
+    "ore.enrichment_proxy": "geo.ore_potential",
+    "energy.heat_flow_wm2": "geo.heat_flow",
+    "hydrosphere.river_mask": "water.river_mask",
+    "hydrosphere.lake_id": "water.lake_id",
+    "hydrology.river_discharge_m3s": "water.river_discharge_m3s",
+}
+
+GEO_FIELD_IDS = frozenset(
+    entry["fieldId"] for entry in FIELD_REGISTRY if "stateField" in entry
+)
+
+
+def canonical_field_id(field_id: str) -> str:
+    """Канонический fieldId по реестру; алиас Q5/Q9 резолвится, неизвестный — остаётся."""
+    return FIELD_ALIASES.get(field_id, field_id)
 
 
 def registry_entry(field_id: str) -> dict:
     """Запись реестра §3; неизвестный fieldId — ошибка (F4), не тихий пропуск."""
+    canonical = canonical_field_id(field_id)
     for entry in FIELD_REGISTRY:
-        if entry["fieldId"] == field_id:
+        if entry["fieldId"] == canonical:
             return entry
     raise ValueError(f"unknown fieldId: {field_id!r}; зарегистрированы: "
                      f"{', '.join(e['fieldId'] for e in FIELD_REGISTRY)}")
@@ -196,12 +288,16 @@ class FieldContext:
     """Входные данные экспорта поля из прогона конвейера."""
 
     def __init__(self, climate: dict, params, field, seed: int,
-                 rng_algorithm: str = "pcg32"):
+                 rng_algorithm: str = "pcg32", state: dict | None = None):
         self.climate = climate
         self.params = params
         self.field = field
         self.seed = int(seed)
         self.rng_algorithm = rng_algorithm
+        # W1-G1V1: опциональный planet.state/1 — источник geo/water срезов.
+        # Без state (старые вызовы/partial-контекст) используется нулевая
+        # cell-заглушка, что явно отмечено proxy в provenance документа.
+        self.state = state
         self.nx, self.ny = int(climate["nx"]), int(climate["ny"])
         self.height_m = climate["height_m"]
         self.water = climate["is_water"]
@@ -272,9 +368,32 @@ def _spin_velocity_pair(ctx: FieldContext) -> tuple[np.ndarray, np.ndarray]:
     return u, v
 
 
+def _state_grid(ctx: FieldContext, field_id: str) -> np.ndarray:
+    """Значения геосреза из planet.state/1; без state — нулевая cell-заглушка.
+
+    Форма state-поля обязана совпадать с сеткой (ny, nx); расхождение — честная
+    ошибка (G14), а не тихий silent-resize.
+    """
+    entry = registry_entry(field_id)
+    if ctx.state:
+        layer = str(entry.get("stateLayer", "static"))
+        state_field = str(entry.get("stateField", ""))
+        obj = (ctx.state.get("layers", {}).get(layer, {}) or {}).get(state_field)
+        if isinstance(obj, dict) and obj.get("data") is not None:
+            array = np.asarray(obj["data"], dtype=float)
+            if array.shape != (ctx.ny, ctx.nx):
+                raise ValueError(
+                    f"field_export: {state_field} в state имеет форму {array.shape}, "
+                    f"ожидалась ({ctx.ny}, {ctx.nx})")
+            return array
+    return np.zeros((ctx.ny, ctx.nx), dtype=float)
+
+
 def _field_source(ctx: FieldContext, field_id: str) -> tuple[str, object]:
     """Возвращает (kind, значения): скаляр — ndarray (ny, nx), вектор — (u, v)."""
     climate = ctx.climate or {}
+    if field_id in GEO_FIELD_IDS:
+        return "scalar", _state_grid(ctx, field_id)
     if field_id == "relief.height":
         return "scalar", np.asarray(ctx.height_m, dtype=float)
     if field_id == "water.mask":
@@ -425,6 +544,21 @@ def build_field_document(ctx: FieldContext, field_id: str) -> dict:
     else:
         u, v = values
         data = {VECTOR_U_KEY: _to_grid(u, ny, nx), VECTOR_V_KEY: _to_grid(v, ny, nx)}
+    provenance = {
+        "seed": ctx.seed_text,
+        "rng": ctx.rng_algorithm,
+        "climateVersion": CLIMATE_VERSION,
+        "producer": PRODUCER,
+        "inputsDigest": ctx.inputs_digest,
+        "epoch": ctx.epoch,
+    }
+    if field_id in GEO_FIELD_IDS:
+        # [А] Q9/Q5/Q3: связываем срез с каноническим полем state и его прокси.
+        provenance["stateField"] = entry["stateField"]
+        provenance["stateLayer"] = entry["stateLayer"]
+        provenance["proxy"] = bool(entry.get("proxy", True))
+        if entry.get("precisionNote"):
+            provenance["precisionNote"] = entry["precisionNote"]
     return {
         "schema": FIELD_SCHEMA,
         "fieldId": field_id,
@@ -440,14 +574,7 @@ def build_field_document(ctx: FieldContext, field_id: str) -> dict:
         "units": entry["units"],
         "dtype": DTYPE,
         "precision": PRECISION,
-        "provenance": {
-            "seed": ctx.seed_text,
-            "rng": ctx.rng_algorithm,
-            "climateVersion": CLIMATE_VERSION,
-            "producer": PRODUCER,
-            "inputsDigest": ctx.inputs_digest,
-            "epoch": ctx.epoch,
-        },
+        "provenance": provenance,
         "data": data,
     }
 
@@ -513,6 +640,9 @@ def export_field_documents(ctx: FieldContext, selection: str) -> list[tuple[str,
 
 def _field_is_ready(ctx: FieldContext, field_id: str) -> bool:
     """Проверяет, есть ли в контексте данные для поля (для eager-экспорта)."""
+    if field_id in GEO_FIELD_IDS:
+        # t=0-заглушка всегда определена на сетке (ny, nx).
+        return True
     c = ctx.climate or {}
     if field_id == "relief.height":
         return ctx.height_m is not None

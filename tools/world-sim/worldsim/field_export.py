@@ -8,6 +8,11 @@ import math
 
 SCHEMA = "planet.field/1"
 
+# Only the three 2D-grid classes are globe slices. [А] Q1/Q4: `event`/`history`
+# are append-only record tables, not fields; they must be ignored here even
+# when present in planet.state/1, so export/stitch never trips over them.
+GRID_LAYERS = ("static", "initial", "diagnostic")
+
 
 def _is_num(x: Any) -> bool:
     return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(float(x))
@@ -91,7 +96,7 @@ def export_state_fields(state: dict[str, Any], out_dir: str | Path, *, t: int, d
         "fields": [],
     }
     cache: dict[tuple[str, str], list[list[float]]] = {}
-    for layer_name in ("static", "initial", "diagnostic"):
+    for layer_name in GRID_LAYERS:
         layer = layers.get(layer_name, {})
         if not isinstance(layer, dict):
             continue

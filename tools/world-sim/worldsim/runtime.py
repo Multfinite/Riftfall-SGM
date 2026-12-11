@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import dataclass, field
 from typing import Any
@@ -7,6 +8,11 @@ from typing import Any
 from .plugins import PHASE_SIM_TICK, PluginRegistry, PluginSpec
 from .state import SCHEMA
 from .budgets import budget_report
+
+# [А] Q1/Q4: event/history are additive layer classes. The canonical event
+# store is layers.event.*; provenance.lastTick.events is only a debug mirror.
+EVENT_LAYER = "event"
+DEFAULT_EVENT_FIELD = "sim.event"
 
 
 @dataclass
@@ -43,6 +49,56 @@ class SimulationContext:
     def degrade(self, reason: str, **details: Any) -> None:
         """Report an ignored empty/mismatched input while still applying."""
         self._record_input("degraded", reason, details)
+
+
+def _events_digest(records: list[dict[str, Any]]) -> str:
+    """Stable checksum over canonical event records (provenance/determinism)."""
+    payload = json.dumps(records, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return "sha256:" + hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def publish_events(ctx: SimulationContext, *, t: int | None = None) -> list[dict[str, Any]]:
+    """Fold ctx.events into the canonical append-only layers.event.* store.
+
+    [А] Q4: layers.event.* is canonical; provenance.lastTick.events is only a
+    debug mirror/index. Records are normalized to the record shape, assigned a
+    deterministic recordId and deduplicated by recordId, so repeat ticks stay
+    append-only and the mirror cannot drift from the canonical store.
+
+    Returns the canonical records published on this tick (for the mirror).
+    An empty ctx.events is a no-op: states without events are left untouched.
+    """
+    if not ctx.events:
+        return []
+    rec_t = int(t if t is not None else ctx.t)
+    layer = ctx.state.setdefault("layers", {}).setdefault(EVENT_LAYER, {})
+    published: list[dict[str, Any]] = []
+    for idx, raw in enumerate(ctx.events):
+        if not isinstance(raw, dict):
+            continue
+        rec = dict(raw)
+        field_id = str(rec.pop("fieldId", None) or DEFAULT_EVENT_FIELD)
+        rec.setdefault("recordSchema", "planet.geology/record/1")
+        rec.setdefault("recordId", f"{field_id}:t{rec_t:09d}:{idx:04d}")
+        rec.setdefault("t", rec_t)
+        rec.setdefault("dtSeconds", ctx.dt_seconds)
+        rec.setdefault("proxy", True)
+        rec.setdefault("source", "derived")
+        field = layer.setdefault(field_id, {
+            "kind": "table",
+            "units": "1",
+            "appendOnly": True,
+            "recordSchema": "planet.geology/record/1",
+            "data": [],
+        })
+        data = field.get("data")
+        if not isinstance(data, list):
+            data = field["data"] = []
+        if any(isinstance(e, dict) and e.get("recordId") == rec["recordId"] for e in data):
+            continue
+        data.append(rec)
+        published.append(rec)
+    return published
 
 
 def detect_write_conflicts(plugins: list[PluginSpec]) -> list[dict[str, Any]]:
@@ -196,6 +252,9 @@ def step_state(state: dict[str, Any], *, dt_seconds: int, registry: PluginRegist
     plugins = registry.list(phase=PHASE_SIM_TICK) if registry else []
     run_plugins(ctx, plugins, phase=PHASE_SIM_TICK, strict=strict)
     new_t = t + int(dt_seconds)
+    # [А] Q4: publish the event bus into the canonical layers.event.* store
+    # before the debug mirror is written.
+    canonical_events = publish_events(ctx, t=new_t)
     meta["t"] = new_t
     meta["dtSeconds"] = int(dt_seconds)
     meta["producer"] = "worldsim"
@@ -216,7 +275,10 @@ def step_state(state: dict[str, Any], *, dt_seconds: int, registry: PluginRegist
         "skipped": skipped,
         "degraded": degraded,
         "fluxes": dict(ctx.fluxes),
-        "events": list(ctx.events),
+        # Mirror/index of the canonical layers.event.* records (never a second
+        # source of truth): same records, plus a checksum for G10 [А] Q4.
+        "events": [dict(e) for e in canonical_events],
+        "eventsDigest": _events_digest(canonical_events),
     }
     budget = budget_report(out, t=new_t, dt_seconds=int(dt_seconds), prev_state=prev)
     if ctx.fluxes:

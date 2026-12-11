@@ -94,6 +94,43 @@ source: "Решение владельца 07.12.2026: «векторные по
 | `currents.tAnomaly` | scalar | degC | OCEAN (t_anomaly) | always |
 | `spin.velocity` | vector | m/s | velocity (v = ω×r) | always |
 
+### 3.1 Гео- и водные срезы `planet.field/1` (W1-G1V1, Q9)
+
+Реестр расширен аддитивно по `docs/contracts/geology-data-contract.md §8.1` [А] Q9.
+Значения читаются из карточек `planet.state/1` (`stateLayer`/`stateField` в записи
+реестра); при отсутствии `state` в `FieldContext` экспортируется нулевая cell-заглушка
+с `provenance.proxy = true`. Канонические uint64-секунды `crust_age_s` живут в state;
+срез — float32-представление (`provenance.precisionNote`).
+
+| fieldId | kind | units | Источник в state | Срез |
+| --- | --- | --- | --- | --- |
+| `geo.plate_id` | scalar | code | `lithosphere.plate_id` (`static`) | always |
+| `geo.seismic_potential` | scalar | code | `lithosphere.seismic_potential` (`diagnostic`) | always |
+| `geo.boundary_type` | scalar | code | `lithosphere.boundary_type` (`diagnostic`) | `all` |
+| `geo.crust_type` | scalar | code | `lithosphere.crust_type` (`static`) | `all` |
+| `geo.crust_age_s` | scalar | s | `lithosphere.crust_age_s` (`static`, uint64) | `all` |
+| `geo.province_type` | scalar | code | `lithosphere.province_type` (`static`) | `all` |
+| `geo.strain_rate` | scalar | 1/s | `lithosphere.strain_rate` (`diagnostic`) | `all` |
+| `geo.fault_density` | scalar | km/km2 | `lithosphere.fault_density` (`diagnostic`) | `all` |
+| `geo.basin_id` | scalar | code | `lithosphere.basin_id` (`static`) | `all` |
+| `geo.basin_type` | scalar | code | `lithosphere.basin_type` (`static`) | `all` |
+| `geo.sediment_thickness_m` | scalar | m | `lithosphere.sediment_thickness_m` (`initial`) | `all` |
+| `geo.heat_flow` | scalar | W/m2 | `energy.heat_flow_wm2` (`initial`) | `all` |
+| `geo.lithology_class` | scalar | code | `lithosphere.lithology_class` (`diagnostic`) | `all` |
+| `geo.ore_class` | scalar | code | `resources.ore_class` (`diagnostic`) | `all` |
+| `geo.ore_potential` | scalar | 1 | `resources.ore_potential` (`diagnostic`) | `all` |
+| `water.river_mask` | scalar | code | `hydrosphere.river_mask` (`static`) | `all` |
+| `water.lake_id` | scalar | code | `hydrosphere.lake_id` (`static`) | `all` |
+| `water.river_discharge_m3s` | scalar | m3/s | `hydrosphere.river_discharge_m3s` (`initial`) | `all` |
+
+Алиасы (обратная совместимость, [А] Q5/Q9): `lithosphere.ore_class` →
+`geo.ore_class`, `lithosphere.ore_potential`/`ore.enrichment_proxy` →
+`geo.ore_potential`, `energy.heat_flow_wm2` → `geo.heat_flow`,
+`hydrosphere.river_mask` → `water.river_mask`,
+`hydrology.river_discharge_m3s` → `water.river_discharge_m3s`.
+`registry_entry()` резолвит алиас; `select_field_ids()` работает только с
+каноническими id, дублей нет. Старые id не переименованы.
+
 Месячные срезы по умолчанию не экспортируются (×12 к объёму, Q-SW-118);
 включаются флагом. Реестр расширяется записью в этот раздел — код не источник.
 
@@ -121,8 +158,8 @@ source: "Решение владельца 07.12.2026: «векторные по
 | --- | --- |
 | Одно скалярное поле (repr) | ≈ 2,5–4 МБ |
 | Векторное поле (u+v) | ≈ 5–8 МБ |
-| Годовой набор по умолчанию (13 позиций §3) | ≈ 30–45 МБ |
-| С `all` (+ 24 месячных) | ≈ 150–220 МБ |
+| Годовой набор по умолчанию (13 позиций §3 + 2 геопозиции §3.1) | ≈ 35–50 МБ |
+| С `all` (+ 24 месячных и гео/водные срезы §3.1) | ≈ 155–240 МБ |
 
 JSON выбран осознанно (решение владельца): обмен без бинарных зависимостей;
 рост размера против f32-бинарника ~×3–4 принят как плата за текстовость.
