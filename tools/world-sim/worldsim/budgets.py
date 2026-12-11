@@ -51,7 +51,7 @@ def budget_report(state: dict[str, Any], *, t: int, dt_seconds: int, prev_state:
         ("surface.albedo", 0.0, 1.0),
         ("ocean.salinity_psu", 0.0, 60.0),
         ("hydrology.soil_moisture_m", 0.0, 10.0),
-        ("atmosphere.precipitable_water_mm", 0.0, 200.0),
+        ("atmosphere.precipitable_water_mm", 0.0, 350.0),  # warn-only; planetgen proxy can exceed Earth-like 90mm
         ("cryosphere.snow_swe_m", 0.0, 100.0),
     ]:
         vals = _get_vals(state, fid)
