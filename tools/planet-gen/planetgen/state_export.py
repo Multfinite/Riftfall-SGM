@@ -68,6 +68,7 @@ def build_t0_state(*, seed: int, epoch: str, params: Any, field: list[list[float
         if t_month is not None:
             t_annual = np.asarray(t_month, dtype=np.float32).mean(axis=0)
     albedo = _nonempty(climate.get("albedo"))
+    albedo_proxy = False
     if albedo is None:
         albedo = _nonempty(climate.get("albedo_annual"))
     if albedo is None:
@@ -76,6 +77,7 @@ def build_t0_state(*, seed: int, epoch: str, params: Any, field: list[list[float
             w = np.asarray(water)
             t = np.asarray(t_annual, dtype=np.float32)
             albedo = np.where(w > 0, np.where(t <= -2.0, 0.6, 0.06), 0.2).astype(np.float32)
+            albedo_proxy = True
     moist = climate.get("moisture") or {}
     cloud = _nonempty(moist.get("cloudiness"))
     if cloud is None:
@@ -158,7 +160,7 @@ def build_t0_state(*, seed: int, epoch: str, params: Any, field: list[list[float
                 "hydrology.soil_moisture_m": {"kind": "scalar", "units": "m", "data": _f32_grid(soil) if soil is not None else [], "proxy": True},
             },
             "diagnostic": {
-                "surface.albedo": {"kind": "scalar", "units": "1", "data": _f32_grid(albedo) if albedo is not None else []},
+                "surface.albedo": {"kind": "scalar", "units": "1", "data": _f32_grid(albedo) if albedo is not None else [], "proxy": bool(albedo_proxy)},
                 "atmosphere.precipitation_mm_year": {"kind": "scalar", "units": "mm/year", "data": _f32_grid(p_ann) if p_ann is not None else []},
                 "atmosphere.evaporation_mm_year": {"kind": "scalar", "units": "mm/year", "data": _f32_grid(e_ann) if e_ann is not None else []},
             },
@@ -167,8 +169,24 @@ def build_t0_state(*, seed: int, epoch: str, params: Any, field: list[list[float
             "generator": "planetgen",
             "epoch": epoch,
             "paramsSchema": "planet.params/3",
+            "source": "t0-state-export",
             "plugins": report.get("pluginSummaries", []),
             "budgets": report.get("budgets", {}),
+            "proxy": {
+                "soilMoisture": "initialized-from-precip-minus-evap-proxy",
+                "seaIce": "initialized-from-sst-threshold",
+                "oceanMixedLayer": "fixed-depth-proxy",
+                "wind": "geostrophic-from-pressure-proxy",
+                "albedo": "derived-water-ice-temp-proxy" if albedo_proxy else "from-climate",
+            },
+            "units": {
+                "temperature": "C",
+                "precipitation": "mm/year",
+                "evaporation": "mm/year",
+                "wind": "m/s",
+                "salinity": "psu",
+                "elevation": "m",
+            },
         },
     }
     if mask is not None:
