@@ -29,3 +29,8 @@
 | D3.6 | Evap proxy fallback | evap не null при temp grid |
 | D3.7 | Тесты | test_drainage зелон (все реки, lake, budget) |
 | D3.8 | Contract sync | docs/plans + краткая нота в geology contract |
+
+## Опциональные TODO (не в объёме follow-up 3)
+
+- TODO-OPT-1: Non-hydrostatic CFD/горноволновой решатель вместо proxy blocking + GWD. Опция; делать только по отдельному решению владельца [А].
+- TODO-OPT-2: Калибровка width/depth/volume proxy по реальным данным или переход на гидравлику (Manning). Опция; делать только по отдельному решению владельца [А].
