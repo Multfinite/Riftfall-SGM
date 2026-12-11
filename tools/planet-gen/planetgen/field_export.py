@@ -641,8 +641,10 @@ def export_field_documents(ctx: FieldContext, selection: str) -> list[tuple[str,
 def _field_is_ready(ctx: FieldContext, field_id: str) -> bool:
     """Проверяет, есть ли в контексте данные для поля (для eager-экспорта)."""
     if field_id in GEO_FIELD_IDS:
-        # t=0-заглушка всегда определена на сетке (ny, nx).
-        return True
+        # W2-GEN: geo/water-срезы строятся из t0_state; до его появления
+        # (export-on-ready на стадии source/climate) откладываем их в финальный
+        # экспорт, чтобы не записать нулевые заглушки вместо реальных полей.
+        return ctx.state is not None
     c = ctx.climate or {}
     if field_id == "relief.height":
         return ctx.height_m is not None

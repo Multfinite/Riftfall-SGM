@@ -934,42 +934,20 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
         report["overlays"] = write_overlays(maps, report.get("seed", "?"),
                                             report.get("rng", "?"),
                                             extra=climate_layers)
-        # Экспорт климатических полей (planet.field/1): после конвейера, до cache.pkl.
-        # `none` — без экспорта, но блок `fields` в отчёте фиксирует выбранный набор.
-        fields_block: list[dict] = []
-        if export_fields and export_fields != "none":
-            ctx = field_export.FieldContext(
-                climate, params, field, seed, rng_algorithm=algorithm)
-            written: list[dict] = []
-            if export_on_ready and '_ready_written' in locals() and _ready_written:
-                # remaining layers ready after climate; export them now
-                written.extend(field_export.export_ready_fields(ctx, export_fields, maps_dir=maps, fmt=field_format, already_written=_ready_written))
-                # include already-exported early layers in report (deterministic order)
-                for field_id in field_export.select_field_ids(export_fields):
-                    filename = field_export.field_filename(field_id, ctx.epoch, field_format)
-                    fpath = maps / field_export.FIELD_DIRECTORY / filename
-                    if fpath.exists() and not any(w.get('fieldId') == field_id for w in written):
-                        from .overlays import _sha256_file as _sha
-                        written.append({"fieldId": field_id, "file": f"maps/{field_export.FIELD_DIRECTORY}/{filename}",
-                                        "bytes": fpath.stat().st_size, "sha256": _sha(fpath)})
-                _order = {fid: i for i, fid in enumerate(field_export.select_field_ids(export_fields))}
-                written.sort(key=lambda e: _order.get(e.get('fieldId'), 10**9))
-            else:
-                for field_id, doc in field_export.export_field_documents(ctx, export_fields):
-                    filename = field_export.field_filename(field_id, ctx.epoch, field_format)
-                    entry = field_export.write_field_document(
-                        maps / field_export.FIELD_DIRECTORY / filename, doc, field_format)
-                    written.append(entry)
-            fields_block = field_export.build_fields_block(written)
-        report["fields"] = fields_block
-
         # GEN-0 / C0: стартовое состояние мира (t=0) + бюджетный отчёт.
+        # Строим state ДО экспорта срезов: geo/water-поля planet.field/1 читают
+        # реальные значения из t0_state через FieldContext.state (W2-GEN).
         from . import state_export as _state_export
         from . import phenomenon_plugins as _phenom
         budget_report = _state_export.build_budget_report(climate=climate, t=0, dt_seconds=86400)
         report["budgets"] = budget_report
         epoch = f"{seed:#x}@c1"
-        t0_state = _state_export.build_t0_state(seed=seed, epoch=epoch, params=params, field=field, climate=climate, report=report, mask=mask)
+        t0_state = _state_export.build_t0_state(
+            seed=seed, epoch=epoch, params=params, field=field,
+            climate=climate, report=report, mask=mask,
+            plates=plates, lakes=lakes, rivers=rivers,
+            labels=extras.get("labels") if isinstance(extras, dict) else None,
+        )
         # Явления/процессы начальных условий через плагинную регистрацию (GEN-0).
         phenom_registry = _phenom.PhenomenonRegistry()
         phenom_dir = Path(__file__).resolve().parents[1] / "phenomenon_plugins"
@@ -993,6 +971,38 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
         (out_dir / "budget-report.json").write_text(json.dumps(budget_report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
         report["state"] = {"schema": t0_state.get("schema"), "file": "state.t000000.json", "t": 0}
         report["budgetReportFile"] = "budget-report.json"
+
+        # Экспорт климатических/гео полей (planet.field/1): после t=0 state, до cache.pkl.
+        # `none` — без экспорта, но блок `fields` в отчёте фиксирует выбранный набор.
+        fields_block: list[dict] = []
+        if export_fields and export_fields != "none":
+            # [А] Q9: state передаётся в контекст — срезы geo.*/water.* несут
+            # реальные значения плит/границ/гидрологии из построенного t0_state.
+            ctx = field_export.FieldContext(
+                climate, params, field, seed, rng_algorithm=algorithm,
+                state=t0_state)
+            written: list[dict] = []
+            if export_on_ready and '_ready_written' in locals() and _ready_written:
+                # remaining layers ready after climate; export them now (geo — уже с state)
+                written.extend(field_export.export_ready_fields(ctx, export_fields, maps_dir=maps, fmt=field_format, already_written=_ready_written))
+                # include already-exported early layers in report (deterministic order)
+                for field_id in field_export.select_field_ids(export_fields):
+                    filename = field_export.field_filename(field_id, ctx.epoch, field_format)
+                    fpath = maps / field_export.FIELD_DIRECTORY / filename
+                    if fpath.exists() and not any(w.get('fieldId') == field_id for w in written):
+                        from .overlays import _sha256_file as _sha
+                        written.append({"fieldId": field_id, "file": f"maps/{field_export.FIELD_DIRECTORY}/{filename}",
+                                        "bytes": fpath.stat().st_size, "sha256": _sha(fpath)})
+                _order = {fid: i for i, fid in enumerate(field_export.select_field_ids(export_fields))}
+                written.sort(key=lambda e: _order.get(e.get('fieldId'), 10**9))
+            else:
+                for field_id, doc in field_export.export_field_documents(ctx, export_fields):
+                    filename = field_export.field_filename(field_id, ctx.epoch, field_format)
+                    entry = field_export.write_field_document(
+                        maps / field_export.FIELD_DIRECTORY / filename, doc, field_format)
+                    written.append(entry)
+            fields_block = field_export.build_fields_block(written)
+        report["fields"] = fields_block
 
         # Полный манифест данных запуска: параметры + диагностика + перечень всех экспортированных слоёв.
         run_manifest = {
@@ -1109,25 +1119,15 @@ def export_only(out_dir: Path, *, source_dir: Path, export_fields: str,
     seed = src["seed"]
     rng_algorithm = src["rng_algorithm"]
 
-    ctx = field_export.FieldContext(climate, params, field, seed,
-                                    rng_algorithm=rng_algorithm)
-    written: list[dict] = []
-    for field_id, doc in field_export.export_field_documents(ctx, export_fields):
-        filename = field_export.field_filename(field_id, ctx.epoch, field_format)
-        entry = field_export.write_field_document(
-            maps / field_export.FIELD_DIRECTORY / filename, doc, field_format)
-        written.append(entry)
-    fields_block = field_export.build_fields_block(written)
-
     # Минимальный report: фиксируем источник и экспорт. Полный climate report
-    # не пересчитывается (export-only).
+    # не пересчитывается (export-only). создаём до build_t0_state.
     report = {
         "seed": f"{seed:#x}",
         "rng": rng_algorithm,
         "params": params.to_dict(),
         "exportOnly": True,
         "sourceCacheDir": str(source_dir),
-        "fields": fields_block,
+        "fields": [],
     }
     # Если есть исходный report — переносим полезные метаданные без пересчёта.
     src_report = src.get("report")
@@ -1138,12 +1138,16 @@ def export_only(out_dir: Path, *, source_dir: Path, export_fields: str,
                 report[key] = src_report[key]
 
     # GEN-0 / C0: state t=0 + budget report можно собрать из cache без пересчёта.
+    # Строим state ДО экспорта срезов и передаём его в FieldContext (W2-GEN).
     from . import state_export as _state_export
     from . import phenomenon_plugins as _phenom
     budget_report = _state_export.build_budget_report(climate=climate, t=0, dt_seconds=86400)
     report["budgets"] = budget_report
     epoch = f"{seed:#x}@c1"
-    t0_state = _state_export.build_t0_state(seed=seed, epoch=epoch, params=params, field=field, climate=climate, report=report)
+    cache = src.get("cache") if isinstance(src.get("cache"), dict) else {}
+    t0_state = _state_export.build_t0_state(
+        seed=seed, epoch=epoch, params=params, field=field, climate=climate,
+        report=report, mask=cache.get("mask"), labels=cache.get("labels"))
     phenom_registry = _phenom.PhenomenonRegistry()
     phenom_dir = Path(__file__).resolve().parents[1] / "phenomenon_plugins"
     try:
@@ -1165,6 +1169,19 @@ def export_only(out_dir: Path, *, source_dir: Path, export_fields: str,
     (out_dir / "state.latest.json").write_text(state_path.read_text(encoding="utf-8"), encoding="utf-8", newline="\n")
     report["state"] = {"schema": t0_state.get("schema"), "file": "state.t000000.json", "t": 0}
     report["budgetReportFile"] = "budget-report.json"
+
+    # Экспорт полей после построения state: geo.*/water.* получают реальные
+    # значения из t0_state через FieldContext.state.
+    ctx = field_export.FieldContext(climate, params, field, seed,
+                                    rng_algorithm=rng_algorithm, state=t0_state)
+    written: list[dict] = []
+    for field_id, doc in field_export.export_field_documents(ctx, export_fields):
+        filename = field_export.field_filename(field_id, ctx.epoch, field_format)
+        entry = field_export.write_field_document(
+            maps / field_export.FIELD_DIRECTORY / filename, doc, field_format)
+        written.append(entry)
+    fields_block = field_export.build_fields_block(written)
+    report["fields"] = fields_block
 
     # Полный манифест данных запуска (все данные запуска + перечень экспортированных слоёв).
     run_manifest = {

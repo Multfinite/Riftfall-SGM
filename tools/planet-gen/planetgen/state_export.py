@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +21,14 @@ GEO_TIME_UNITS = "s"
 GEO_TIME_DTYPE = "uint64"
 GEO_TIME_ZERO = 0
 GEO_RECORD_SCHEMA = "planet.geology/record/1"
+
+# [Г] Перевод псевдовозраста `Plate.age` (0..1, plates.py) в uint64-секунды
+# геооси. 1 Ga = 1e9 лет × 365,25 сут/год × 86400 с/сут = 31_557_600_000_000_000 с.
+# Это календарная оценка, НЕ решение владельца: владелец [А] Q3 зафиксировал
+# только единицу (s, uint64, 0=no data); сам коэффициент помечен [Г] и должен
+# быть записан в provenance (G7). Не путать с meta.dtSeconds (шаг SIM).
+AGE_SCALE_S = 31_557_600_000_000_000
+SECONDS_PER_YEAR = 31_557_600
 
 # [А] Q6: полные таксономии + `other`/`undefined`; код 0 = undefined/unknown.
 BOUNDARY_TYPE_NAMES = [
@@ -56,16 +65,17 @@ DEPOSIT_CLASS_NAMES = [
 
 # [А] Q5/Q6/Q9/Q3: пояснения прокси и единиц для provenance состояния t=0.
 GEO_PROXY_NOTES = {
-    "plateId": "t0 placeholder: single global plate id=1 until plate-history bake-at-gen (I2.1); 0=unassigned",
-    "crustType": "proxy from water mask: 0=oceanic, 1=continental (mixed reserved for G2.1)",
-    "crustAge": "uint64 geological seconds, 0=no data/epoch; NOT Ma and NOT derived from meta.dtSeconds",
-    "provinceType": "t0 placeholder: 0=undifferentiated province (terrane/craton reserved for G2.1)",
-    "boundaryType": "t0 placeholder: 0=undefined; GEN convergent|divergent|transform mapping reserved for G2.2 [А] Q6",
-    "strainRate": "t0 zero proxy (1/s); derived from boundary closing rate in G2.2",
-    "faultDensity": "t0 zero proxy (km/km2); derived from fault segments in G2.2",
-    "basins": "t0 zero placeholder: basin_id=0 means no basin; subsidence/sediment/lake_basin reserved for G2.3",
+    "plateId": "plate_id grid from GEN plate labels/nearest seed (plates.py); 0=unassigned; single-plate fallback when plates are not supplied",
+    "crustType": "from Plate.crust of the owning plate (oceanic/continental/mixed); water-mask proxy 0/1 when plates are not supplied",
+    "crustAge": "uint64 geological seconds = round(Plate.age * AGE_SCALE_S); 0=no data/epoch; NOT Ma and NOT derived from meta.dtSeconds",
+    "ageScale": "[Г] AGE_SCALE_S = 31557600000000000 s per unit Plate.age (1 Ga = 1e9 a × 365.25 d × 86400 s); calendar estimate, not an owner decision [А] Q3",
+    "provinceType": "proxy from owning plate crust: oceanic -> undifferentiated(0), continental -> craton(1), mixed -> other(3); terrane reserved for G2.1",
+    "boundaryType": "GEN _boundary_kind (field.py) convergent|divergent|transform mapped to canon by boundary_type_code() [А] Q6; 0=undefined away from a plate boundary",
+    "strainRate": "proxy |relative normal velocity| [mm/yr] converted to m/s and divided by cell width [1/s] at plate boundaries; 0 elsewhere",
+    "faultDensity": "proxy 1/cell_width_km [km/km2] on transform/convergent boundary cells; 0 elsewhere; full fault segments reserved for G2.2",
+    "basins": "proxy: ocean cells -> ocean basin(1), hydro lake cells -> lake basins(2..N); sediment thickness proxy = lake depth (level-bottom); ids resolve to the lake/plate inputs",
     "heatFlow": "constant 0.09 W/m2 geothermal baseline proxy (energy_volcanic_forcing)",
-    "drainage": "t0 placeholders: river_mask=0, lake_id=0, empty river_network; routing reserved for G2.5",
+    "drainage": "from hydro results: lake cells/cells and river chains (priority-flood -> lakes -> directions -> rivers); width/depth/discharge are catchment proxies; routing reserved for G2.5",
     "resources": "generic extensible resources.* placeholder: enum contains other/unknown; real ores are plugin examples only [А] Q5",
 }
 GEO_UNIT_NOTES = {
@@ -125,6 +135,295 @@ def boundary_type_code(gen_kind: str, crust_a: str | None = None,
     return BOUNDARY_TYPE_NAMES.index(name)
 
 
+def _grid_or(value: Any, default: Any) -> Any:
+    """Готовая cell-сетка или заглушка; numpy → list (JSON-сериализуемо)."""
+    if value is None:
+        return default
+    if isinstance(value, np.ndarray):
+        return value.tolist()
+    if isinstance(value, (list, tuple)):
+        return list(value)
+    return default
+
+
+def _resample_labels(labels: Any, ny: int, nx: int) -> np.ndarray | None:
+    """Ближайшая выборка карты меток плит в cell-сетку (ny, nx).
+
+    `extras["labels"]` из `field.build_field` задана на `fine_grid`, который
+    может отличаться от сетки state; resize менял бы геометрию границ, поэтому
+    берём ближайшую ячейку по индексу (детерминированно, без интерполяции).
+    """
+    if labels is None:
+        return None
+    arr = np.asarray(labels)
+    if arr.ndim != 2 or arr.size == 0:
+        return None
+    ly, lx = arr.shape
+    rows = np.minimum((np.arange(ny) * ly // ny).astype(int), ly - 1)
+    cols = np.minimum((np.arange(nx) * lx // nx).astype(int), lx - 1)
+    return np.asarray(arr[np.ix_(rows, cols)], dtype=np.int64)
+
+
+def _unit_vectors(ny: int, nx: int) -> np.ndarray:
+    """Единые векторы центров cell-ячеек в базисе plates/field (Z-вверх)."""
+    lat = np.radians(90.0 - 180.0 * (np.arange(ny) + 0.5) / ny)
+    lon = np.radians(-180.0 + 360.0 * (np.arange(nx) + 0.5) / nx)
+    return np.stack([
+        np.cos(lat)[:, None] * np.cos(lon)[None, :],
+        np.cos(lat)[:, None] * np.sin(lon)[None, :],
+        np.sin(lat)[:, None] * np.ones((1, nx)),
+    ], axis=-1)
+
+
+def _nearest_plate_index(plates: list, ny: int, nx: int) -> np.ndarray:
+    """Индекс ближайшей плиты по `dot + weight`, как в `plates._label_grid`.
+
+    Векторизовано по строкам: для реальной сетки 720×360 и ~100 плит это
+    ~26 млн операций в C вместо чистого Python-цикла по всем парам.
+    """
+    from .field import _unit  # локальный импорт: state_export не импортирует field наверх
+
+    seeds = np.asarray([_unit(90.0 - p.seed_point[1], p.seed_point[0] - 180.0)
+                        for p in plates], dtype=float)
+    weights = np.asarray([float(getattr(p, "weight", 0.0) or 0.0)
+                          for p in plates], dtype=float)
+    vecs = _unit_vectors(ny, nx)
+    out = np.zeros((ny, nx), dtype=np.int64)
+    for j in range(ny):
+        out[j] = np.argmax(vecs[j] @ seeds.T + weights, axis=1)
+    return out
+
+
+def _plate_geo_inputs(*, plates: Any, labels: Any,
+                      ny: int, nx: int, params: Any) -> dict[str, Any]:
+    """Реальные плиточные/тектонические прокси из plates.py + field.py [И].
+
+    Возвращает только те ключи, которые удалось вычислить; остальное остаётся
+    каркасной заглушкой `build_geology_scaffold`. Границы считаются по тем же
+    `_boundary_kind`/`PlateMotion`, что и рельеф, поэтому типы согласованы с
+    гененрируемым полем высот.
+    """
+    result: dict[str, Any] = {}
+    plate_list = [p for p in (plates or []) if p is not None]
+    index: np.ndarray | None = None
+    if labels is not None:
+        candidate = _resample_labels(labels, ny, nx)
+        if candidate is not None and (not plate_list or int(candidate.max()) < len(plate_list)):
+            index = np.clip(candidate, 0, max(0, len(plate_list) - 1)) if plate_list else candidate
+    if index is None and plate_list:
+        index = _nearest_plate_index(plate_list, ny, nx)
+    if index is None:
+        return result
+
+    index = np.clip(index, 0, 255).astype(np.int64)
+    result["plate_id"] = (index + 1).astype(np.uint8)
+    if not plate_list:
+        return result
+
+    crusts = [str(getattr(p, "crust", "mixed")).lower() for p in plate_list]
+    crust_code = {"oceanic": 0, "continental": 1, "mixed": 2}
+    by_plate = np.asarray([crust_code.get(c, 2) for c in crusts], dtype=np.uint8)
+    result["crust_type"] = by_plate[index]
+    # [А] Q3 + [Г] AGE_SCALE_S: псевдовозраст → uint64-секунды геооси.
+    ages = np.asarray([max(0.0, float(getattr(p, "age", 0.0) or 0.0))
+                       for p in plate_list], dtype=float)
+    result["crust_age_s"] = np.rint(ages[index] * float(AGE_SCALE_S)).astype(np.uint64)
+    # Простой детерминированный прокси провинции по коре владеющей плиты.
+    province = np.asarray(
+        [0 if c == "oceanic" else 1 if c == "continental" else 3 for c in crusts],
+        dtype=np.uint8)
+    result["province_type"] = province[index]
+
+    plates_table = []
+    for p in plate_list[:255]:
+        pid = int(getattr(p, "plate_id", 0) or 0)
+        age_s = int(round(max(0.0, float(getattr(p, "age", 0.0) or 0.0)) * float(AGE_SCALE_S)))
+        plates_table.append({
+            "recordId": f"plate:{pid}", "recordSchema": GEO_RECORD_SCHEMA,
+            "type": "plate", "plateId": pid,
+            "crust": getattr(p, "crust", "mixed"),
+            "poleLat": round(float(getattr(p, "pole_lat", 0.0)), 3),
+            "poleLon": round(float(getattr(p, "pole_lon", 0.0)), 3),
+            "omegaDegMy": round(float(getattr(p, "omega_deg_my", 0.0)), 3),
+            "crustAgeS": age_s, "ageUnit": GEO_TIME_UNITS,
+            "proxy": True, "source": "generated", "producer": "lithosphere.plates@0.1.0",
+        })
+    if plates_table:
+        result["plates_table"] = plates_table
+
+    # ── границы/деформации по field.py (PlateMotion + _boundary_kind) ────────
+    try:
+        from .field import PlateMotion, _boundary_kind, _unit
+    except Exception:  # pragma: no cover - field.py всегда есть в пакете
+        return result
+    radius_m = float(getattr(params, "planet_radius_km", 9556.5) or 9556.5) * 1000.0
+    motions = [PlateMotion(p, radius_m) for p in plate_list]
+    seeds = [np.asarray(_unit(90.0 - p.seed_point[1], p.seed_point[0] - 180.0), dtype=float)
+             for p in plate_list]
+    vecs = _unit_vectors(ny, nx)
+    cell_width_m = math.pi * radius_m / max(1, ny)
+    cell_width_km = max(1e-6, cell_width_m / 1000.0)
+    boundary_type = np.zeros((ny, nx), dtype=np.uint8)
+    strain_rate = np.zeros((ny, nx), dtype=np.float32)
+    fault_density = np.zeros((ny, nx), dtype=np.float32)
+    fault_id = np.zeros((ny, nx), dtype=np.uint8)
+    fault_type = np.zeros((ny, nx), dtype=np.uint8)
+    slip_rate = np.zeros((ny, nx), dtype=np.float32)
+    fault_type_code = {
+        "convergent": FAULT_TYPE_NAMES.index("thrust"),
+        "divergent": FAULT_TYPE_NAMES.index("normal"),
+        "transform": FAULT_TYPE_NAMES.index("strike_slip"),
+    }
+    transform_fault_code = FAULT_TYPE_NAMES.index("transform_fault")
+    for j in range(ny):
+        for i in range(nx):
+            here = int(index[j, i])
+            neighbours = [int(index[j, (i + 1) % nx])]
+            if j + 1 < ny:
+                neighbours.append(int(index[j + 1, i]))
+            r = (float(vecs[j, i, 0]), float(vecs[j, i, 1]), float(vecs[j, i, 2]))
+            for other in neighbours:
+                if other == here:
+                    continue
+                try:
+                    kind, approach = _boundary_kind(
+                        motions[here], motions[other], r, seeds[here], seeds[other])
+                except Exception:
+                    continue
+                kind = str(kind)
+                has_slip = abs(approach) >= 5.0
+                code = boundary_type_code(kind, crusts[here], crusts[other], has_slip=has_slip)
+                if code > 0 and code > int(boundary_type[j, i]):
+                    boundary_type[j, i] = code
+                    fault_id[j, i] = min(255, code)
+                    if kind in fault_type_code:
+                        fault_type[j, i] = fault_type_code[kind]
+                        if kind == "transform" and not has_slip:
+                            fault_type[j, i] = transform_fault_code
+                strain = abs(approach) * 1e-3 / float(SECONDS_PER_YEAR) / cell_width_m
+                if strain > float(strain_rate[j, i]):
+                    strain_rate[j, i] = strain
+                if code > 0 and 1.0 / cell_width_km > float(fault_density[j, i]):
+                    fault_density[j, i] = 1.0 / cell_width_km
+                if abs(approach) > abs(float(slip_rate[j, i])):
+                    slip_rate[j, i] = approach
+    # Справочник fault_id → тип/скорость, чтобы ссылки static.fault_id не висели (G5).
+    faults_table = []
+    for code in sorted({int(v) for v in fault_id.flat if v > 0}):
+        same = slip_rate[fault_id == code]
+        faults_table.append({
+            "recordId": f"fault:{code}", "recordSchema": GEO_RECORD_SCHEMA,
+            "type": "fault", "faultId": code,
+            "faultType": FAULT_TYPE_NAMES[int(fault_type[fault_id == code][0])],
+            "boundaryId": 0,
+            "slipRateMmYr": round(float(same[np.argmax(np.abs(same))]), 3) if same.size else 0.0,
+            "proxy": True, "source": "generated", "producer": "lithosphere.faults@0.1.0",
+        })
+
+    result.update({
+        "boundary_type": boundary_type,
+        "strain_rate": strain_rate,
+        "fault_density": fault_density,
+        "fault_id": fault_id,
+        "fault_type": fault_type,
+        "fault_slip_rate": slip_rate,
+        "faults_table": faults_table,
+    })
+    return result
+
+
+def _hydro_geo_inputs(*, lakes: Any, rivers: Any, mask: Any,
+                      ny: int, nx: int, params: Any) -> dict[str, Any]:
+    """Настоящие озёра/реки из hydro.py: mask → lake_id → river_network [И].
+
+    Порядок расчёта в GEN сохраняется (priority-flood → озёра → направления →
+    реки); здесь только растеризация готовых результатов в cell-сетку state.
+    """
+    result: dict[str, Any] = {}
+    lake_list = [lake for lake in (lakes or []) if isinstance(lake, dict)]
+    river_list = [chain for chain in (rivers or []) if chain]
+    if not lake_list and not river_list and mask is None:
+        return result
+    radius_km = float(getattr(params, "planet_radius_km", 9556.5) or 9556.5)
+    cell_area_km2 = 4.0 * math.pi * radius_km ** 2 / max(1, ny * nx)
+    min_width = float(getattr(params, "river_min_width_m", 2.0) or 2.0)
+    width_coeff = float(getattr(params, "river_width_coeff", 2.0) or 2.0)
+    depth_coeff = float(getattr(params, "river_depth_coeff", 0.05) or 0.05)
+    depth_exp = float(getattr(params, "river_depth_exponent", 1.0) or 1.0)
+
+    basin_id = np.zeros((ny, nx), dtype=np.uint8)
+    basin_type = np.zeros((ny, nx), dtype=np.uint8)
+    sediment = np.zeros((ny, nx), dtype=np.float32)
+    lake_id = np.zeros((ny, nx), dtype=np.uint8)
+    lake_level = np.zeros((ny, nx), dtype=np.float32)
+    river_mask = np.zeros((ny, nx), dtype=np.uint8)
+    river_width = np.zeros((ny, nx), dtype=np.float32)
+    river_depth = np.zeros((ny, nx), dtype=np.float32)
+    discharge = np.zeros((ny, nx), dtype=np.float32)
+
+    for number, lake in enumerate(lake_list[:253]):
+        bid = number + 2  # 1 зарезервирован за океаническим бассейном
+        lid = number + 1
+        level = max(0.0, float(lake.get("level", 0.0) or 0.0))
+        bottom = float(lake.get("bottom", 0.0) or 0.0)
+        depth = max(0.0, level - bottom) if level >= bottom else 0.0
+        for ci, cj in lake.get("cells", []):
+            ci, cj = int(ci), int(cj)
+            if 0 <= ci < nx and 0 <= cj < ny:
+                basin_id[cj, ci] = bid
+                basin_type[cj, ci] = BASIN_TYPE_NAMES.index("lake")
+                sediment[cj, ci] = depth
+                lake_id[cj, ci] = lid
+                lake_level[cj, ci] = level
+
+    if mask is not None and not lake_list:
+        m = np.asarray(mask)
+        if m.shape == (ny, nx):
+            lake_id = np.where(m > 0, 1, 0).astype(np.uint8)
+            basin_id = np.where(m > 0, 2, 0).astype(np.uint8)
+            basin_type = np.where(m > 0, BASIN_TYPE_NAMES.index("lake"), 0).astype(np.uint8)
+
+    river_network: list[dict] = []
+    for number, chain in enumerate(river_list[:255]):
+        nodes = [(int(ci), int(cj)) for ci, cj in chain]
+        nodes = [(ci, cj) for ci, cj in nodes if 0 <= ci < nx and 0 <= cj < ny]
+        if len(nodes) < 2:
+            continue
+        for ci, cj in nodes:
+            river_mask[cj, ci] = 1
+        catchment = len(nodes) * cell_area_km2  # [Г] proxy: длина × площадь клетки
+        width = max(min_width, width_coeff * math.sqrt(max(catchment, 1.0)))
+        depth = depth_coeff * width ** depth_exp
+        flow = width * depth * 1.0  # [Г] proxy: 1 м/с характерная скорость
+        for ci, cj in nodes:
+            river_width[cj, ci] = width
+            river_depth[cj, ci] = depth
+            discharge[cj, ci] = flow
+        ei, ej = nodes[-1]
+        if lake_id[ej, ei] > 0:
+            outlet = {"type": "lake", "id": int(lake_id[ej, ei])}
+        else:
+            outlet = {"type": "inland", "id": 0}
+        river_network.append({
+            "recordId": f"river:{number + 1}", "recordSchema": GEO_RECORD_SCHEMA,
+            "type": "river", "nodes": [[ci, cj] for ci, cj in nodes],
+            "catchmentAreaKm2": round(catchment, 3),
+            "widthM": round(width, 3), "depthM": round(depth, 3),
+            "outlet": outlet, "proxy": True, "source": "generated",
+            "producer": "hydrosphere.rivers@0.1.0",
+        })
+
+    result.update({
+        "basin_id": basin_id, "basin_type": basin_type,
+        "sediment_thickness_m": sediment,
+        "lake_id": lake_id, "lake_level_m": lake_level,
+        "river_mask": river_mask, "river_width_m": river_width,
+        "river_depth_m": river_depth, "river_discharge_m3s": discharge,
+        "river_network": river_network,
+    })
+    return result
+
+
 def _geo_grid(ny: int, nx: int, value: Any, dtype: Any) -> list:
     """Cell-сетка [ny][nx] без NaN/Inf (G2/G14)."""
     return np.full((ny, nx), value, dtype=dtype).tolist()
@@ -139,14 +438,20 @@ def _geo_field(*, kind: str, units: str, data: Any, tier: str, **extra: Any) -> 
     return obj
 
 
-def build_geology_scaffold(*, ny: int, nx: int, water: Any = None) -> dict[str, dict[str, dict]]:
-    """Минимально валидные geo/water/resource-заглушки для `t=0` [Г].
+def build_geology_scaffold(*, ny: int, nx: int, water: Any = None,
+                           real: dict[str, Any] | None = None) -> dict[str, dict[str, dict]]:
+    """Геополя `t=0`: реальные входы GEN, где они есть, иначе валидный каркас [Г].
 
     Все растровые поля — cell `[ny][nx]`; таблицы пустые или содержат по одному
-    placeholder-объекту, чтобы ссылки `*Id` разрешались (G5).
-    Реальные значения приходят в волнах G2.x; здесь только каркас по
-    контрактным ID из geology-data-contract.md §4/§5.
+    placeholder-объекту, чтобы ссылки `*Id` разрешались (G5). `real` — результат
+    `_plate_geo_inputs`/`_hydro_geo_inputs`; отсутствующие ключи оставляют
+    прежние заглушки, поэтому старые вызовы и тесты не ломаются.
+    Контрактные ID/слои — geology-data-contract.md §4/§5.
     """
+    real = real or {}
+    def g(key: str, default: Any) -> Any:
+        return _grid_or(real.get(key), default)
+
     crust = np.full((ny, nx), 1, dtype=np.uint8)  # 1 = continental (default)
     if water is not None:
         w = np.asarray(water)
@@ -157,31 +462,39 @@ def build_geology_scaffold(*, ny: int, nx: int, water: Any = None) -> dict[str, 
     f32_zero = _geo_grid(ny, nx, 0.0, np.float32)
     heat = _geo_grid(ny, nx, 0.09, np.float32)  # базовый geothermal proxy
 
-    plates_table = [{
-        "recordId": "plate:1", "recordSchema": GEO_RECORD_SCHEMA, "type": "plate",
-        "plateId": 1, "crust": "continental",
-        "poleLat": 0.0, "poleLon": 0.0, "omegaDegMy": 0.0,
-        "crustAgeS": GEO_TIME_ZERO, "ageUnit": GEO_TIME_UNITS,
-        "proxy": True, "source": "generated", "producer": "lithosphere.plates@0.1.0",
-    }]
+    plates_table = real.get("plates_table")
+    plate_legend = ({"0": "unassigned"}
+                    | {str(r["plateId"]): str(r.get("crust", "unknown"))
+                       for r in plates_table}) if plates_table else {
+        "0": "unassigned", "1": "single global plate (placeholder)"}
+    faults_table = real.get("faults_table", [])
+    if not plates_table:
+        plates_table = [{
+            "recordId": "plate:1", "recordSchema": GEO_RECORD_SCHEMA, "type": "plate",
+            "plateId": 1, "crust": "continental",
+            "poleLat": 0.0, "poleLon": 0.0, "omegaDegMy": 0.0,
+            "crustAgeS": GEO_TIME_ZERO, "ageUnit": GEO_TIME_UNITS,
+            "proxy": True, "source": "generated", "producer": "lithosphere.plates@0.1.0",
+        }]
+    river_network = real.get("river_network", [])
 
     return {
         "static": {
             "lithosphere.plate_id": _geo_field(
-                kind="mask", units="code", data=_geo_grid(ny, nx, 1, np.uint8),
+                kind="mask", units="code", data=g("plate_id", _geo_grid(ny, nx, 1, np.uint8)),
                 tier="must", producer="lithosphere.plates@0.1.0",
-                legend={"0": "unassigned", "1": "single global plate (placeholder)"}),
+                legend=plate_legend),
             "lithosphere.crust_type": _geo_field(
-                kind="mask", units="code", data=crust.tolist(), tier="must",
+                kind="mask", units="code", data=g("crust_type", crust.tolist()), tier="must",
                 producer="lithosphere.plates@0.1.0",
                 legend=_geo_legend(CRUST_TYPE_NAMES)),
             "lithosphere.crust_age_s": _geo_field(
-                kind="scalar", units=GEO_TIME_UNITS, data=u64_zero, tier="must",
+                kind="scalar", units=GEO_TIME_UNITS, data=g("crust_age_s", u64_zero), tier="must",
                 producer="lithosphere.plates@0.1.0", dtype=GEO_TIME_DTYPE,
                 zero=GEO_TIME_ZERO,
-                note="uint64 geological epoch seconds; 0=no data; NOT Ma; NOT dtSeconds"),
+                note="uint64 geological epoch seconds; round(Plate.age*AGE_SCALE_S); 0=no data; NOT Ma; NOT dtSeconds"),
             "lithosphere.province_type": _geo_field(
-                kind="mask", units="code", data=u8_zero, tier="should",
+                kind="mask", units="code", data=g("province_type", u8_zero), tier="should",
                 producer="lithosphere.plates@0.1.0",
                 legend=_geo_legend(PROVINCE_TYPE_NAMES)),
             "lithosphere.plates": _geo_field(
@@ -189,70 +502,74 @@ def build_geology_scaffold(*, ny: int, nx: int, water: Any = None) -> dict[str, 
                 producer="lithosphere.plates@0.1.0", recordSchema=GEO_RECORD_SCHEMA,
                 appendOnly=False),
             "lithosphere.basin_id": _geo_field(
-                kind="mask", units="code", data=u8_zero, tier="must",
+                kind="mask", units="code", data=g("basin_id", u8_zero), tier="must",
                 producer="lithosphere.basins@0.1.0", legend={"0": "no basin"}),
             "lithosphere.basin_type": _geo_field(
-                kind="mask", units="code", data=u8_zero, tier="must",
+                kind="mask", units="code", data=g("basin_type", u8_zero), tier="must",
                 producer="lithosphere.basins@0.1.0",
                 legend=_geo_legend(BASIN_TYPE_NAMES)),
             "lithosphere.fault_id": _geo_field(
-                kind="mask", units="code", data=u8_zero, tier="must",
+                kind="mask", units="code", data=g("fault_id", u8_zero), tier="must",
                 producer="lithosphere.faults@0.1.0", legend={"0": "no fault"}),
             "lithosphere.fault_type": _geo_field(
-                kind="mask", units="code", data=u8_zero, tier="must",
+                kind="mask", units="code", data=g("fault_type", u8_zero), tier="must",
                 producer="lithosphere.faults@0.1.0",
                 legend=_geo_legend(FAULT_TYPE_NAMES)),
             "hydrosphere.river_mask": _geo_field(
-                kind="mask", units="code", data=u8_zero, tier="must",
+                kind="mask", units="code", data=g("river_mask", u8_zero), tier="must",
                 producer="hydrosphere.rivers@0.1.0", legend={"0": "no river", "1": "river"}),
             "hydrosphere.river_width_m": _geo_field(
-                kind="scalar", units="m", data=f32_zero, tier="must",
+                kind="scalar", units="m", data=g("river_width_m", f32_zero), tier="must",
                 producer="hydrosphere.rivers@0.1.0"),
             "hydrosphere.lake_id": _geo_field(
-                kind="mask", units="code", data=u8_zero, tier="must",
+                kind="mask", units="code", data=g("lake_id", u8_zero), tier="must",
                 producer="hydrosphere.rivers@0.1.0", legend={"0": "no lake"}),
             "hydrosphere.river_network": _geo_field(
-                kind="table", units="1", data=[], tier="must", proxy=False,
+                kind="table", units="1", data=river_network, tier="must", proxy=False,
                 producer="hydrosphere.rivers@0.1.0",
                 recordSchema=GEO_RECORD_SCHEMA, appendOnly=False),
             "lithosphere.boundaries": _geo_field(
                 kind="table", units="1", data=[], tier="must", proxy=False,
                 producer="lithosphere.boundaries@0.1.0",
                 recordSchema=GEO_RECORD_SCHEMA, appendOnly=False),
+            "lithosphere.faults": _geo_field(
+                kind="table", units="1", data=faults_table, tier="must", proxy=False,
+                producer="lithosphere.faults@0.1.0",
+                recordSchema=GEO_RECORD_SCHEMA, appendOnly=False),
         },
         "initial": {
             "lithosphere.sediment_thickness_m": _geo_field(
-                kind="scalar", units="m", data=f32_zero, tier="must",
+                kind="scalar", units="m", data=g("sediment_thickness_m", f32_zero), tier="must",
                 producer="lithosphere.basins@0.1.0"),
             "lithosphere.basin_subsidence_rate_mm_yr": _geo_field(
                 kind="scalar", units="mm/year", data=f32_zero, tier="must",
                 producer="lithosphere.basins@0.1.0"),
             "lithosphere.fault_slip_rate_mm_yr": _geo_field(
-                kind="scalar", units="mm/year", data=f32_zero, tier="must",
+                kind="scalar", units="mm/year", data=g("fault_slip_rate", f32_zero), tier="must",
                 producer="lithosphere.faults@0.1.0"),
             "energy.heat_flow_wm2": _geo_field(
                 kind="scalar", units="W/m2", data=heat, tier="must",
                 producer="energy.heat_flow@0.1.0"),
             "hydrosphere.lake_level_m": _geo_field(
-                kind="scalar", units="m", data=f32_zero, tier="must",
+                kind="scalar", units="m", data=g("lake_level_m", f32_zero), tier="must",
                 producer="hydrosphere.rivers@0.1.0", proxy=False),
             "hydrosphere.river_discharge_m3s": _geo_field(
-                kind="scalar", units="m3/s", data=f32_zero, tier="should",
+                kind="scalar", units="m3/s", data=g("river_discharge_m3s", f32_zero), tier="should",
                 producer="hydrosphere.rivers@0.1.0"),
             "hydrosphere.river_depth_m": _geo_field(
-                kind="scalar", units="m", data=f32_zero, tier="should",
+                kind="scalar", units="m", data=g("river_depth_m", f32_zero), tier="should",
                 producer="hydrosphere.rivers@0.1.0"),
         },
         "diagnostic": {
             "lithosphere.boundary_type": _geo_field(
-                kind="mask", units="code", data=u8_zero, tier="must",
+                kind="mask", units="code", data=g("boundary_type", u8_zero), tier="must",
                 producer="lithosphere.boundaries@0.1.0",
                 legend=_geo_legend(BOUNDARY_TYPE_NAMES)),
             "lithosphere.strain_rate": _geo_field(
-                kind="scalar", units="1/s", data=f32_zero, tier="must",
+                kind="scalar", units="1/s", data=g("strain_rate", f32_zero), tier="must",
                 producer="lithosphere.boundaries@0.1.0"),
             "lithosphere.fault_density": _geo_field(
-                kind="scalar", units="km/km2", data=f32_zero, tier="must",
+                kind="scalar", units="km/km2", data=g("fault_density", f32_zero), tier="must",
                 producer="lithosphere.faults@0.1.0"),
             "lithosphere.seismic_potential": _geo_field(
                 kind="mask", units="code", data=u8_zero, tier="must",
@@ -329,12 +646,20 @@ def _nonempty(v: Any) -> Any:
     return v
 
 
-def build_t0_state(*, seed: int, epoch: str, params: Any, field: list[list[float]], climate: dict[str, Any], report: dict[str, Any], mask: list[list[int]] | None = None) -> dict[str, Any]:
+def build_t0_state(*, seed: int, epoch: str, params: Any, field: list[list[float]],
+                   climate: dict[str, Any], report: dict[str, Any],
+                   mask: list[list[int]] | None = None,
+                   plates: Any = None, lakes: Any = None, rivers: Any = None,
+                   labels: Any = None) -> dict[str, Any]:
     """Build minimal planet.state/1 snapshot (t=0) from generation outputs.
 
     Stores compact but explicit initial/diagnostic layers needed by SIM-0 bootstrap.
     Heavy layers can also be exported as planet.field/1; this state focuses on
     simulation-relevant initial conditions.
+
+    W2-GEN: `plates`/`labels` (plates.py + field.py geo-карта) и `lakes`/`rivers`/
+    `mask` (hydro.py) — опциональные реальные входы GEN. Без них сохраняются
+    прежние валидные заглушки, поэтому старые вызовы остаются совместимыми.
     """
     ny1 = len(field)
     nx1 = len(field[0]) if ny1 else 0
@@ -481,10 +806,16 @@ def build_t0_state(*, seed: int, epoch: str, params: Any, field: list[list[float
             },
         },
     }
-    # W1-G1V1: аддитивный каркас геополей (Q1) по контрактным ID из T2 §4/§5.
-    # Placeholder'ы минимально валидны: cell-сетка [ny][nx], tier, units,
-    # proxy/provenance, пустые append-only таблицы event/history.
-    for layer_name, fields in build_geology_scaffold(ny=ny, nx=nx, water=water).items():
+    # W1-G1V1/W2-GEN: аддитивные геополя (Q1) по контрактным ID из T2 §4/§5.
+    # Реальные прокси из plates/field/hydro, где входы есть; иначе валидные
+    # заглушки. cell-сетка [ny][nx], tier, units, proxy/provenance,
+    # пустые append-only таблицы event/history.
+    real_geo = _plate_geo_inputs(plates=plates, labels=labels,
+                                 ny=ny, nx=nx, params=params)
+    real_geo.update(_hydro_geo_inputs(lakes=lakes, rivers=rivers, mask=mask,
+                                      ny=ny, nx=nx, params=params))
+    for layer_name, fields in build_geology_scaffold(
+            ny=ny, nx=nx, water=water, real=real_geo).items():
         state["layers"].setdefault(layer_name, {}).update(fields)
     provenance = state["provenance"]
     provenance["proxy"].update(GEO_PROXY_NOTES)
@@ -495,7 +826,20 @@ def build_t0_state(*, seed: int, epoch: str, params: Any, field: list[list[float
         "unit": GEO_TIME_UNITS,
         "dtype": GEO_TIME_DTYPE,
         "zero": GEO_TIME_ZERO,
-        "note": "geological epoch seconds; not Ma; independent of meta.dtSeconds",
+        "ageScaleSeconds": AGE_SCALE_S,
+        "note": ("geological epoch seconds; not Ma; independent of meta.dtSeconds; "
+                 "crust_age_s = round(Plate.age * AGE_SCALE_S), AGE_SCALE_S=[Г] 1 Ga in s"),
+    }
+    # [А] Q3/Q6/Q7/G7: явная пометка, откуда пришли реальные поля, а не заглушки.
+    provenance["geoInputs"] = {
+        "plates": bool(plates) or bool(labels is not None),
+        "plateLabels": labels is not None,
+        "lakes": bool(lakes),
+        "rivers": bool(rivers),
+        "lakeMask": mask is not None,
+        "boundaries": "field.PlateMotion/_boundary_kind via plate seeds",
+        "ageScale": "AGE_SCALE_S=[Г]; 1 Ga = 31557600000000000 s",
+        "resources": "extensible scaffold; enum contains other/unknown [А] Q5",
     }
 
     if mask is not None:

@@ -302,6 +302,14 @@ class PlateHistory:
         self._default_mode = str(manifest.get("mode", "static"))
         self._source_path = source_path
         self._frames = tuple(frames)
+        # Manifest-declared frame file names, read-only and used only by the
+        # W2-HIST provenance summary (frameId / frameSha256).  Manually built
+        # histories may omit them; sampling never consults this tuple.
+        self._frame_files = tuple(
+            str(entry["file"])
+            for entry in manifest.get("frames", [])
+            if isinstance(entry, Mapping) and "file" in entry
+        )
         if not self._frames:
             raise PlateHistoryError("PlateHistory requires at least one frame")
 
@@ -324,6 +332,15 @@ class PlateHistory:
     @property
     def frame_count(self) -> int:
         return len(self._frames)
+
+    @property
+    def frame_files(self) -> Tuple[str, ...]:
+        """Manifest frame file names, aligned with :attr:`frames` by index.
+
+        Read-only provenance metadata; it has no effect on sampling.
+        """
+
+        return self._frame_files
 
     @property
     def default_mode(self) -> str:

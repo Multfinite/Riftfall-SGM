@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 from pathlib import Path
 
+from .plate_history import MODES, SCHEMA_ID, load_plate_history
 from .plugins import PluginRegistry, parse_overrides
 from .runtime import step_state
 from .state import load_state, save_state
@@ -15,6 +17,188 @@ from .field_export import export_state_fields
 def _write_json(path: Path, data: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            digest.update(chunk)
+    return "sha256:" + digest.hexdigest()
+
+
+def _plate_ref_id(path: str, mode: str | None) -> str:
+    """Stable id per resource+mode so resumes never duplicate the reference."""
+
+    payload = f"{path}|{mode or ''}".encode("utf-8")
+    return "phr-" + hashlib.blake2b(payload, digest_size=6).hexdigest()
+
+
+def _apply_plate_history(state: dict, path: str | None, mode: str | None = None) -> dict:
+    """Read-only plate-history import: externalRefs + history ref, no motion.
+
+    Contract docs/contracts/geology-data-contract.md §4.8/§7.3/G8/G16 [А]
+    Q1/Q2/Q3/Q7/Q10: ``status`` is applied|skipped|degraded, ``geo_t_s`` is a
+    uint64 seconds value, ``interpolation`` is linear|static (static when the
+    resource has one frame), and the history field is an appendOnly table with
+    immutable records.  The resource is referenced as ``read-at-sim``; nothing
+    is baked into ``static`` and no plate position is ever written.
+    """
+
+    if not path:
+        return {
+            "status": "skipped", "skipped": True, "reason": "not_configured",
+            "error": None, "schema": SCHEMA_ID, "path": None, "refId": None,
+            "frameCount": 0, "interpolation": None, "imported": False, "reused": False,
+        }
+
+    given = str(path)
+    result = load_plate_history(given, mode=mode)
+    ref_id = _plate_ref_id(given, mode)
+
+    prov = state.setdefault("provenance", {})
+    refs = prov.setdefault("externalRefs", [])
+    if not isinstance(refs, list):
+        refs = []
+        prov["externalRefs"] = refs
+    existing = next(
+        (r for r in refs if isinstance(r, dict) and r.get("refId") == ref_id), None
+    )
+    if existing is not None:
+        return {
+            "status": existing.get("status"),
+            "skipped": existing.get("status") == "skipped",
+            "reason": existing.get("reason"),
+            "error": existing.get("error"),
+            "schema": SCHEMA_ID,
+            "path": existing.get("sourcePath", given),
+            "refId": ref_id,
+            "frameCount": int(existing.get("frameCount") or 0),
+            "interpolation": existing.get("interpolation"),
+            "imported": existing.get("status") == "applied",
+            "reused": True,
+        }
+
+    ref = {
+        "refId": ref_id,
+        "kind": "plate-history",
+        "schema": SCHEMA_ID,
+        "ref": given,
+        "sourcePath": result.path,
+        "resourceId": None,
+        "frameId": None,
+        "frameSha256": None,
+        "manifestSha256": None,
+        "geo_t_s": None,
+        "mode": "read-at-sim",
+        "interpolation": None,
+        "frameCount": 0,
+        "referenceFrame": None,
+        "appliedAtT": int(state.get("meta", {}).get("t", 0)),
+        "status": "skipped",
+        "skipped": result.skipped,
+        "reason": result.reason,
+        "error": result.error,
+        "timeUnit": "s",
+        "producer": "worldsim.plate_history_import@0.1.0",
+    }
+
+    hist_layer = state.setdefault("layers", {}).setdefault("history", {})
+    field_id = "lithosphere.plate_history_ref"
+    field = hist_layer.get(field_id)
+    if not isinstance(field, dict):
+        field = {
+            "kind": "table", "units": "1", "source": "imported",
+            "appendOnly": True, "recordSchema": "planet.geology/record/1",
+            "tier": "must", "data": [],
+        }
+        hist_layer[field_id] = field
+    data = field.get("data")
+    if not isinstance(data, list):
+        data = []
+        field["data"] = data
+
+    history = result.history
+    if history is not None:
+        manifest_path = Path(history.source_path) if history.source_path else None
+        frame_files = history.frame_files
+        frames = []
+        for index, frame in enumerate(history.frames):
+            name = frame_files[index] if index < len(frame_files) else None
+            frame_path = None
+            if name and manifest_path is not None:
+                candidate = Path(name)
+                frame_path = (
+                    candidate if candidate.is_absolute() else manifest_path.parent / candidate
+                )
+            frames.append({
+                "index": index,
+                "frameId": Path(name).stem if name else None,
+                "file": name,
+                "geo_t_s": int(frame.t_s),
+                "frameSha256": (
+                    _sha256_file(frame_path)
+                    if frame_path is not None and frame_path.is_file() else None
+                ),
+                "plateCount": len(frame.plates),
+                "plateIds": [plate.id for plate in frame.plates],
+            })
+        manifest_hash = (
+            _sha256_file(manifest_path)
+            if manifest_path is not None and manifest_path.is_file() else None
+        )
+        ref.update({
+            "status": "applied",
+            "skipped": False,
+            "reason": None,
+            "error": None,
+            "resourceId": history.id,
+            "sourcePath": history.source_path or given,
+            "manifestSha256": manifest_hash,
+            "frameId": frames[0]["frameId"] if frames else None,
+            "frameSha256": frames[0]["frameSha256"] if frames else None,
+            "geo_t_s": frames[0]["geo_t_s"] if frames else None,
+            "interpolation": history.effective_mode,
+            "frameCount": history.frame_count,
+        })
+        data.append({
+            "recordId": ref_id + ":ref",
+            "recordSchema": "planet.geology/record/1",
+            "type": "plate_history_ref",
+            "refId": ref_id,
+            "schema": SCHEMA_ID,
+            "resourceId": history.id,
+            "sourcePath": given,
+            "manifestSha256": manifest_hash,
+            "geo_t_s": int(history.frames[0].t_s),
+            "geo_tRange_s": {
+                "start_s": frames[0]["geo_t_s"], "end_s": frames[-1]["geo_t_s"],
+            },
+            "interpolation": history.effective_mode,
+            "frameCount": history.frame_count,
+            "frames": frames,
+            "proxy": False,
+            "source": "imported",
+            "producer": "worldsim.plate_history_import@0.1.0",
+            "status": "applied",
+        })
+    elif result.status == "error":
+        ref["status"] = "degraded"
+
+    refs.append(ref)
+    return {
+        "status": ref["status"],
+        "skipped": bool(ref["skipped"]),
+        "reason": ref["reason"],
+        "error": ref["error"],
+        "schema": SCHEMA_ID,
+        "path": given,
+        "refId": ref_id,
+        "frameCount": int(ref["frameCount"]),
+        "interpolation": ref["interpolation"],
+        "imported": ref["status"] == "applied",
+        "reused": False,
+    }
 
 
 def main() -> int:
@@ -38,6 +222,8 @@ def main() -> int:
     ap.add_argument("--export-fields-dir", default=None, help="Directory for exported field slices (default: <out>/field-slices)")
     ap.add_argument("--export-fields", default="all", help="Comma-separated field ids/names to export, or 'all'")
     ap.add_argument("--export-fields-changed-only", action="store_true", help="Export only changed fields (static fields still exported on first slice)")
+    ap.add_argument("--plate-history", default=None, help="Optional planet.plate-history/1 resource (dir or manifest.json)")
+    ap.add_argument("--plate-history-mode", choices=MODES, default=None, help="Interpolation for multi-frame history (linear|static); a single snapshot is always static")
     args = ap.parse_args()
 
     out = Path(args.out)
@@ -47,6 +233,11 @@ def main() -> int:
     if args.resume and latest.exists():
         state_path = latest
     state = load_state(state_path)
+    plate_history_ref = _apply_plate_history(state, args.plate_history, args.plate_history_mode)
+    # Explicit report even when the resource is absent/malformed; every status
+    # is machine-readable (G8).  Written before t0 snapshots so delta bases
+    # include the imported reference.
+    _write_json(out / "plate-history-report.json", plate_history_ref)
 
     history_path = out / "budget-history.jsonl"
     ck_path = out / "sim-checkpoint.json"
@@ -209,6 +400,7 @@ def main() -> int:
         "plugins": [p.id for p in loaded],
         "enabledPlugins": [p.id for p in loaded if bool(p.parameters.get("enabled", True))],
         "budget": (budget or {}).get("status"),
+        "plateHistory": plate_history_ref,
         "storage": {
             "snapshotEvery": args.snapshot_every,
             "deltaEvery": args.delta_every,
