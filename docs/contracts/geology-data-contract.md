@@ -598,3 +598,7 @@ v1 — только `lat/lon` или та же grid планеты [А] Q8; ин
 Cross-scope (вне зоны W0, не менялось): `tools/planet-gen/docs/field-export-format.md §3` — фактическая
 запись новых fieldId (Q9); `docs/contracts/phenomenon-plugin-system.md` — реестр сфер для домена
 `resources` (Q5). Оба пункта — TODO [?]; код не изменялся.
+
+## Приложение: диагностика дренажа (proxy)
+
+`hydrosphere.river_reaches`, `hydrosphere.catchments`, `hydrosphere.water_bodies` — диагностические таблицы плагина D8/priority-flood маршрутизации (proxy, [Г]); geometry width/depth — empirical proxy, не гидравлика.

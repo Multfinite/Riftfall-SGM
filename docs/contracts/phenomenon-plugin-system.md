@@ -97,7 +97,7 @@ register(plugin) / discover(path) / list(sphere, phase) / resolve_order() / run_
 | lithosphere/topography | `relief_volcano` (legacy adapter), `mountain_range`, `hills`, `depression_basin`, `ridge`, `canyon`, `tectonics_uplift`, `volcanism_events` |
 | energy | `solar_insolation`, `geothermal_flux`, `volcanic_heat`, `volcanic_aerosols` |
 | biosphere | `vegetation_cover`, `biome_feedback`, `population_service_adapter` (внешний владелец популяций) |
-| hydrology | `drainage_routing`, `runoff`, `river_network` (proxy) |
+| hydrology | `drainage_routing` (D8/priority-flood proxy; `river_network` + `river_reaches`/`catchments`/`water_bodies` diagnostic, [Г]), `runoff` |
 | resources | `resource_potential_extensible`, `iron_ore`, `aetherium_deposit` (домен расширяемый, Q5) |
 
 ### Обязательные сущности/эффекты рельефа (topography)
