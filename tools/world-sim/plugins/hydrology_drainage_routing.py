@@ -283,6 +283,12 @@ def _step_grid(ctx):
             "proxy": True,
         })
 
+    # per-object inflow (lake/ocean mass-balance link)
+    ocean_obj = {"type": "water_body_inflow", "body": "ocean", "inflow_m3_day": round(float(ocean_inflow), 6), "inflow_m3s": round(float(ocean_inflow)/86400.0, 9), "proxy": True}
+    lake_obj = {"type": "water_body_inflow", "body": "lake", "inflow_m3_day": round(float(lake_inflow), 6), "inflow_m3s": round(float(lake_inflow)/86400.0, 9), "proxy": True}
+    river_network.append(ocean_obj)
+    river_network.append(lake_obj)
+
     if basin_outlet:
         for bid, info in sorted(basin_outlet.items(), key=lambda kv: (-kv[1]["accum_m3_day"], str(kv[0])))[:max_segments]:
             river_network.append({
@@ -297,6 +303,10 @@ def _step_grid(ctx):
             })
 
     mean_runoff_mm = _mean([v for row in runoff_mm_grid for v in row], 0.0)
+    # expose budget fluxes
+    ctx.fluxes["hydrology.ocean_inflow_m3_day"] = float(ocean_inflow)
+    ctx.fluxes["hydrology.lake_inflow_m3_day"] = float(lake_inflow)
+    ctx.fluxes["hydrology.routing_runoff_m3_day_total"] = float(sum(accum[p] for p in range(n) if downstream[p] == -1))
     return {
         "mode": "grid_d8_priority_flood",
         "ny": ny, "nx": nx, "cell_area_m2": cell_area,
