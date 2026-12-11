@@ -95,8 +95,8 @@ source: "docs/contracts/planet-state-contract.md [А]; docs/contracts/simulation
    `derived` (SIM-плагин из state). `imported` требует ссылку §7.3 [Г].
 5. `NaN/Inf` запрещены в `static`/`initial`; у `diagnostic` ошибка фиксируется отдельно [А].
 6. Для `table`record'ы immutable по `recordId`;Changes — только добавление/замена целого record по id [Г].
-7. Единица возраста/времени геоистории — `Ma` (миллионы лет) [А] Q3: `crust_age_ma`, `ageMa`,
-   `ageRange` измеряются в Ma; скорости вращения остаются `deg/Myr` (Myr ≡ Ma как длительность) [А] Q3.
+7. Единица возраста/времени геоистории — `Ma` (миллионы лет) [А] Q3: `crust_age_s`, `geo_t_s`,
+   `ageRange` измеряются в секундах (uint64); скорости вращения остаются `deg/Myr` (Myr ≡ Ma как длительность) [А] Q3.
 
 ## 2. Слои
 
@@ -151,7 +151,7 @@ Must/Should/Could — описательные метки объёма, а **Н�
 
 | Подсистема | Must | Should | Could |
 | --- | --- | --- | --- |
-| Плиты/террейны | `plate_id`, `crust_type`, `crust_age_ma` | `terrane_id`, `craton_province_id` | полная таксономия террейнов, аккреционная история |
+| Плиты/террейны | `plate_id`, `crust_type`, `crust_age_s` | `terrane_id`, `craton_province_id` | полная таксономия террейнов, аккреционная история |
 | Границы/деформации | `boundary_type`, `strain_rate` (скаляр) | тензор `strain_rate_s1/s2/azimuth` | локальные зоны деформации, мигрирующие границы |
 | Бассейны | `basin_id`, `basin_type`, `subsidence_rate_mm_yr`, `sediment_thickness_m` | фазы погружения, stratigraphic column | 3D геометрия бассейна, тектоническая реконструкция |
 | Разломы/зоны трещин | `fault_id`, `fault_type`, `slip_rate_mm_yr` | `fracture_zone_id`, `fault_segment` | сейсмически активные сегменты с историей |
@@ -332,7 +332,7 @@ Record реки:
 | --- | --- | --- | --- | --- | --- | --- |
 | `provenance.externalRefs` | must | provenance | table | record §7.3 | false | пустой массив = история не импортирована [Г] |
 | `lithosphere.plate_history_ref` | must | history | table | record §7.3 | false | ссылка на кадр(ы); alias `plate_history` [И/Г] |
-| `lithosphere.plate_id@ageMa` | could | history | table | record | true | палео-карта меток [Г] |
+| `lithosphere.plate_id@geo_t_s` | could | history | table | record | true | палео-карта меток [Г] |
 
 ## 5. Перечисления (machine-readable)
 
@@ -441,7 +441,7 @@ GEN может «запечь» (`bake-at-gen`) нужный кадр в `static
 ```json
 {
   "schema": "planet.plate-history/1",
-  "frameId": "ma-120", "ageMa": 120.0,
+  "frameId": "ma-120", "geo_t_s": 120.0,
   "referenceFrame": "...",
   "plates": [
     {"plateId": 1, "crust": "continental", "poleLat": 0.0, "poleLon": 0.0,
@@ -453,7 +453,7 @@ GEN может «запечь» (`bake-at-gen`) нужный кадр в `static
 
 Поля `plateId/crust/poleLat/poleLon/omegaDegMy` совпадают с уже экспортируемыми
 `plate-poles.geojson` [И]; `polygon` — как `plates.geojson` [И]. `terraneId` — расширение [Г].
-`ageMa`/`ageRange` измеряются в Ma [А] Q3; `omegaDegMy` — в `deg/Myr` (Myr ≡ Ma как длительность) [А] Q3.
+`geo_t_s`/`ageRange` измеряются в секундах (uint64) [А] Q3; `omegaDegMy` — в `deg/Myr` (Myr ≡ Ma как длительность) [А] Q3.
 
 ### 7.3 Ссылка из `planet.state`
 
@@ -465,7 +465,7 @@ GEN может «запечь» (`bake-at-gen`) нужный кадр в `static
       "resourceId": "ph.example.v1",
       "manifestSha256": "sha256:...",
       "frameId": "ma-120", "frameSha256": "sha256:...",
-      "ageMa": 120.0, "mode": "bake-at-gen|read-at-sim",
+      "geo_t_s": 120.0, "mode": "bake-at-gen|read-at-sim",
       "referenceFrame": "...", "appliedAtT": 0,
       "status": "applied|skipped|degraded"
     }]
@@ -480,7 +480,7 @@ GEN может «запечь» (`bake-at-gen`) нужный кадр в `static
 | Режим | GEN | SIM | Комментарий |
 | --- | --- | --- | --- |
 | `bake-at-gen` (рекомендуется) | читает кадр, пишет `static.plate_id`/`plates` | только читает `static` | детерминизм и офлайн-прогон [Г] |
-| `read-at-sim` | пишет только `externalRefs` | адаптер читает кадр по `ageMa`, кэширует | timeout/cache/read-only fallback по образцу `population_service_adapter` [А] |
+| `read-at-sim` | пишет только `externalRefs` | адаптер читает кадр по `geo_t_s`, кэширует | timeout/cache/read-only fallback по образцу `population_service_adapter` [А] |
 
 Интерполяция кадров — `interpolation: linear|static` [А] Q7: `linear` по Euler-параметрам между
 кадрами, `static` при одиночном кадре (`frameCount <= 1`) или отсутствии соседнего кадра [А] Q7;
