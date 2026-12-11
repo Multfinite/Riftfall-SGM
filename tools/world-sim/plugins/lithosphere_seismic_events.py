@@ -137,9 +137,19 @@ def step(ctx):
     count = int(rate) + extra
     source_kind = _source_kind(bkind, fault_m)
 
+    pot_grid = _potential_grid(boundary, strain, fault, max_rate, heat=heat, crust=crust, age_s=age_s)
+    # pick locations from potential grid (real-field aware) [Г]
+    locs = []
+    if pot_grid is not None:
+        flat = []
+        for j,row in enumerate(pot_grid):
+            for i,v in enumerate(row):
+                flat.append((float(v), j, i))
+        flat.sort(key=lambda x:(-x[0], x[1], x[2]))
+        locs = flat[:max(1, count)]
     for i in range(count):
         mag = 2.0 + 6.0 * (0.35 * min(1.0, rate / 4.0) + 0.65 * _det_u01(f"mag|{tick}|{i}|{rate:.6f}"))
-        ctx.events.append({
+        ev = {
             "type": "seismic_event",
             "source_kind": source_kind,
             "boundary_type": bkind,
@@ -147,12 +157,16 @@ def step(ctx):
             "tick": tick,
             "plugin": ID,
             "mode": mode,
-        })
+        }
+        if locs:
+            p, j, ii = locs[i % len(locs)]
+            ev["cell"] = {"j": j, "i": ii}
+            ev["potential"] = round(p, 6)
+        ctx.events.append(ev)
 
     diag = st.setdefault("layers", {}).setdefault("diagnostic", {})
     diag["lithosphere.seismic_rate"] = {"kind": "scalar", "units": "1/tick", "data": rate, "proxy": mode != "field"}
     diag["lithosphere.seismic_event_count"] = {"kind": "scalar", "units": "count", "data": count, "proxy": mode != "field"}
-    pot_grid = _potential_grid(boundary, strain, fault, max_rate, heat=heat, crust=crust, age_s=age_s)
     if pot_grid is not None and _layer(st, "diagnostic", "lithosphere.seismic_potential") is None:
         diag["lithosphere.seismic_potential"] = {"kind":"scalar","units":"1","data":pot_grid,"proxy":True}
     diag["lithosphere.seismic_source"] = {"kind":"meta","units":"1","data":{

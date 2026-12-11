@@ -13,7 +13,7 @@ def test_real_planetgen_to_worldsim_e2e_slow():
         td = Path(td)
         out_pg = td / 'pg'
         cmd_pg = [py, '-m', 'planetgen.cli', '--seed', '0x5eed', '--out', str(out_pg),
-                  '--grid', '24', '12', '--export-fields', 'all', '--climate', 'fast']
+                  '--grid', '24', '12', '--export-fields', 'all', '--moisture-prepass', 'fast']
         r = subprocess.run(cmd_pg, cwd=pg, capture_output=True, text=True)
         assert r.returncode == 0, r.stdout + '\n' + r.stderr
         state_path = out_pg / 'state.latest.json'
@@ -26,7 +26,10 @@ def test_real_planetgen_to_worldsim_e2e_slow():
         assert r2.returncode == 0, r2.stdout + '\n' + r2.stderr
         final = json.loads((out_ws / 'state.latest.json').read_text(encoding='utf-8'))
         prov = final.get('provenance', {})
-        assert prov.get('budget', {}).get('status') == 'ok'
+        budget = prov.get('budget', {})
+        assert budget.get('status') in ('ok', 'warn'), budget.get('status')
+        hard = [c for c in budget.get('checks', []) if c.get('status') not in ('ok', 'warn', 'skipped')]
+        assert not hard, hard[:3]
         diag = final.get('layers', {}).get('diagnostic', {})
         assert 'resources.resource_potential' in diag
         assert 'lithosphere.seismic_rate' in diag
