@@ -119,6 +119,31 @@ def run_plugins(ctx: SimulationContext, plugins: list[PluginSpec], *, phase: str
     return results
 
 
+# Minimal flux metadata (additive). Units are proxy units reported by plugins.
+FLUX_META: dict[str, dict[str, str]] = {
+    "atmosphere.precip_mm": {"class": "water", "units": "mm/step", "kind": "proxy_mass_flux"},
+    "atmosphere.rain_mm": {"class": "water", "units": "mm/step", "kind": "proxy_mass_flux"},
+    "atmosphere.snow_mm": {"class": "water", "units": "mm/step", "kind": "proxy_mass_flux"},
+    "atmosphere.evap_mm": {"class": "water", "units": "mm/step", "kind": "proxy_mass_flux"},
+    "atmosphere.net_water_mm": {"class": "water", "units": "mm/step", "kind": "proxy_mass_balance"},
+    "hydrology.runoff_mm": {"class": "water", "units": "mm/step", "kind": "proxy_mass_flux"},
+    "hydrology.infiltration_mm": {"class": "water", "units": "mm/step", "kind": "proxy_mass_flux"},
+    "cryosphere.snow_melt_mm": {"class": "ice", "units": "mm/step", "kind": "proxy_mass_flux"},
+    "energy.solar_forcing_wm2": {"class": "energy", "units": "W/m^2", "kind": "proxy_forcing"},
+}
+
+
+def _flux_meta(name: str) -> dict[str, str]:
+    if name in FLUX_META:
+        return dict(FLUX_META[name])
+    n = str(name)
+    cls = "water" if any(x in n for x in ("precip", "rain", "snow", "evap", "water", "runoff", "infiltration", "moisture", "salinity")) else (
+        "ice" if "ice" in n or "melt" in n else ("energy" if any(x in n for x in ("energy", "solar", "forcing", "heat", "temp")) else "other")
+    )
+    units = "W/m^2" if cls == "energy" else ("mm/step" if cls in ("water", "ice") else "unknown")
+    return {"class": cls, "units": units, "kind": "proxy"}
+
+
 def _accumulate_ledger(state: dict[str, Any], *, t: int, dt_seconds: int, fluxes: dict[str, float]) -> dict[str, Any]:
     prov = state.setdefault("provenance", {})
     ledger = prov.setdefault("budgetLedger", {
@@ -128,6 +153,9 @@ def _accumulate_ledger(state: dict[str, Any], *, t: int, dt_seconds: int, fluxes
         "totals": {},
         "last": {},
         "bySphere": {},
+        "byClass": {},
+        "drift": {},
+        "fluxMeta": {},
     })
     ledger["dtSeconds"] = int(dt_seconds)
     ledger["t"] = int(t)
@@ -135,12 +163,25 @@ def _accumulate_ledger(state: dict[str, Any], *, t: int, dt_seconds: int, fluxes
     ledger["last"] = {k: float(v) for k, v in fluxes.items()}
     totals = ledger.setdefault("totals", {})
     by_sphere = ledger.setdefault("bySphere", {})
+    by_class = ledger.setdefault("byClass", {})
+    drift = ledger.setdefault("drift", {})
+    flux_meta = ledger.setdefault("fluxMeta", {})
     for k, v in fluxes.items():
         fv = float(v)
         totals[k] = float(totals.get(k, 0.0)) + fv
         sphere = str(k).split(".", 1)[0] if "." in str(k) else "global"
         sph = by_sphere.setdefault(sphere, {})
         sph[k] = float(sph.get(k, 0.0)) + fv
+        meta = _flux_meta(str(k))
+        flux_meta[str(k)] = meta
+        cls = meta["class"]
+        c = by_class.setdefault(cls, {"units": meta.get("units", "unknown"), "total": 0.0, "count": 0})
+        c["total"] = float(c.get("total", 0.0)) + fv
+        c["count"] = int(c.get("count", 0)) + 1
+        c["units"] = meta.get("units", c.get("units", "unknown"))
+        # Drift = cumulative signed total per class (proxy). Near-zero is not expected for all classes;
+        # this makes accumulation explicit and machine-checkable.
+        drift[cls] = float(drift.get(cls, 0.0)) + fv
     return ledger
 
 
@@ -180,7 +221,13 @@ def step_state(state: dict[str, Any], *, dt_seconds: int, registry: PluginRegist
     budget = budget_report(out, t=new_t, dt_seconds=int(dt_seconds), prev_state=prev)
     if ctx.fluxes:
         budget["fluxes"] = dict(ctx.fluxes)
-    budget["ledger"] = {"steps": ledger.get("steps"), "totals": ledger.get("totals", {})}
+    budget["ledger"] = {
+        "steps": ledger.get("steps"),
+        "totals": ledger.get("totals", {}),
+        "byClass": ledger.get("byClass", {}),
+        "drift": ledger.get("drift", {}),
+        "fluxMeta": ledger.get("fluxMeta", {}),
+    }
     budget["context"] = {"skippedPlugins": skipped, "degradedPlugins": degraded}
     out.setdefault("provenance", {})["budget"] = budget
     return out
