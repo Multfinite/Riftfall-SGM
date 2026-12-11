@@ -602,3 +602,5 @@ Cross-scope (вне зоны W0, не менялось): `tools/planet-gen/docs/
 ## Приложение: диагностика дренажа (proxy)
 
 `hydrosphere.river_reaches`, `hydrosphere.catchments`, `hydrosphere.water_bodies` — диагностические таблицы плагина D8/priority-flood маршрутизации (proxy, [Г]); geometry width/depth — empirical proxy, не гидравлика.
+
+Follow-up 3 (diagnostic proxy, [Г]): все river-клетки как reach объекты со Strahler order, lake volume/level proxy, basin graph (upstream_basins), per-catchment budget; геометрия width/depth — параметризованные proxy-формулы, не гидравлика.
