@@ -474,7 +474,7 @@ def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
                             # NOT bit-identical to full mode; recorded in report provenance.
                             chain = None
                             _save_sub_result("moisture_prepass", {"chain": chain, "mode": moisture_prepass_mode})
-                            _pok("moisture_prepass", _t_pre, seconds=0.0)
+                            _pok("moisture_prepass", _t_pre)
                         else:
                             _mp_cached = _load_sub_result("moisture_prepass") if _sub_done("moisture_prepass") else None
                             if isinstance(_mp_cached, dict) and "chain" in _mp_cached:
