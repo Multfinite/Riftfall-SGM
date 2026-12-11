@@ -126,12 +126,20 @@ source: "Решение владельца 07.12.2026: «векторные по
 | `water.river_mask` | scalar | code | `hydrosphere.river_mask` (`static`) | `all` |
 | `water.lake_id` | scalar | code | `hydrosphere.lake_id` (`static`) | `all` |
 | `water.river_discharge_m3s` | scalar | m3/s | `hydrosphere.river_discharge_m3s` (`initial`) | `all` |
+| `water.flow_direction_d4` | scalar | index | `hydrosphere.flow_direction_d4` (`diagnostic`, D4 downstream index, `-1`=sink) | `all` |
+| `water.river_discharge_m3s_grid` | scalar | m3/s | `hydrosphere.river_discharge_m3s_grid` (`diagnostic`) | `all` |
+| `water.drainage_flow_accum_m3_day` | scalar | m3/day | `hydrosphere.drainage_flow_accum_m3_day_grid` (`diagnostic`) | `all` |
+| `geo.resource_potential` | scalar | 1 | `resources.resource_potential_grid` (`diagnostic`, proxy) | `all` |
 
 Алиасы (обратная совместимость, [А] Q5/Q9): `lithosphere.ore_class` →
 `geo.ore_class`, `lithosphere.ore_potential`/`ore.enrichment_proxy` →
 `geo.ore_potential`, `energy.heat_flow_wm2` → `geo.heat_flow`,
 `hydrosphere.river_mask` → `water.river_mask`,
-`hydrology.river_discharge_m3s` → `water.river_discharge_m3s`.
+`hydrology.river_discharge_m3s` → `water.river_discharge_m3s`,
+`hydrosphere.flow_direction_d4` → `water.flow_direction_d4`,
+`hydrosphere.river_discharge_m3s_grid` → `water.river_discharge_m3s_grid`,
+`hydrosphere.drainage_flow_accum_m3_day_grid` → `water.drainage_flow_accum_m3_day`,
+`resources.resource_potential_grid` → `geo.resource_potential`.
 `registry_entry()` резолвит алиас; `select_field_ids()` работает только с
 каноническими id, дублей нет. Старые id не переименованы.
 

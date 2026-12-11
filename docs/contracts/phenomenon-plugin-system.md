@@ -36,7 +36,7 @@ source: "Требование владельца 2026-12-09; существую�
 ID = "atmosphere.clouds"          # уникальный стабильный id
 NAME = "Clouds"
 VERSION = "0.1.0"
-SPHERE = "atmosphere"              # atmosphere|hydrosphere|cryosphere|surface|lithosphere|biosphere|energy|observability
+SPHERE = "atmosphere"              # atmosphere|hydrosphere|hydrology|cryosphere|surface|lithosphere|biosphere|resources|energy|observability
 PHASES = ("generation_initial", "simulation_tick")  # поддерживаемые фазы
 DEPENDS_ON = ("energy.solar_insolation",)           # ids
 PROVIDES = ("atmosphere.cloud_fraction",)           # поля/сервисы
@@ -97,6 +97,8 @@ register(plugin) / discover(path) / list(sphere, phase) / resolve_order() / run_
 | lithosphere/topography | `relief_volcano` (legacy adapter), `mountain_range`, `hills`, `depression_basin`, `ridge`, `canyon`, `tectonics_uplift`, `volcanism_events` |
 | energy | `solar_insolation`, `geothermal_flux`, `volcanic_heat`, `volcanic_aerosols` |
 | biosphere | `vegetation_cover`, `biome_feedback`, `population_service_adapter` (внешний владелец популяций) |
+| hydrology | `drainage_routing`, `runoff`, `river_network` (proxy) |
+| resources | `resource_potential_extensible`, `iron_ore`, `aetherium_deposit` (домен расширяемый, Q5) |
 
 ### Обязательные сущности/эффекты рельефа (topography)
 

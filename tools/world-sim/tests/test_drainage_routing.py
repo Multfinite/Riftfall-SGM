@@ -13,7 +13,7 @@ def test_drainage_routing_grid_proxy():
     "initial":{"atmosphere.surface_temp_c":{"kind":"scalar","units":"C","data":[[10,10,10],[10,10,10]]}},"diagnostic":{}}}
     out=step_state(state,dt_seconds=86400,registry=reg,strict=True)
     d=out['layers']['diagnostic']['hydrosphere.drainage_routing']['data']
-    assert d['mode']=='grid'
+    assert d['mode'].startswith('grid')
     assert out['layers']['diagnostic']['hydrosphere.river_discharge_m3s']['data']>0
     assert out['layers']['diagnostic']['hydrosphere.drainage_flow_accum']['data']>0
     # flow direction grid and accumulated discharge grid

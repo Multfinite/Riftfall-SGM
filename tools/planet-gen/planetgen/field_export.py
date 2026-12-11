@@ -223,6 +223,18 @@ FIELD_REGISTRY: list[dict] = [
     {"fieldId": "water.river_discharge_m3s", "kind": "scalar", "units": "m3/s",
      "source": "STATE:hydrosphere.river_discharge_m3s", "scope": "all",
      "stateLayer": "initial", "stateField": "hydrosphere.river_discharge_m3s", "proxy": True},
+    {"fieldId": "water.flow_direction_d4", "kind": "scalar", "units": "index",
+     "source": "STATE:hydrosphere.flow_direction_d4", "scope": "all",
+     "stateLayer": "diagnostic", "stateField": "hydrosphere.flow_direction_d4", "proxy": True},
+    {"fieldId": "water.river_discharge_m3s_grid", "kind": "scalar", "units": "m3/s",
+     "source": "STATE:hydrosphere.river_discharge_m3s_grid", "scope": "all",
+     "stateLayer": "diagnostic", "stateField": "hydrosphere.river_discharge_m3s_grid", "proxy": True},
+    {"fieldId": "water.drainage_flow_accum_m3_day", "kind": "scalar", "units": "m3/day",
+     "source": "STATE:hydrosphere.drainage_flow_accum_m3_day_grid", "scope": "all",
+     "stateLayer": "diagnostic", "stateField": "hydrosphere.drainage_flow_accum_m3_day_grid", "proxy": True},
+    {"fieldId": "geo.resource_potential", "kind": "scalar", "units": "1",
+     "source": "STATE:resources.resource_potential_grid", "scope": "all",
+     "stateLayer": "diagnostic", "stateField": "resources.resource_potential_grid", "proxy": True},
 ]
 
 # [А] Q9/Q5: обратная совместимость — старые state/записи-алиасы резолвятся
@@ -247,6 +259,10 @@ FIELD_ALIASES = {
     "hydrosphere.river_mask": "water.river_mask",
     "hydrosphere.lake_id": "water.lake_id",
     "hydrology.river_discharge_m3s": "water.river_discharge_m3s",
+    "hydrosphere.flow_direction_d4": "water.flow_direction_d4",
+    "hydrosphere.river_discharge_m3s_grid": "water.river_discharge_m3s_grid",
+    "hydrosphere.drainage_flow_accum_m3_day_grid": "water.drainage_flow_accum_m3_day",
+    "resources.resource_potential_grid": "geo.resource_potential",
 }
 
 GEO_FIELD_IDS = frozenset(

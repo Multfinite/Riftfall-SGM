@@ -64,6 +64,13 @@ def _field_id(layer: str, name: str) -> str:
         ("diagnostic", "hydrology.runoff_mm_day"): "hydrology.runoff_mm_day",
         ("diagnostic", "hydrology.infiltration_mm_day"): "hydrology.infiltration_mm_day",
         ("diagnostic", "hydrology.freshwater_flux_proxy"): "hydrology.freshwater_flux_proxy",
+        ("diagnostic", "hydrosphere.flow_direction_d4"): "water.flow_direction_d4",
+        ("diagnostic", "hydrosphere.river_discharge_m3s_grid"): "water.river_discharge_m3s_grid",
+        ("diagnostic", "hydrosphere.drainage_flow_accum_m3_day_grid"): "water.drainage_flow_accum_m3_day",
+        ("diagnostic", "hydrosphere.river_discharge_m3s"): "water.river_discharge_m3s",
+        ("diagnostic", "hydrosphere.drainage_flow_accum"): "water.drainage_flow_accum",
+        ("diagnostic", "resources.resource_potential_grid"): "geo.resource_potential",
+        ("diagnostic", "lithosphere.seismic_potential"): "lithosphere.seismic_potential",
     }
     return aliases.get((layer, name), f"state.{layer}.{name}")
 
