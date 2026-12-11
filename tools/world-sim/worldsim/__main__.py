@@ -106,17 +106,21 @@ def _apply_plate_history(state: dict, path: str | None, mode: str | None = None)
     hist_layer = state.setdefault("layers", {}).setdefault("history", {})
     field_id = "lithosphere.plate_history_ref"
     field = hist_layer.get(field_id)
-    if not isinstance(field, dict):
+    if not isinstance(field, dict) or not isinstance(field.get("data"), list):
         field = {
             "kind": "table", "units": "1", "source": "imported",
             "appendOnly": True, "recordSchema": "planet.geology/record/1",
             "tier": "must", "data": [],
         }
-        hist_layer[field_id] = field
-    data = field.get("data")
-    if not isinstance(data, list):
-        data = []
-        field["data"] = data
+    # normalize scaffold+import shape (keep contract keys, expose summary fields)
+    field.setdefault("kind", "table")
+    field.setdefault("units", "1")
+    field.setdefault("source", "imported")
+    field.setdefault("appendOnly", True)
+    field.setdefault("recordSchema", "planet.geology/record/1")
+    field.setdefault("data", [])
+    hist_layer[field_id] = field
+    data = field["data"]
 
     history = result.history
     if history is not None:
@@ -186,6 +190,12 @@ def _apply_plate_history(state: dict, path: str | None, mode: str | None = None)
         ref["status"] = "degraded"
 
     refs.append(ref)
+    # convenience summary on field (keeps scaffold keys, adds normalized summary)
+    field["status"] = ref.get("status")
+    field["frameCount"] = ref.get("frameCount")
+    field["interpolation"] = ref.get("interpolation")
+    field["resourceId"] = ref.get("resourceId")
+    field["refId"] = ref_id
     return {
         "status": ref["status"],
         "skipped": bool(ref["skipped"]),
