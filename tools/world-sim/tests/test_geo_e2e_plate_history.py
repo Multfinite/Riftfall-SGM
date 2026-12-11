@@ -42,6 +42,20 @@ def test_worldsim_plate_history_and_geo_plugins_smoke():
         assert refs and refs[-1].get('status') in ('applied','skipped','degraded')
         hist=(final.get('layers',{}).get('history',{}) or {}).get('lithosphere.plate_history_ref')
         assert isinstance(hist,dict)
+        # Канонический field+record contract: контейнер без G1V1/scaffold-summary ключей.
+        assert set(hist.keys()) == {"kind","units","source","appendOnly","recordSchema","tier","data"}
+        assert hist["kind"] == "table"
+        assert hist["appendOnly"] is True
+        assert hist["recordSchema"] == "planet.geology/record/1"
+        assert isinstance(hist["data"], list) and len(hist["data"]) == 1
+        rec = hist["data"][0]
+        assert rec["type"] == "plate_history_ref"
+        assert rec["status"] == "applied"
+        assert rec["refId"] == refs[-1].get("refId")
+        assert rec["interpolation"] in ("static","linear")
+        # import summary lives in provenance ref / record, not on field container
+        for k in ("status","frameCount","interpolation","resourceId","refId","layout","proxy","producer"):
+            assert k not in hist
         diag=final.get('layers',{}).get('diagnostic',{})
         assert 'resources.resource_potential' in diag
         assert 'lithosphere.seismic_rate' in diag

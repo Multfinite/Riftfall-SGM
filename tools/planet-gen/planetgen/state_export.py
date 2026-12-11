@@ -609,11 +609,17 @@ def build_geology_scaffold(*, ny: int, nx: int, water: Any = None,
                 recordSchema=GEO_RECORD_SCHEMA, appendOnly=True),
         },
         "history": {
-            "lithosphere.plate_history_ref": _geo_field(
-                kind="table", units="1", data=[], tier="must", source="imported",
-                proxy=False, producer="plate-history-importer@0.1.0",
-                recordSchema=GEO_RECORD_SCHEMA, appendOnly=True,
-                interpolation="static"),  # [А] Q7/G16: кадров нет → static, не nearest
+            # Канонический контейнер ссылки на историю плит (G1V1/G8): только field+record contract,
+            # без grid-scaffold ключей (layout/proxy/interpolation) и без import-summary на поле.
+            "lithosphere.plate_history_ref": {
+                "kind": "table",
+                "units": "1",
+                "source": "imported",
+                "appendOnly": True,
+                "recordSchema": GEO_RECORD_SCHEMA,
+                "tier": "must",
+                "data": [],
+            },
         },
     }
 

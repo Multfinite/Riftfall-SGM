@@ -61,6 +61,25 @@ def _apply_plate_history(state: dict, path: str | None, mode: str | None = None)
     if not isinstance(refs, list):
         refs = []
         prov["externalRefs"] = refs
+
+    # Нормализуем контейнер поля всегда (в т.ч. resume/reused), чтобы scaffold-ключи не жили в state.
+    hist_layer = state.setdefault("layers", {}).setdefault("history", {})
+    field_id = "lithosphere.plate_history_ref"
+    field = hist_layer.get(field_id)
+    if not isinstance(field, dict) or not isinstance(field.get("data"), list):
+        field = {}
+    data = field.get("data") if isinstance(field.get("data"), list) else []
+    field = {
+        "kind": "table",
+        "units": "1",
+        "source": "imported",
+        "appendOnly": True,
+        "recordSchema": "planet.geology/record/1",
+        "tier": "must",
+        "data": data,
+    }
+    hist_layer[field_id] = field
+
     existing = next(
         (r for r in refs if isinstance(r, dict) and r.get("refId") == ref_id), None
     )
@@ -103,24 +122,7 @@ def _apply_plate_history(state: dict, path: str | None, mode: str | None = None)
         "producer": "worldsim.plate_history_import@0.1.0",
     }
 
-    hist_layer = state.setdefault("layers", {}).setdefault("history", {})
-    field_id = "lithosphere.plate_history_ref"
-    field = hist_layer.get(field_id)
-    if not isinstance(field, dict) or not isinstance(field.get("data"), list):
-        field = {
-            "kind": "table", "units": "1", "source": "imported",
-            "appendOnly": True, "recordSchema": "planet.geology/record/1",
-            "tier": "must", "data": [],
-        }
-    # normalize scaffold+import shape (keep contract keys, expose summary fields)
-    field.setdefault("kind", "table")
-    field.setdefault("units", "1")
-    field.setdefault("source", "imported")
-    field.setdefault("appendOnly", True)
-    field.setdefault("recordSchema", "planet.geology/record/1")
-    field.setdefault("data", [])
-    hist_layer[field_id] = field
-    data = field["data"]
+
 
     history = result.history
     if history is not None:
@@ -190,12 +192,7 @@ def _apply_plate_history(state: dict, path: str | None, mode: str | None = None)
         ref["status"] = "degraded"
 
     refs.append(ref)
-    # convenience summary on field (keeps scaffold keys, adds normalized summary)
-    field["status"] = ref.get("status")
-    field["frameCount"] = ref.get("frameCount")
-    field["interpolation"] = ref.get("interpolation")
-    field["resourceId"] = ref.get("resourceId")
-    field["refId"] = ref_id
+    # summary intentionally not duplicated on field container (canonical contract).
     return {
         "status": ref["status"],
         "skipped": bool(ref["skipped"]),
