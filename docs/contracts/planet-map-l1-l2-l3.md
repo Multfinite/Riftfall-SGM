@@ -88,7 +88,7 @@ source: "Riftfall-Topology-Planet/docs/world-pipeline.md §1–§6 [И]; Riftfal
 | `cityStyle` | строка | стиль застройки (`wilderness`, …) |
 | `centerX`, `centerZ` | целые | центр в блоках мира |
 
-Уровни (имена — из использования в `create_default_planet_world` [И]; числовые значения живут во внешнем ABI, подтверждение — открытый вопрос Q-M1):
+Уровни (числа и имена — по внешнему ABI `sgm_shm_v1.hpp`, строки 27–33, репозиторий contracts коммит `2cda18fa`) [И]:
 
 | # | Уровень | Примеры узлов |
 |---|---|---|
@@ -115,7 +115,7 @@ source: "Riftfall-Topology-Planet/docs/world-pipeline.md §1–§6 [И]; Riftfal
 
 Поля таблиц и привязок — по `projection.hpp` [И]:
 
-- **Таблица мира** (`ProjectionTable`): `{abiVersion, world, projectionVersion, planetRadiusBlocks, widthChunks, heightChunks, profile, seams[], caps[]}`; `profile` — `FlatTorus` | `BoundedBox` | `EndlessPlane` (wire-строка — `projection_profile_name`, см. Q-M2).
+- **Таблица мира** (`ProjectionTable`): `{abiVersion, world, projectionVersion, planetRadiusBlocks, widthChunks, heightChunks, profile, seams[], caps[]}`; `profile` — wire-строки `FLAT_TORUS` | `BOUNDED_BOX` | `ENDLESS_PLANE` (`projection_profile_name` в `src/projection.cpp`) [И]. Не путать с `WorldTopologyProfile` внешнего ABI (`CYLINDER_ANTIPODAL_1B`, `TORUS`, `BOUNDED_BOX`, `ENDLESS_PLANE`, `CUBED_SPHERE_6NN` [И]).
 - **Привязка** (`ProjectionBinding`): прямоугольник чанков `[cx0,cx1)×[cz0,cz1)` ↔ `regionRef` (узел L1), плюс `band`, необязательный `seamId`, `yaw`, целочисленные сдвиги `du`, `dv`.
 - **Шов** (`SeamSpec`): `{seamId, kind: Meridian|Pole|CapContour, axis: U|V, at, shiftU, shiftV, yaw, targetWorld}`; `targetWorld` равен своему миру, если шов замыкается внутри (полюсной) [И].
 - **Полярная крышка** (`CapSpec`): квадрат чанков у внутреннего края кольца — `{capId, pole: NORTH|SOUTH, capHalfSideChunks, ringsPerHemisphere, guardBlocks, anchorCx, anchorCz}` [И].
@@ -287,8 +287,8 @@ v = (90° − lat) / 180° · H,    H = W / 2
 
 | ID | Вопрос |
 |---|---|
-| Q-M1 | Численные значения `TopologyLevel` 1..5 во внешнем ABI подтвердить по `contracts.hpp` (имена выше — по употреблению в `topology.cpp`) [?] |
-| Q-M2 | Wire-строки `ProjectionProfile` (`projection_profile_name`) зафиксировать здесь после чтения `projection.cpp` [?] |
+| Q-M1 | **Закрыт:** `TopologyLevel` 1..5 = `World/MacroLandOcean/LargeFeature/SmallFeature/LeafSegment` по внешнему ABI `sgm_shm_v1.hpp` [И] |
+| Q-M2 | **Закрыт:** wire-строки `FLAT_TORUS/BOUNDED_BOX/ENDLESS_PLANE` по `projection_profile_name` [И] |
 | Q-M3 | Уплотнение/хранение дельт: сроки жизни append-only журнала, момент сворачивания в checkpoint [?] |
 | Q-M6 | Период сэмплирования движения объектов из in-RAM слоя в PostgreSQL и владение миром (один писатель; аренда/lease) [?] |
 | Q-M7 | Продукт in-RAM СУБД, если быстрое состояние понадобится вынести из процесса сервиса наружу [?] |
