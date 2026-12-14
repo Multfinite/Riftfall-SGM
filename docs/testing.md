@@ -1,0 +1,66 @@
+# Автотесты: как запускать
+
+Единая точка входа — [tools/run_tests.py](../tools/run_tests.py). Он запускает каждый
+тестовый файл отдельным процессом (тесты написаны как самостоятельные скрипты),
+собирает результаты и печатает сводку.
+
+## Быстрый прогон
+
+```bash
+python tools/run_tests.py                     # world-sim (30 файлов, ~2 мин)
+python tools/run_tests.py --include planet-gen  # planet-gen (28 файлов, ~7 мин)
+python tools/run_tests.py --only map_l1_l3 delta_import world_store
+```
+
+Флаги: `--include` (группа, можно повторять), `--only` (подстроки имён),
+`--with-slow` (gated E2E: реальный planet-gen, climate), `--verbose`.
+
+## PostgreSQL-тесты
+
+Тесты хранилища и импорта дельт включаются переменной окружения:
+
+```powershell
+docker run -d --name riftfall-pg-test -e POSTGRES_PASSWORD=RiftfallTest123 `
+  -e POSTGRES_USER=riftfall -e POSTGRES_DB=riftfall_test -p 55432:5432 postgres:18-alpine
+$env:RIFTFALL_TEST_PG_DSN = 'postgresql://riftfall:RiftfallTest123@127.0.0.1:55432/riftfall_test'
+python tools/run_tests.py --only world_store delta_import
+```
+
+Без DSN эти тесты сами печатают `skip` и не считаются провалом.
+
+## C++ сервис
+
+Сборка и тесты — на машине с MSVC (`scripts/build_env.ps1`):
+
+```powershell
+pwsh -File scripts/build_env.ps1 build
+& <build>/riftfall_sgm_stage1_tests.exe        # 8 тестов, включая импорт L1
+& <build>/riftfall_sgm_projection_tests.exe    # 15 тестов проекции
+& <build>/riftfall_sgm_service.exe --self-check
+```
+
+Ожидание: `SUCCESS!` в doctest и `SELF_CHECK_OK`.
+
+## Мод (Minecraft)
+
+```bash
+cd Riftfall-Topology-Planet
+./gradlew build                                # компиляция и jar
+./gradlew runServer -Driftfall.topology.selftest=true
+```
+
+Самопроверка генерирует океан/равнину/горы в измерении `riftfall_topology:planet`,
+печатает `[RIFTFALL_SELFTEST]` и останавливает сервер.
+
+## Что покрыто
+
+| Область | Тесты |
+| --- | --- |
+| Уровни L1/L2/L3 | `test_map_l1_l3.py` (валидность L1, сэмплирование, план, кэш, экспорт) |
+| Хранилище мира | `test_world_store.py` (причинность, append-only, upsert, конфликт закреплений, DSL) |
+| Импорт дельт | `test_delta_import.py` (частичный импорт, водяной знак, живой PostgreSQL) |
+| Плагины SIM | `test_drainage_routing.py`, `test_seismic_and_resources_plugins.py`, `test_snowpack.py`, `test_wind_advection.py` |
+| Генерация/симуляция | `test_cli_gen_to_sim_smoke.py`, `test_e2e_gen_to_sim_globe.py`, `test_determinism.py` |
+| Плиты/история | `test_plate_history*.py`, `test_gplates_convert*.py` |
+| Сервис C++ | `test_sgm_stage1.cpp`, `test_sgm_projection.cpp` |
+| Мод | сборка + `TopologySelftest` в живом сервере |

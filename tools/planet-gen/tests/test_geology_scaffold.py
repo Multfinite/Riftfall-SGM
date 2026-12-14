@@ -130,9 +130,18 @@ def main() -> int:
             if obj is None:
                 check(f"{layer}.{fid}: присутствует", False)
                 continue
-            ok = ({"kind", "units", "data", "tier", "source", "proxy"} <= set(obj)
+            required = {"kind", "units", "data", "tier", "source"}
+            # Канонический контейнер истории — только field+record contract (§5.1):
+            # без layout/proxy/interpolation на поле (сводка живёт в externalRefs/record).
+            is_history_ref = layer == "history" and fid == "lithosphere.plate_history_ref"
+            if not is_history_ref:
+                required.add("proxy")
+            ok = (required <= set(obj)
                   and obj["tier"] in {"must", "should", "could"}
                   and obj["source"] in {"generated", "imported", "derived"})
+            if is_history_ref:
+                ok = ok and obj.get("recordSchema") == "planet.geology/record/1" \
+                    and not ({"layout", "proxy", "interpolation", "producer"} & set(obj))
             if obj.get("kind") == "table":
                 ok = ok and isinstance(obj["data"], list)
             else:
@@ -228,8 +237,10 @@ def main() -> int:
     check("event/history append-only + recordSchema",
           state["layers"]["event"]["lithosphere.seismic_event"]["appendOnly"] is True
           and state["layers"]["history"]["lithosphere.plate_history_ref"]["appendOnly"] is True)
-    check("Q7/G16: нет кадров истории → interpolation=static",
-          state["layers"]["history"]["lithosphere.plate_history_ref"].get("interpolation") == "static")
+    hist = state["layers"]["history"]["lithosphere.plate_history_ref"]
+    check("Q7/G16: нет кадров истории → поле-контейнер без interpolation (сводка в provenance)",
+          "interpolation" not in hist and hist.get("appendOnly") is True
+          and hist.get("data") == [])
 
     # --- G13: детерминизм ---
     state2 = build_t0_state(
@@ -265,14 +276,27 @@ def main() -> int:
           and "geo.seismic_potential" in annual_ids
           and len(set(all_ids)) == len(all_ids))
 
-    # Каждое stateField реестра реально существует в state.
+    # Поля, которые создаёт только симуляция (дренаж/ресурсные сетки), в GEN t0
+    # отсутствуют по построению; их покрытие проверяют тесты world-sim.
+    SIM_ONLY_DIAGNOSTIC = {
+        "diagnostic.hydrosphere.flow_direction_d4",
+        "diagnostic.hydrosphere.river_discharge_m3s_grid",
+        "diagnostic.hydrosphere.drainage_flow_accum_m3_day_grid",
+        "diagnostic.resources.resource_potential_grid",
+    }
+
+    # Каждое stateField реестра реально существует в state (кроме sim-only диагностик).
     missing = [
         f"{e['stateLayer']}.{e['stateField']}"
         for e in field_export.FIELD_REGISTRY
         if "stateField" in e
         and e["stateField"] not in state["layers"].get(e["stateLayer"], {})
+        and f"{e['stateLayer']}.{e['stateField']}" not in SIM_ONLY_DIAGNOSTIC
     ]
-    check("Q9: все stateField реестра есть в state", not missing, missing)
+    check("Q9: все stateField реестра есть в state (кроме sim-only)", not missing, missing)
+    check("Q9: sim-only диагностики отсутствуют в GEN t0 как задумано",
+          all(f.split(".", 1)[1] not in state["layers"].get(f.split(".", 1)[0], {})
+              for f in SIM_ONLY_DIAGNOSTIC))
 
     # --- F2/F3/F6 на новом geo-срезе ---
     minimal_climate = {

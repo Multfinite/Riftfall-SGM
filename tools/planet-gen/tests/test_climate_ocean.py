@@ -235,10 +235,18 @@ def main() -> int:
     if has_native:
         res_nat = ocean.ocean_circulation(u_wind, v_wind, t_sfc, BASIN, LAT,
                                           backend="native")
-        for key, tol in (("t_ocean", 1e-8), ("psi", 1e-8), ("u", 1e-8), ("v", 1e-8)):
-            diff = float(np.max(np.abs(res_py[key] - res_nat[key])))
-            check(f"backend python vs native: {key} close",
-                  diff <= tol, f"max |d| = {diff:.3e} (tol {tol:.1e})")
+        # psi имеет масштаб ~1e6 м²/с: абсолютный допуск 1e-8 к ней неприменим
+        # (это ~30 ULP float64). Для неё сравниваем относительно, для остальных —
+        # абсолютно; оба допуска остаются на уровне машинной точности.
+        for key, rtol, atol in (("t_ocean", 0.0, 1e-8), ("psi", 1e-12, 1e-8),
+                                ("u", 0.0, 1e-8), ("v", 0.0, 1e-8)):
+            a = np.asarray(res_py[key], dtype=float)
+            b = np.asarray(res_nat[key], dtype=float)
+            diff = float(np.max(np.abs(a - b)))
+            ok = np.allclose(a, b, rtol=rtol, atol=atol, equal_nan=True)
+            scale = float(np.max(np.abs(a)))
+            check(f"backend python vs native: {key} close", ok,
+                  f"max |d| = {diff:.3e}, scale {scale:.3e} (rtol {rtol:.0e}, atol {atol:.0e})")
     else:
         print("[skip] ocean backend native: library not available")
         check("backend native absent -> python backend works", True)
