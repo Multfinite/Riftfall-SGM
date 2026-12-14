@@ -136,12 +136,15 @@ def test_dsl_matches_schema():
 
 
 def test_snapshot_world_schema_args():
+    import tempfile
     captured = {}
     class R: returncode = 0; stderr = ""
     def runner(args):
         captured["args"] = args
         return R()
-    out = snapshot_world_schema("postgresql://db/test", "Earth-0", "Q:/Temp/x/world.dump", runner=runner)
+    with tempfile.TemporaryDirectory() as td:
+        target = str(Path(td) / "world.dump")
+        out = snapshot_world_schema("postgresql://db/test", "Earth-0", target, runner=runner)
     assert out.endswith("world.dump")
     assert captured["args"][0] == "pg_dump"
     assert "world_earth_0" in captured["args"]

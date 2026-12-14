@@ -4,6 +4,21 @@
 тестовый файл отдельным процессом (тесты написаны как самостоятельные скрипты),
 собирает результаты и печатает сводку.
 
+## Полный прогон одной командой
+
+```powershell
+pwsh -File scripts/run_full_checks.ps1            # Python + C++ + мод, что доступно
+pwsh -File scripts/run_full_checks.ps1 -WithPg    # плюс PostgreSQL в Docker
+```
+
+Скрипт запускает секции по очереди и печатает сводку `OK/SKIP/FAIL`:
+отсутствующий инструмент — `SKIP`, а не провал; `FAIL` даёт код возврата 1.
+Параметры: `-RepoRoot`, `-CppBuildDir`, `-ModRepo`, `-PythonExe`, `-SkipPython`,
+`-SkipCpp`, `-SkipMod`, `-WithPg`, `-PgPort`.
+
+Python берётся из соседнего `venv-sgm\Scripts\python.exe`, если он есть
+(нужны `numpy`, `pyyaml`, `psycopg[binary]`), иначе из `python` в PATH.
+
 ## Быстрый прогон
 
 ```bash
