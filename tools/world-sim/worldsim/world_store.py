@@ -41,7 +41,7 @@ SCHEMA_DDL = [
       target_kind text NOT NULL,
       x int, y int, z int,
       payload_json jsonb NOT NULL DEFAULT '{}'::jsonb,
-      supersedes text,
+      supersedes text REFERENCES deltas(delta_id),
       epoch bigint NOT NULL DEFAULT 0
     )
     """,

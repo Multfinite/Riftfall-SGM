@@ -86,9 +86,32 @@ def test_postgres_integration_if_dsn():
     print("pg ok")
 
 
+def test_dsl_matches_schema():
+    from worldsim.world_dsl import parse_dsl, DslError
+    text = (Path(__file__).resolve().parents[1] / "migrations" / "world_schema.dsl").read_text(encoding="utf-8")
+    parsed = parse_dsl(text)
+    assert parsed["database"]["engine"] == "postgresql"
+    assert set(parsed["tables"]) == {"meta", "deltas", "objects_current", "pins"}, parsed["tables"].keys()
+    d = parsed["tables"]["deltas"]
+    assert d["append_only"] is True
+    sup = next(c for c in d["columns"] if c["name"] == "supersedes")
+    assert sup["references"] == {"table": "deltas", "column": "delta_id"}
+    oc = parsed["tables"]["objects_current"]
+    assert {c["name"] for c in oc["columns"] if c["pk"]} == {"object_kind", "object_id"}
+    assert any(tr["table"] == "deltas" and tr["action"] == "reject" for tr in parsed["triggers"])
+    # broken DSL must be rejected
+    try:
+        parse_dsl("table broken {\n  x int\n}\n")
+        raise AssertionError("no-pk table accepted")
+    except DslError:
+        pass
+    print("dsl ok")
+
+
 if __name__ == "__main__":
     test_validate_delta_requires_causality()
     test_validate_delta_categories()
     test_schema_name_and_ddl()
     test_validate_object_current()
+    test_dsl_matches_schema()
     test_postgres_integration_if_dsn()
