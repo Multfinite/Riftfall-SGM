@@ -145,6 +145,8 @@ FIELD_REGISTRY: list[dict] = [
      "source": "CLASSIFY", "scope": "always"},
     {"fieldId": "classify.koppen", "kind": "scalar", "units": "code",
      "source": "CLASSIFY", "scope": "always"},
+    {"fieldId": "biome.id", "kind": "scalar", "units": "code",
+     "source": "CLASSIFY", "scope": "always"},
     {"fieldId": "classify.aridity", "kind": "scalar", "units": "index",
      "source": "CLASSIFY", "scope": "always"},
     {"fieldId": "classify.pth_mm_year", "kind": "scalar", "units": "mm/year",
@@ -490,6 +492,8 @@ def _field_source(ctx: FieldContext, field_id: str) -> tuple[str, object]:
         return "scalar", np.asarray(climate["classify"]["biome_id"], dtype=float)
     if field_id == "classify.koppen":
         return "scalar", np.asarray(climate["classify"]["koppen"], dtype=float)
+    if field_id == "biome.id":
+        return "scalar", np.asarray(climate["classify"]["biome_id"], dtype=float)
     if field_id == "classify.aridity":
         return "scalar", np.asarray(climate["classify"]["aridity"], dtype=float)
     if field_id == "classify.pth_mm_year":
@@ -736,6 +740,8 @@ def _field_is_ready(ctx: FieldContext, field_id: str) -> bool:
         return isinstance(c.get("classify"), dict) and c["classify"].get("biome_id") is not None
     if field_id == "classify.koppen":
         return isinstance(c.get("classify"), dict) and c["classify"].get("koppen") is not None
+    if field_id == "biome.id":
+        return isinstance(c.get("classify"), dict) and c["classify"].get("biome_id") is not None
     if field_id == "classify.aridity":
         return isinstance(c.get("classify"), dict) and c["classify"].get("aridity") is not None
     if field_id == "classify.pth_mm_year":

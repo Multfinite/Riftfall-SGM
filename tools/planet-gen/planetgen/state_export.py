@@ -637,6 +637,25 @@ def _f32_grid(field2d: Any) -> list[list[float]]:
     return [[float(x) for x in row] for row in arr]
 
 
+def _classify_field(climate: dict, key: str):
+    """Поле CLASSIFY (koppen/biome_id) из конвейера климата или None."""
+    cls = climate.get("classify") if isinstance(climate, dict) else None
+    if not isinstance(cls, dict):
+        return None
+    value = cls.get(key)
+    return np.asarray(value) if value is not None else None
+
+
+def _koppen_legend(climate: dict) -> dict:
+    """Легенда кодов Кёппена: код -> строка (Af, Cfb, ...)."""
+    field = _classify_field(climate, "koppen")
+    if field is None:
+        return {}
+    from .climate.classify import koppen_str
+    codes = sorted({int(c) for c in np.unique(field)})
+    return {str(code): koppen_str(code) for code in codes}
+
+
 def _u8_grid(field2d: Any) -> list[list[int]]:
     arr = np.asarray(field2d)
     return [[int(x) for x in row] for row in arr]
@@ -783,6 +802,19 @@ def build_t0_state(*, seed: int, epoch: str, params: Any, field: list[list[float
                 "hydrology.soil_moisture_m": {"kind": "scalar", "units": "m", "data": _f32_grid(soil) if soil is not None else [], "proxy": True},
             },
             "diagnostic": {
+                # Кёппен и биом из стадии CLASSIFY конвейера климата (§7.8): карта климата
+                # планеты, на которую опираются L2-планы и генератор мира.
+                "climate.koppen": {
+                    "kind": "mask", "units": "code", "source": "generated",
+                    "data": _u8_grid(_classify_field(climate, "koppen")) if _classify_field(climate, "koppen") is not None else [],
+                    "legend": _koppen_legend(climate),
+                    "proxy": False,
+                },
+                "climate.biome_id": {
+                    "kind": "mask", "units": "code", "source": "generated",
+                    "data": _u8_grid(_classify_field(climate, "biome_id")) if _classify_field(climate, "biome_id") is not None else [],
+                    "proxy": False,
+                },
                 "surface.albedo": {"kind": "scalar", "units": "1", "data": _f32_grid(albedo) if albedo is not None else [], "proxy": bool(albedo_proxy)},
                 "atmosphere.precipitation_mm_year": {"kind": "scalar", "units": "mm/year", "data": _f32_grid(p_ann) if p_ann is not None else []},
                 "atmosphere.evaporation_mm_year": {"kind": "scalar", "units": "mm/year", "data": _f32_grid(e_ann) if e_ann is not None else []},

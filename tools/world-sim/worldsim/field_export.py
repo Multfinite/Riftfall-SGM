@@ -71,6 +71,8 @@ def _field_id(layer: str, name: str) -> str:
         ("diagnostic", "hydrosphere.drainage_flow_accum"): "water.drainage_flow_accum",
         ("diagnostic", "resources.resource_potential_grid"): "geo.resource_potential",
         ("diagnostic", "lithosphere.seismic_potential"): "lithosphere.seismic_potential",
+        ("diagnostic", "climate.koppen"): "classify.koppen",
+        ("diagnostic", "climate.biome_id"): "biome.id",
     }
     return aliases.get((layer, name), f"state.{layer}.{name}")
 

@@ -42,6 +42,20 @@ def _shape(g):
     return (len(g), len(g[0])) if g else (0, 0)
 
 
+def _numeric_grid_raw(state, layer, field, ny, nx, default=-1):
+    """Сетка чисел из state; отсутствующее поле даёт сетку из default."""
+    g = _grid(state, layer, field)
+    if g is None or _shape(g) != (ny, nx):
+        return [[default] * nx for _ in range(ny)]
+    out = []
+    for row in g:
+        r = []
+        for v in row:
+            r.append(int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else default)
+        out.append(r)
+    return out
+
+
 def _numeric_grid(state, layer, field, ny, nx, default=0.0):
     g = _grid(state, layer, field)
     if g is None or _shape(g) != (ny, nx):
@@ -402,6 +416,8 @@ def build_chunk_plan(state, l1, *, world_id, cx, cz, source_data_version=1,
         if _grid(state, "initial", "atmosphere.surface_temp_c") else None
     ocean_g = _grid(state, "static", "ocean_mask")
     river_g = _grid(state, "static", "hydrosphere.river_mask")
+    koppen_g = _numeric_grid_raw(state, "diagnostic", "climate.koppen", ny, nx, -1)
+    biome_g = _numeric_grid_raw(state, "diagnostic", "climate.biome_id", ny, nx, -1)
 
     # Registered river reaches override sampling along their path cells.
     river_cells = set()
@@ -426,8 +442,16 @@ def build_chunk_plan(state, l1, *, world_id, cx, cz, source_data_version=1,
             row_t.append(temp)
             row_o.append(ocean)
             row_r.append(is_river)
-            # surface_class: 0 вода, 1 песок, 2 трава, 3 камень, 4 снег (контракт 4.1)
+            # surface_class: 0 вода, 1 песок, 2 трава, 3 камень, 4 снег (контракт 4.1).
+            # Приоритет — карта Кёппена планеты: группа E (полярный) -> снег,
+            # группа B (сухой) -> песок; без карты работает правило по температуре.
+            koppen = koppen_g[cz][cx] if cz < ny and cx < nx else -1
+            group = (int(koppen) >> 5) if koppen and koppen > 0 else 0
             if ocean or is_river or height <= 63:
+                row_s.append(1)
+            elif group == 5:
+                row_s.append(4)
+            elif group == 2:
                 row_s.append(1)
             elif temp is not None and temp < -5.0:
                 row_s.append(4)
@@ -486,6 +510,8 @@ def build_chunk_plan(state, l1, *, world_id, cx, cz, source_data_version=1,
             "ocean_mask": ocean_blocks,
             "river_mask": river_blocks,
             "surface_class": surface_blocks,
+            "koppen": [[int(koppen_g[cz][cx]) for _ in range(BLOCKS_PER_CELL)] for _ in range(BLOCKS_PER_CELL)],
+            "biome_id": [[int(biome_g[cz][cx]) for _ in range(BLOCKS_PER_CELL)] for _ in range(BLOCKS_PER_CELL)],
             "sampling": "mixed-feature-aware",
         },
         "districts": districts, "corridors": corridors,

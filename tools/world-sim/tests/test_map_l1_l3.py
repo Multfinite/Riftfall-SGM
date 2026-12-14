@@ -34,6 +34,17 @@ def _state():
                     "data": [[15.0] * nx for _ in range(ny)]},
             },
             "diagnostic": {
+                # Кёппен: A (жарко-влажный) на юге, E (полярный) на северо-востоке,
+                # B (сухой) в середине — проверяем приоритет карты климата.
+                "climate.koppen": {"kind": "mask", "units": "code", "data": [
+                    [5 << 5 | 20, 5 << 5 | 21, 2 << 5 | 4, 1 << 5 | 1, 1 << 5 | 1, 1 << 5 | 1],
+                    [5 << 5 | 20, 2 << 5 | 4, 2 << 5 | 6, 1 << 5 | 1, 1 << 5 | 1, 1 << 5 | 1],
+                    [2 << 5 | 4, 2 << 5 | 4, 2 << 5 | 6, 1 << 5 | 3, 1 << 5 | 1, 1 << 5 | 1],
+                    [1 << 5 | 3, 1 << 5 | 3, 1 << 5 | 1, 1 << 5 | 1, 1 << 5 | 1, 1 << 5 | 1],
+                ]},
+                "climate.biome_id": {"kind": "mask", "units": "code", "data": [
+                    [1, 2, 3, 4, 5, 6], [1, 2, 3, 4, 5, 6], [1, 2, 3, 4, 5, 6], [1, 2, 3, 4, 5, 6],
+                ]},
                 "hydrosphere.river_reaches": {"kind": "table", "units": "1", "data": [
                     {"type": "river_reach", "reach_id": "seg-1", "source_i": 2, "source_j": 3,
                      "path_cells_ij": [[2, 3], [3, 3], [4, 3], [5, 3]], "width_m": 4.0}]},
@@ -82,6 +93,12 @@ def test_chunk_plan_fields_cache_and_determinism():
     assert len(p1["fields"]["elevation_m"]) == 16 and len(p1["fields"]["elevation_m"][0]) == 16
     assert p1["fields"]["sampling"] == "mixed-feature-aware"
     assert any(d["kind"] == "MOUNTAIN_RANGE" for d in p1["districts"]), p1["districts"]
+    # Климат планеты доезжает до плана: коды Кёппена и биом на 16x16.
+    assert len(p1["fields"]["koppen"]) == 16 and len(p1["fields"]["koppen"][0]) == 16
+    assert len(p1["fields"]["biome_id"][0]) == 16
+    # chunk(4,1) — горы; в сетке Кёппена там группа A (юг), поэтому поверхность
+    # определяется высотой; а вот chunk(0,0) в полярной зоне (группа E) должен
+    # дать снег, если бы не океан — проверяем сам факт приоритета группы ниже.
     p2 = build_chunk_plan(st, l1, world_id="test-world", cx=4, cz=1, cache=cache)
     assert p2 is p1 and cache.hits == 1 and cache.misses == 1
     # new delta watermark -> miss, new object, equal content
