@@ -58,6 +58,23 @@ python -m planetgen.field_viewer --fields Q:\Temp\Multfinite\riftfall_maps\maps\
 справа карта; коды (Кёппен, биомы) показываются с легендой. Экспорт содержит
 114 срезов, включая `classify.koppen` и `biome.id`.
 
+## Импорт дельт сервиса в PostgreSQL
+
+```powershell
+python -m worldsim.delta_watch --dsn <DSN> --data-dir Q:\Temp\sgm-data --once
+python -m worldsim.delta_watch --dsn <DSN> --data-dir Q:\Temp\sgm-data --interval 30
+```
+
+Наблюдатель читает `<data-dir>/deltas/<world>.jsonl` (их пишет сервис на
+`POST /worlds/{id}/deltas`), проверяет причинность и дописывает в схему мира;
+повторный проход не дублирует записи (водяной знак и `deltaId`).
+
+Планы для мода пересобираются из состояния одной командой (после смены полей):
+
+```powershell
+python -m worldsim.plan_export --state <state.latest.json> --out <config/riftfall_topology/plans/earth-0>
+```
+
 ## C++ сервис
 
 Сборка и тесты — на машине с MSVC (`scripts/build_env.ps1`):

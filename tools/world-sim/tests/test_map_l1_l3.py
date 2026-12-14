@@ -132,8 +132,26 @@ def test_export_plans_directory_for_mod():
     print("export ok")
 
 
+def test_plan_export_cli_from_state_file():
+    import tempfile
+    from worldsim.plan_export import main as export_main
+    st = _state()
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        state_path = td / "state.json"
+        state_path.write_text(json.dumps(st), encoding="utf-8")
+        out = td / "plans"
+        rc = export_main(["--state", str(state_path), "--out", str(out), "--world", "cli-world"])
+        assert rc == 0
+        assert (out / "world.json").exists() and (out / "c0_0.json").exists()
+        meta = json.loads((out / "world.json").read_text(encoding="utf-8"))
+        assert meta["worldId"] == "cli-world" and meta["planCount"] == 24
+    print("cli export ok")
+
+
 if __name__ == "__main__":
     test_import_builds_valid_l1_without_settlements()
     test_feature_aware_sampling_preserves_ridge()
     test_chunk_plan_fields_cache_and_determinism()
     test_export_plans_directory_for_mod()
+    test_plan_export_cli_from_state_file()
