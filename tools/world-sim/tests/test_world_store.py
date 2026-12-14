@@ -3,7 +3,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from worldsim.world_store import (
-    SCHEMA_DDL, PinConflictError, append_delta, ensure_schema, schema_name, snapshot_world_schema,
+    SCHEMA_DDL, PinConflictError, add_pin, append_delta, ensure_schema, schema_name,
+    snapshot_world_schema, upsert_object_current,
     validate_delta, validate_object_current,
 )
 
@@ -71,18 +72,43 @@ def test_postgres_integration_if_dsn():
         return
     import psycopg
     with psycopg.connect(dsn) as conn:
+        # clean slate: the test must be re-runnable against a shared server
+        with conn.cursor() as cur:
+            cur.execute('DROP SCHEMA IF EXISTS "world_test_world" CASCADE')
+        conn.commit()
         sch = ensure_schema(conn, "test-world", planet_id="test-planet")
         conn.commit()
         append_delta(conn, "test-world", _delta(deltaId="d-pg-1", worldId="test-world"), epoch=1)
         conn.commit()
+        with conn.cursor() as cur:
+            cur.execute(f'SELECT count(*) FROM "{sch}".deltas')
+            assert cur.fetchone()[0] == 1
+        conn.commit()
+        # append-only trigger must reject UPDATE
         try:
             with conn.cursor() as cur:
-                cur.execute(f'SELECT count(*) FROM "{sch}".deltas')
-                assert cur.fetchone()[0] == 1
                 cur.execute(f'UPDATE "{sch}".deltas SET tick=999 WHERE delta_id=%s', ("d-pg-1",))
             raise AssertionError("append-only trigger did not reject UPDATE")
-        except Exception:
+        except Exception as exc:
             conn.rollback()
+            assert "append-only" in str(exc), exc
+        # object current upsert (twice -> version bumps, single row)
+        upsert_object_current(conn, "test-world", {"objectKind": "MOB", "objectId": "m-1", "tick": 1, "x": 1.0, "y": 64.0, "z": 2.0})
+        upsert_object_current(conn, "test-world", {"objectKind": "MOB", "objectId": "m-1", "tick": 2, "x": 1.5, "y": 64.0, "z": 2.0})
+        conn.commit()
+        with conn.cursor() as cur:
+            cur.execute(f'SELECT tick, x, version FROM "{sch}".objects_current WHERE object_kind=%s AND object_id=%s', ("MOB", "m-1"))
+            row = cur.fetchone()
+            assert row[0] == 2 and abs(row[1] - 1.5) < 1e-9 and row[2] == 2, row
+        # pins conflict must be an explicit error naming both ids
+        add_pin(conn, "test-world", {"pinId": "p-1", "kind": "BIOME", "target": {"region": "R1"}})
+        conn.commit()
+        try:
+            add_pin(conn, "test-world", {"pinId": "p-2", "kind": "BIOME", "target": {"region": "R1"}})
+            raise AssertionError("pin conflict was not rejected")
+        except PinConflictError as exc:
+            conn.rollback()
+            assert "p-1" in str(exc) and "p-2" in str(exc), exc
     print("pg ok")
 
 
