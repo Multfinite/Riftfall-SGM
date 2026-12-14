@@ -43,6 +43,21 @@ python tools/run_tests.py --only world_store delta_import
 
 Без DSN эти тесты сами печатают `skip` и не считаются провалом.
 
+## Экспорт всех карт и просмотрщик
+
+```powershell
+cd tools/planet-gen
+python -m planetgen.cli --seed 0x5eed --out Q:\Temp\Multfinite\riftfall_maps `
+  --grid 64 32 --export-fields all --moisture-prepass fast
+python -m planetgen.field_viewer --fields Q:\Temp\Multfinite\riftfall_maps\maps\fields `
+  --state Q:\Temp\Multfinite\riftfall_maps\state.latest.json `
+  --out Q:\Temp\Multfinite\riftfall_maps\viewer.html
+```
+
+`viewer.html` автономный (данные встроены, сеть не нужна): слева список полей,
+справа карта; коды (Кёппен, биомы) показываются с легендой. Экспорт содержит
+114 срезов, включая `classify.koppen` и `biome.id`.
+
 ## C++ сервис
 
 Сборка и тесты — на машине с MSVC (`scripts/build_env.ps1`):
