@@ -96,7 +96,27 @@ def test_chunk_plan_fields_cache_and_determinism():
     print("plan ok")
 
 
+def test_export_plans_directory_for_mod():
+    import tempfile
+    from worldsim.plan_export import export_plans
+    st = _state()
+    with tempfile.TemporaryDirectory() as td:
+        meta = export_plans(st, td, world_id="test-world")
+        assert meta["widthChunks"] == 6 and meta["heightChunks"] == 4
+        assert meta["planCount"] == 24, meta
+        d = Path(td)
+        assert (d / "world.json").exists()
+        plan = json.loads((d / "c4_1.json").read_text(encoding="utf-8"))
+        assert plan["schema"] == "planet.map-plan-l2/1"
+        elev = plan["fields"]["elevation_m"]
+        assert len(elev) == 16 and len(elev[0]) == 16
+        # files are compact and re-readable
+        assert (d / "c0_0.json").exists()
+    print("export ok")
+
+
 if __name__ == "__main__":
     test_import_builds_valid_l1_without_settlements()
     test_feature_aware_sampling_preserves_ridge()
     test_chunk_plan_fields_cache_and_determinism()
+    test_export_plans_directory_for_mod()
