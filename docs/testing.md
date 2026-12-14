@@ -9,6 +9,7 @@
 ```powershell
 pwsh -File scripts/run_full_checks.ps1            # Python + C++ + мод, что доступно
 pwsh -File scripts/run_full_checks.ps1 -WithPg    # плюс PostgreSQL в Docker
+pwsh -File scripts/run_full_checks.ps1 -WithGameSelftest  # плюс живой сервер мода
 ```
 
 Скрипт запускает секции по очереди и печатает сводку `OK/SKIP/FAIL`:

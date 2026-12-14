@@ -16,6 +16,7 @@ param(
     [switch]$SkipCpp,
     [switch]$SkipMod,
     [switch]$WithPg,
+    [switch]$WithGameSelftest,
     [string]$PythonExe = '',
     [int]$PgPort = 55432,
     [string]$PgContainer = 'riftfall-pg-test'
@@ -155,6 +156,29 @@ if (-not $SkipMod) {
             } else {
                 Add-Result 'mod-build' 'FAIL' "$tail"
                 $out | Select-Object -Last 25 | ForEach-Object { Write-Host "      $_" }
+            }
+        } finally {
+            Pop-Location
+        }
+    }
+}
+
+# --- Живой тест мода (необязательно) ---
+if ($WithGameSelftest) {
+    $mod = Resolve-ModRepo $ModRepo $RepoRoot
+    if (-not $mod) {
+        Add-Result 'mod-selftest' 'SKIP' 'Riftfall-Topology-Planet не найден рядом'
+    } else {
+        Push-Location $mod
+        try {
+            $out = & .\gradlew.bat runServer --console=plain --no-daemon `
+                '-Driftfall.topology.selftest=true' 2>&1
+            $line = ($out | Select-String -Pattern 'RIFTFALL_SELFTEST' | Select-Object -Last 1)
+            if ($line) {
+                Add-Result 'mod-selftest' 'OK' ($line.Line.Trim())
+            } else {
+                Add-Result 'mod-selftest' 'FAIL' 'нет строки RIFTFALL_SELFTEST'
+                $out | Select-Object -Last 20 | ForEach-Object { Write-Host "      $_" }
             }
         } finally {
             Pop-Location
