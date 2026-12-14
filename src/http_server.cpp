@@ -476,6 +476,69 @@ void SgmHttpServer::register_routes() {
         }
     });
 
+    // Приём дельт мира от мода (P6.3 -> P4): запись JSONL в dataDir/deltas/<world>.jsonl.
+    // Сервис проверяет обязательную причинность и не хранит блоки у себя; импорт в
+    // PostgreSQL делает отдельный инструмент (tools/world-sim/worldsim/delta_import.py).
+    svr.Post(R"(/worlds/([^/]+)/deltas)", [this](const httplib::Request& req, httplib::Response& res) {
+        const std::string wid = req.matches[1];
+        try {
+            const auto body = nlohmann::json::parse(req.body);
+            const nlohmann::json records = body.contains("deltas") && body["deltas"].is_array()
+                ? body["deltas"]
+                : (body.is_array() ? body : nlohmann::json::array());
+            if (!body.is_array() && !(body.contains("deltas") && body["deltas"].is_array())) {
+                set_error(res, 400, "INVALID_DELTA", "expected an array or {deltas: [...]}");
+                return;
+            }
+            int accepted = 0;
+            int rejected = 0;
+            std::vector<std::string> errors;
+            const auto write_line = [&, this](const nlohmann::json& rec) {
+                const nlohmann::json cause = rec.value("cause", nlohmann::json::object());
+                const nlohmann::json actor = rec.value("actor", nlohmann::json::object());
+                if (!rec.contains("deltaId") || !rec.contains("category") ||
+                    !cause.contains("kind") || !cause.contains("refId") ||
+                    !cause.contains("reasonCode") || !actor.contains("kind") ||
+                    !actor.contains("id")) {
+                    return std::string("missing deltaId/category/cause(kind,refId,reasonCode)/actor(kind,id)");
+                }
+                if (dataDir_.empty()) {
+                    return std::string("dataDir is empty");
+                }
+                std::error_code ec;
+                const std::filesystem::path dir = std::filesystem::path(dataDir_) / "deltas";
+                std::filesystem::create_directories(dir, ec);
+                const std::filesystem::path file = dir / (wid + ".jsonl");
+                std::ofstream out(file, std::ios::app | std::ios::binary);
+                if (!out) {
+                    return std::string("cannot open ") + file.string();
+                }
+                nlohmann::json line = rec;
+                line["worldId"] = wid;
+                out << line.dump() << "\n";
+                return std::string();
+            };
+            for (const auto& rec : records) {
+                const std::string err = write_line(rec);
+                if (err.empty()) {
+                    ++accepted;
+                } else {
+                    ++rejected;
+                    if (errors.size() < 10) {
+                        errors.push_back((rec.contains("deltaId") ? rec["deltaId"].get<std::string>() : std::string("?")) + ": " + err);
+                    }
+                }
+            }
+            nlohmann::json out{{"worldId", wid}, {"accepted", accepted}, {"rejected", rejected}};
+            if (!errors.empty()) {
+                out["errors"] = errors;
+            }
+            set_json(res, rejected == 0 ? 200 : 207, out);
+        } catch (const std::exception& e) {
+            set_error(res, 400, "INVALID_DELTA", e.what());
+        }
+    });
+
     svr.Get("/projection/state", [this](const httplib::Request&, httplib::Response& res) {
         std::lock_guard<std::mutex> lk(mu_);
         nlohmann::json errors = nlohmann::json::array();

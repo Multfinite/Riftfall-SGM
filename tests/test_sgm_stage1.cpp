@@ -388,3 +388,48 @@ TEST_CASE("HTTP import-l1 endpoint accepts public L1 document") {
     svr.stop();
     std::filesystem::remove_all(dir);
 }
+
+TEST_CASE("HTTP delta intake appends JSONL and rejects records without causality") {
+    const std::filesystem::path dir = temp_dir() / "deltas_http";
+    std::filesystem::remove_all(dir);
+    SgmHttpServer svr(dir.string(), "");
+    REQUIRE(svr.start_async("127.0.0.1", 0));
+    httplib::Client cli("127.0.0.1", svr.bound_port());
+    cli.set_connection_timeout(3);
+    cli.set_read_timeout(5);
+
+    const std::string ok = R"({"deltas":[
+      {"deltaId":"d-1","category":"BLOCK_PLACED","t":5,
+       "target":{"x":1,"y":64,"z":-2,"blockBefore":"minecraft:air","blockAfter":"minecraft:stone"},
+       "cause":{"kind":"PLAYER","refId":"p-1","reasonCode":"PLAYER_PLACE"},
+       "actor":{"kind":"PLAYER","id":"p-1"}}]})";
+    auto r1 = cli.Post("/worlds/earth-0/deltas", ok, "application/json");
+    REQUIRE(r1);
+    CHECK(r1->status == 200);
+    CHECK(nlohmann::json::parse(r1->body).at("accepted") == 1);
+
+    const std::string bad = R"({"deltas":[{"deltaId":"d-2","category":"BLOCK_REMOVED"}]})";
+    auto r2 = cli.Post("/worlds/earth-0/deltas", bad, "application/json");
+    REQUIRE(r2);
+    CHECK(r2->status == 207);
+    const auto j2 = nlohmann::json::parse(r2->body);
+    CHECK(j2.at("rejected") == 1);
+    CHECK(j2.at("accepted") == 0);
+
+    const auto file = dir / "deltas" / "earth-0.jsonl";
+    REQUIRE(std::filesystem::exists(file));
+    int lines = 0;
+    {
+        std::ifstream in(file);
+        std::string line;
+        while (std::getline(in, line)) {
+            ++lines;
+            const auto rec = nlohmann::json::parse(line);
+            CHECK(rec.at("worldId") == "earth-0");
+            CHECK(rec.at("cause").at("reasonCode") == "PLAYER_PLACE");
+        }
+    }
+    CHECK(lines == 1);
+    svr.stop();
+    std::filesystem::remove_all(dir);
+}
