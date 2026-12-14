@@ -74,6 +74,7 @@ cd Riftfall-Topology-Planet
 | Уровни L1/L2/L3 | `test_map_l1_l3.py` (валидность L1, сэмплирование, план, кэш, экспорт) |
 | Хранилище мира | `test_world_store.py` (причинность, append-only, upsert, конфликт закреплений, DSL) |
 | Импорт дельт | `test_delta_import.py` (частичный импорт, водяной знак, живой PostgreSQL) |
+| Просмотр карт | `test_field_viewer.py` (автономный HTML, легенды кодов) |
 | Плагины SIM | `test_drainage_routing.py`, `test_seismic_and_resources_plugins.py`, `test_snowpack.py`, `test_wind_advection.py` |
 | Генерация/симуляция | `test_cli_gen_to_sim_smoke.py`, `test_e2e_gen_to_sim_globe.py`, `test_determinism.py` |
 | Плиты/история | `test_plate_history*.py`, `test_gplates_convert*.py` |
