@@ -320,3 +320,41 @@ TEST_CASE("Live SgmHttpServer endpoints, ChunkBuildPlan, Observatory HTML, and S
     std::filesystem::remove_all(dir);
     std::filesystem::remove(shmPath);
 }
+
+TEST_CASE("Import public L1 document into SgmUniverse with ref remapping") {
+    const auto doc = nlohmann::json::parse(R"({
+      "schema": "planet.topology-l1/1", "worldId": "imported-1", "worldName": "Imported",
+      "widthChunks": 6, "heightChunks": 4, "seed": 7,
+      "nodes": [
+        {"ref": "SGM/Topo/WORLD/1", "parentRef": "", "level": 1, "kind": "WORLD", "name": "Imported", "medium": "LAND", "yMin": -64, "yMax": 320, "priority": 0, "cityStyle": "wilderness", "centerX": 0, "centerZ": 0},
+        {"ref": "SGM/Topo/CONTINENT/1", "parentRef": "SGM/Topo/WORLD/1", "level": 2, "kind": "CONTINENT", "name": "Continent 1", "medium": "LAND", "yMin": -64, "yMax": 320, "priority": 2, "cityStyle": "wilderness", "centerX": 40, "centerZ": 24},
+        {"ref": "SGM/Topo/MOUNTAIN_RANGE/1", "parentRef": "SGM/Topo/CONTINENT/1", "level": 3, "kind": "MOUNTAIN_RANGE", "name": "Mountains 1", "medium": "LAND", "yMin": 0, "yMax": 320, "priority": 10, "cityStyle": "wilderness", "centerX": 72, "centerZ": 8}
+      ],
+      "edges": [
+        {"fromRef": "SGM/Topo/WORLD/1", "toRef": "SGM/Topo/CONTINENT/1", "medium": "LAND", "travelCost": 1.0, "bidirectional": true, "antipodalPole": false, "label": "contains-link"}
+      ],
+      "polygons": [
+        {"ref": "SGM/Topo/CONTINENT/1", "name": "Continent 1", "kind": "CONTINENT", "medium": "LAND", "priority": 2, "yMin": -64, "yMax": 320, "blendThickness": 4, "cityStyle": "wilderness", "crossesSeam": false, "vertices": [[32, 0], [96, 0], [96, 64], [32, 64]]}
+      ],
+      "corridors": []
+    })");
+    SgmUniverse uni;
+    std::string err;
+    REQUIRE(import_topology_document(uni, doc, err));
+    INFO("import error: " << err);
+    const auto* w = uni.find_world("imported-1");
+    REQUIRE(w != nullptr);
+    CHECK(w->nodeRefs.size() == 3);
+    CHECK(w->polygons.size() == 1);
+    CHECK(uni.validate_world("imported-1").ok);
+    // Duplicate import must be rejected before mutation.
+    std::string err2;
+    CHECK(!import_topology_document(uni, doc, err2));
+    // Level inversion must be rejected in pre-validation.
+    auto bad = doc;
+    bad["worldId"] = "imported-bad";
+    bad["nodes"][1]["level"] = 1;
+    std::string err3;
+    CHECK(!import_topology_document(uni, bad, err3));
+    CHECK(uni.find_world("imported-bad") == nullptr);
+}
