@@ -358,3 +358,33 @@ TEST_CASE("Import public L1 document into SgmUniverse with ref remapping") {
     CHECK(!import_topology_document(uni, bad, err3));
     CHECK(uni.find_world("imported-bad") == nullptr);
 }
+
+TEST_CASE("HTTP import-l1 endpoint accepts public L1 document") {
+    const std::filesystem::path dir = temp_dir() / "import_http_data";
+    std::filesystem::remove_all(dir);
+    SgmHttpServer svr(dir.string(), "");
+    REQUIRE(svr.start_async("127.0.0.1", 0));
+    httplib::Client cli("127.0.0.1", svr.bound_port());
+    cli.set_connection_timeout(3);
+    cli.set_read_timeout(5);
+    const std::string body = R"({
+      "schema": "planet.topology-l1/1", "worldId": "http-import-1", "worldName": "HTTP Import",
+      "widthChunks": 6, "heightChunks": 4,
+      "nodes": [
+        {"ref": "SGM/Topo/WORLD/1", "parentRef": "", "level": 1, "kind": "WORLD", "name": "HTTP Import", "medium": "LAND", "yMin": -64, "yMax": 320, "priority": 0, "cityStyle": "wilderness", "centerX": 0, "centerZ": 0},
+        {"ref": "SGM/Topo/CONTINENT/1", "parentRef": "SGM/Topo/WORLD/1", "level": 2, "kind": "CONTINENT", "name": "Continent 1", "medium": "LAND", "yMin": -64, "yMax": 320, "priority": 2, "cityStyle": "wilderness", "centerX": 40, "centerZ": 24}
+      ],
+      "edges": [], "polygons": [], "corridors": []
+    })";
+    auto ok = cli.Post("/worlds/import-l1", body, "application/json");
+    REQUIRE(ok);
+    CHECK(ok->status == 201);
+    auto topo = cli.Get("/worlds/http-import-1/topology");
+    REQUIRE(topo);
+    CHECK(topo->status == 200);
+    auto dup = cli.Post("/worlds/import-l1", body, "application/json");
+    REQUIRE(dup);
+    CHECK(dup->status == 400);
+    svr.stop();
+    std::filesystem::remove_all(dir);
+}

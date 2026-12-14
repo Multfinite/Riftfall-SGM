@@ -252,3 +252,21 @@ def add_pin(conn, world_id: str, pin: dict[str, Any], epoch: int = 0) -> str:
             ),
         )
     return pin["pinId"]
+
+def snapshot_world_schema(dsn: str, world_id: str, out_path, *, runner=None, pg_dump: str = "pg_dump") -> str:
+    """Epoch snapshot of one world schema via pg_dump (contract 5.3/P4.5).
+
+    `runner` is injectable for tests: callable(list[str]) -> object with
+    attribute `returncode`. Raises RuntimeError on non-zero exit.
+    """
+    import subprocess
+    from pathlib import Path as _Path
+    sch = schema_name(world_id)
+    out = _Path(out_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    args = [pg_dump, dsn, "--schema", sch, "--format=custom", "--file", str(out)]
+    run = runner if runner is not None else (lambda a: subprocess.run(a, capture_output=True, text=True))
+    res = run(args)
+    if getattr(res, "returncode", 1) != 0:
+        raise RuntimeError(f"pg_dump failed for schema {sch}: {getattr(res, 'stderr', '')}")
+    return str(out)

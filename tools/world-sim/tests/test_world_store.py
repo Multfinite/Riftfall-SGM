@@ -3,7 +3,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from worldsim.world_store import (
-    SCHEMA_DDL, PinConflictError, append_delta, ensure_schema, schema_name,
+    SCHEMA_DDL, PinConflictError, append_delta, ensure_schema, schema_name, snapshot_world_schema,
     validate_delta, validate_object_current,
 )
 
@@ -108,10 +108,25 @@ def test_dsl_matches_schema():
     print("dsl ok")
 
 
+
+def test_snapshot_world_schema_args():
+    captured = {}
+    class R: returncode = 0; stderr = ""
+    def runner(args):
+        captured["args"] = args
+        return R()
+    out = snapshot_world_schema("postgresql://db/test", "Earth-0", "Q:/Temp/x/world.dump", runner=runner)
+    assert out.endswith("world.dump")
+    assert captured["args"][0] == "pg_dump"
+    assert "world_earth_0" in captured["args"]
+    print("snapshot ok")
+
+
 if __name__ == "__main__":
     test_validate_delta_requires_causality()
     test_validate_delta_categories()
     test_schema_name_and_ddl()
     test_validate_object_current()
     test_dsl_matches_schema()
+    test_snapshot_world_schema_args()
     test_postgres_integration_if_dsn()

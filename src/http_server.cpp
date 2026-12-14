@@ -447,6 +447,35 @@ void SgmHttpServer::register_routes() {
         }
     });
 
+    svr.Post("/worlds/import-l1", [this](const httplib::Request& req, httplib::Response& res) {
+        try {
+            const auto body = nlohmann::json::parse(req.body);
+            const std::string worldId = body.value("worldId", std::string{});
+            nlohmann::json summary;
+            std::size_t nodeCount = 0;
+            {
+                std::lock_guard<std::mutex> lk(mu_);
+                std::string err;
+                if (!import_topology_document(universe_, body, err)) {
+                    set_error(res, 400, "INVALID_L1_DOCUMENT", err);
+                    return;
+                }
+                const auto* w = universe_.find_world(worldId);
+                if (w == nullptr) {
+                    set_error(res, 400, "INVALID_L1_DOCUMENT", "world not found after import");
+                    return;
+                }
+                summary = world_summary_to_json(*w);
+                nodeCount = w->nodeRefs.size();
+            }
+            publish_sse("TopologyChanged",
+                        nlohmann::json{{"worldId", worldId}, {"action", "L1_IMPORTED"}, {"nodeCount", nodeCount}}.dump());
+            set_json(res, 201, nlohmann::json{{"world", summary}, {"nodeCount", nodeCount}});
+        } catch (const std::exception& e) {
+            set_error(res, 400, "INVALID_L1_DOCUMENT", e.what());
+        }
+    });
+
     svr.Get("/projection/state", [this](const httplib::Request&, httplib::Response& res) {
         std::lock_guard<std::mutex> lk(mu_);
         nlohmann::json errors = nlohmann::json::array();
