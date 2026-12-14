@@ -412,21 +412,34 @@ def build_chunk_plan(state, l1, *, world_id, cx, cz, source_data_version=1,
                 if isinstance(p, (list, tuple)) and len(p) >= 2:
                     river_cells.add((int(p[1]), int(p[0])))
 
-    elev_blocks, temp_blocks, ocean_blocks, river_blocks = [], [], [], []
+    elev_blocks, temp_blocks, ocean_blocks, river_blocks, surface_blocks = [], [], [], [], []
     for bz in range(BLOCKS_PER_CELL):
         gz = cz + (bz + 0.5) / BLOCKS_PER_CELL - 0.5
-        row_e, row_t, row_o, row_r = [], [], [], []
+        row_e, row_t, row_o, row_r, row_s = [], [], [], [], []
         for bx in range(BLOCKS_PER_CELL):
             gx = cx + (bx + 0.5) / BLOCKS_PER_CELL - 0.5
-            row_e.append(round(_sample_continuous(elev, tcls, gz, gx), 4))
-            row_t.append(round(_sample_continuous(temp_g, tcls, gz, gx), 4) if temp_g else None)
-            row_o.append(int(bool(_sample_nearest(ocean_g, gz, gx))) if ocean_g else (1 if row_e[-1] < 0 else 0))
-            is_river = (cz, cx) in river_cells or (river_g is not None and bool(_sample_nearest(river_g, gz, gx)))
-            row_r.append(1 if is_river else 0)
+            height = round(_sample_continuous(elev, tcls, gz, gx), 4)
+            temp = round(_sample_continuous(temp_g, tcls, gz, gx), 4) if temp_g else None
+            ocean = int(bool(_sample_nearest(ocean_g, gz, gx))) if ocean_g else (1 if height < 0 else 0)
+            is_river = 1 if ((cz, cx) in river_cells or (river_g is not None and bool(_sample_nearest(river_g, gz, gx)))) else 0
+            row_e.append(height)
+            row_t.append(temp)
+            row_o.append(ocean)
+            row_r.append(is_river)
+            # surface_class: 0 вода, 1 песок, 2 трава, 3 камень, 4 снег (контракт 4.1)
+            if ocean or is_river or height <= 63:
+                row_s.append(1)
+            elif temp is not None and temp < -5.0:
+                row_s.append(4)
+            elif height > 140:
+                row_s.append(3)
+            else:
+                row_s.append(2)
         elev_blocks.append(row_e)
         temp_blocks.append(row_t)
         ocean_blocks.append(row_o)
         river_blocks.append(row_r)
+        surface_blocks.append(row_s)
 
     x0, z0 = cx * BLOCKS_PER_CELL, cz * BLOCKS_PER_CELL
     x1, z1 = x0 + BLOCKS_PER_CELL, z0 + BLOCKS_PER_CELL
@@ -472,6 +485,7 @@ def build_chunk_plan(state, l1, *, world_id, cx, cz, source_data_version=1,
             "surface_temp_c": temp_blocks if temp_g else None,
             "ocean_mask": ocean_blocks,
             "river_mask": river_blocks,
+            "surface_class": surface_blocks,
             "sampling": "mixed-feature-aware",
         },
         "districts": districts, "corridors": corridors,
