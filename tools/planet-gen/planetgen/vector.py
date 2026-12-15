@@ -297,7 +297,13 @@ def level_polygons(field: list[list[float]], nx: int, ny: int, level: float,
             continue
         points = [(point[0] - x_offset, point[1] - y_offset)
                   for point in chain_points]
-        if points[0] == points[-1]:
+        # Концы цепочки могут разойтись на единицы ULP (интерполяция одного и
+        # того же узла с разных сторон ячейки). Такое кольцо замкнуто; без
+        # допуска оно уходило в «открытые» и замыкалось по рамке карты, давая
+        # полигоны с шипами до полюса.
+        if (abs(points[0][0] - points[-1][0]) <= 1e-6
+                and abs(points[0][1] - points[-1][1]) <= 1e-6):
+            points[-1] = points[0]
             closed_rings.append(points)
         else:
             open_rings.append(points)

@@ -91,6 +91,16 @@ python -m worldsim.delta_watch --dsn <DSN> --data-dir Q:\Temp\sgm-data --interva
 python -m worldsim.plan_export --state <state.latest.json> --out <config/riftfall_topology/plans/earth-0>
 ```
 
+## Климат в точке (включая океан)
+
+```powershell
+cd tools/planet-gen
+python -m planetgen.climate.point --export Q:\Temp\Multfinite\riftfall_export_1440 --lat 0 --lon -140
+```
+
+Полигональные слои климата обрезаны по суше; для океана/морей ответ даёт
+`maps/climate/climate-points.json` (см. docs/contracts/climate-map-format.md).
+
 ## C++ сервис
 
 Сборка и тесты — на машине с MSVC (`scripts/build_env.ps1`):

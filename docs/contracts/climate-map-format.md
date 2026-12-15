@@ -36,6 +36,7 @@ source: "tools/planet-gen/planetgen/climate/polygons.py; tools/planet-gen/planet
 | `biomes.geojson` | `climate.biomes` | Биомы CLASSIFY | категориальный |
 | `precipitation-annual.geojson` | `climate.precipitation` | Годовые осадки, мм/год | полосатый (изополя) |
 | `temperature-annual.geojson` | `temperature.annual` | Годовая температура, °C (существующий канон) | полосатый (канон SW-0034) |
+| `climate-points.json` | — (таблица, не слой) | Сетка климата для точечных запросов, включая океан/моря | таблица `planet.climate-points/1` |
 
 Порядок в overlays: `temperature.annual` — 310, `climate.koppen` — 311,
 `climate.biomes` — 312, `climate.precipitation` — 313. Включён по умолчанию
@@ -50,6 +51,12 @@ source: "tools/planet-gen/planetgen/climate/polygons.py; tools/planet-gen/planet
 - Контуры строятся из узловой сетки поля (центры ячеек → билинейно, долгота
   замкнута) движком «изополос» (`isobands.build_bands`); упрощение — Дуглас—Пекер
   (`band_tolerance_deg`), обрезка по широте — `vector_lat_clamp_deg`.
+- **Обрезка по суше:** `koppen.geojson`, `biomes.geojson` и
+  `precipitation-annual.geojson` строятся только по суше (маска воды
+  `is_water` конвейера): климатические полигоны не выходят за пределы рельефа,
+  океан и моря ими не покрываются. Канонический `temperature-annual.geojson`
+  остаётся глобальным (SW-0034). Океанические точки отвечает таблица
+  `climate-points.json` (§5).
 - Пустой слой недопустим: `features` непуст, у каждой фичи непустые
   `coordinates`.
 
@@ -114,10 +121,41 @@ SW-0034 (`color`, `level`, `tempC`, `unit: "°C"`, `label`, при полярн�
 (sha256 файла слоя). Валидатор оверлеев требует: цвет в `#rrggbb`,
 координаты в диапазоне lon/lat, непустую легенду [И].
 
-## 5. Отчёт и проверяемость
+## 5. Таблица точек `climate-points.json` и запрос по координатам
+
+`maps/climate/climate-points.json`, схема `planet.climate-points/1`:
+
+```json
+{
+  "schema": "planet.climate-points/1",
+  "grid": {"nx": 1440, "ny": 720, "lonMin": -180.0, "latMax": 90.0,
+           "lonStep": 0.25, "latStep": 0.25},
+  "legend": {"33": "Af", "105": "Cfb", "181": "EF"},
+  "koppen": [[33, 33, ...], ...],
+  "biome_id": [[1, 1, ...], ...],
+  "is_water": [[1, 1, ...], ...]
+}
+```
+
+- Сетка центров ячеек, строка 0 — север (`latMax`), долгота заворачивается в
+  `[−180, 180)`. `koppen` — коды Кёппена, `biome_id` — биомы CLASSIFY,
+  `is_water` — 1 для океана/моря/озёр.
+- Отвечает на вопрос «какой климат в этой точке» **для любой точки**, в том
+  числе в океане и морях (где полигональной карты нет): по координатам берётся
+  ближайшая ячейка, выдаются класс Кёппена (код и строку), биом и признак
+  вода/суша.
+- Запрос:
+  `python -m planetgen.climate.point --export <каталог экспорта> --lat 0 --lon -140`
+  (или `--file <climate-points.json>`), флаг `--json` даёт машинный ответ:
+  `{"lat":…, "lon":…, "ocean":true, "koppen":"Af", "koppenCode":33,
+  "biomeId":1, "biome":"TropicalRainForest", ...}`.
+- В `report.json` этот файл указан в `climatePolygons["climate-points.json"]`.
+
+## 6. Отчёт и проверяемость
 
 - `report.json` → `climatePolygons`: словарь `{ "<файл>.geojson": {"file", "features", "bytes"} }`
-  для `koppen.geojson`, `biomes.geojson`, `precipitation-annual.geojson`.
+  для `koppen.geojson`, `biomes.geojson`, `precipitation-annual.geojson` и
+  запись `climate-points.json`.
 - `temperatureField` в отчёте — прежний канон.
 - Тест `tools/planet-gen/tests/test_climate_polygons.py`: категориальные
   полигоны по коду, полосатые изополя, запись файлов и слоёв
@@ -126,7 +164,7 @@ SW-0034 (`color`, `level`, `tempC`, `unit: "°C"`, `label`, при полярн�
   (`TropicalRainForest`, …), `precipitation-annual.geojson` — 8 полос,
   `overlays.json` содержит все три слоя [И].
 
-## 6. Границы
+## 7. Границы
 
 - Месячные климатические карты (12 температур/осадков) полигонами пока не
   выводятся — только годовые (`temperature-annual`, `precipitation-annual`).
