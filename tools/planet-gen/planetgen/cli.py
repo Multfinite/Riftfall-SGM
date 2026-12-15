@@ -41,6 +41,7 @@ from .palette import palette_from_params
 from .velocity import write_velocity_artifacts
 from .climate.pipeline import cache_climate_fields, run_pipeline
 from .climate.artifacts import write_pipeline_artifacts
+from .climate.polygons import write_climate_polygons as write_climate_polygon_layers
 from . import field_export
 from .overlays import write_overlays
 from .rng import DEFAULT_ALGORITHM, algorithms
@@ -441,6 +442,8 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
              progress_file: str | Path | None = None,
              checkpoint_file: str | Path | None = None) -> dict:
     params.validate()
+    # Сетка нужна и при возобновлении из контрольной точки (ветка артефактов пропускается).
+    nx, ny = params.grid
     out_dir = Path(out_dir)
     maps = out_dir / "maps"
     maps.mkdir(parents=True, exist_ok=True)
@@ -927,6 +930,12 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
         t_art = time.monotonic()
         wind_block, temp_block, climate_layers = write_pipeline_artifacts(
             maps, params, climate, palette_from_params(params))
+        # Полигональные карты климата (Кёппен, биомы, осадки): сетка — только
+        # источник модели, на карту климат кладётся полигонами, как температура.
+        climate_polygons, climate_polygon_layers = write_climate_polygon_layers(
+            maps, params, climate)
+        climate_layers = climate_layers + climate_polygon_layers
+        report["climatePolygons"] = climate_polygons
         report["windField"] = wind_block
         report["temperatureField"] = temp_block
         report["climate"] = climate_months_block()

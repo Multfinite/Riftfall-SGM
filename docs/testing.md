@@ -44,7 +44,22 @@ python tools/run_tests.py --only world_store delta_import
 
 Без DSN эти тесты сами печатают `skip` и не считаются провалом.
 
-## Экспорт всех карт и просмотрщик
+## Экспорт всех карт (полное разрешение) и просмотрщик
+
+Большой экспорт — сетка **1440×720** (как эталонные карты), скрипт по умолчанию
+её уже использует:
+
+```powershell
+pwsh -File scripts/export_maps.ps1            # 1440x720, все срезы и векторные карты
+```
+
+Климат в векторных картах — полигонами: `maps/climate/koppen.geojson` (по
+полигону на класс Кёппена), `biomes.geojson`, `precipitation-annual.geojson`,
+плюс прежний `temperature-annual.geojson`. Сетка — внутреннее представление
+модели; на карту поля кладутся изополями (isobands), см.
+`planetgen/climate/polygons.py`.
+
+Небольшой просмотрщик (для быстрого обзора полей) — на сетке ~64×32:
 
 ```powershell
 cd tools/planet-gen
