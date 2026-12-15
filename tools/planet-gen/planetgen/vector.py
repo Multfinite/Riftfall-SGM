@@ -369,7 +369,11 @@ def level_polygons(field: list[list[float]], nx: int, ny: int, level: float,
                 if parent is None or abs(_ring_area(simplified[candidate])) < abs(
                         _ring_area(simplified[parent])):
                     parent = candidate
-        if parent is not None:
+        # Родитель-дырка мог ещё не получить owner: после упрощения площадь
+        # «внешнего» кольца оказывается меньше площади дыры, и оно обрабатывается
+        # позже. Тогда кольцо становится самостоятельным внешним, а не падает
+        # с KeyError на больших сетках.
+        if parent is not None and parent in owner:
             polygons[owner[parent]].append(ring)
         else:
             polygons.append([ring])
