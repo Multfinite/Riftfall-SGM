@@ -90,7 +90,7 @@ source: "tools/planet-gen/planetgen/climate/* (pipeline.py, wind.py, moisture.py
 | --- | --- | --- | --- |
 | `HYAI/Coordinator/General` | КВУ (лид) | `opencode-go/deepseek-v4.1-flash` (текущая) | общение с владельцем, ворота, паспорт, итог |
 | `HYAI/Planner/General` | ПВУ (`pvu1`) | `commandcode/beam-contributor:free` | смысловая карта/границы этапов, бесплатная аналитика |
-| `HYAI/Coordinator/Department` | КУО (`kuo`) | `opencode/mimo-v2.6-flash-free` | координация отдела, бесплатная |
+| `HYAI/Coordinator/Department` | КУО (`kuo`) | `commandcode/glyph-cluster:free` | координация отдела, бесплатная |
 | `HYAI/Planner/Department` | ПУО (`puo1`) | `opencode/hy4-flash-free` | доска задач и зависимости, бесплатная |
 | `HYAI/Head/Department` | ГЛАВА (дежурный) | `opencode/flint-v1.1-free` | эскалация при провале рядовых |
 | `HYAI/Executor/Executor` | Исполнитель A (меш/точечные/интеграция) | `opencode-go/deepseek-v4.1-flash` (1214) | разрешено владельцем для разработчиков |
@@ -176,3 +176,10 @@ G0 — утверждение плана владельцем → G1 — смы�
   поэтому T07 использует бездивергентный поток/потенциал Гельмгольца (`project_flux`),
   а не отдельную функцию тока на рёбрах; восстановление velocity из flux приближённое
   (LS) — в T07 учитывать.
+- 2026-12-16, W5 принята: T07 (`wind.py`, `8ef150d`), T08 (`moisture.py`, `b35f780`),
+  T09 (`weather.py`, `363c5d5`), T10 (`ocean.py`, `2a3ce99`) смержены; тесты *_mesh и
+  растровые зелёные. V01 принят без блокеров (`docs/reviews/V01-mesh-pointwise-review.md`,
+  `3ae0819`); 7 неблокирующих замечаний — в F01. V02 запущен (reviewer2, T07–T10).
+- 2026-12-16, смена модели КУО по триггеру HYAI-MOD-13: `opencode/mimo-v2.6-flash-free`
+  упёрлась в лимит бесплатного использования → `commandcode/glyph-cluster:free`.
+- 2026-12-16, запущены W6: T11 (`exec-a4`, run_pipeline polygon, e2e) и V02 (`reviewer2`).
