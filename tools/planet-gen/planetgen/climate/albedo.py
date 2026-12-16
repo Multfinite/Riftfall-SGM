@@ -24,6 +24,19 @@ T_f шириной `ICE_SIGMA_K` = 2,5 K, плюс сглаживание α п�
 Все функции чистые: поля передаются явно, глобального состояния нет,
 случайные числа не используются (§8). Сглаживание 3×3 замкнуто по долготе
 (мир — тор по x, P-0016) и повторяет крайние строки по широте.
+
+## Ячеечный режим (полигональная сетка, T04)
+
+`surface_albedo`/`effective_albedo`/`ice_weight` элементно работают с любой
+формой, включая поля по ячейкам `(N,)`. Для меша добавлены:
+- `smooth_cells(field, neighbors)` — сглаживание по замкнутой окрестности
+  графа (ячейка + её соседи, равные веса; аналог 3×3 на растре, без
+  привязки к регулярной сетке);
+- `albedo_cells(temperature_c, is_water, ..., neighbors=...)` — стадия ALBEDO
+  по ячейкам `(N,)`: сигмоида льда → сглаживание по графу (если `smooth`) →
+  `α_eff` с облачностью;
+- `albedo_mesh(mesh, temperature_c, is_water, ...)` — явный mesh-режим:
+  соседи берутся из `Cell.neighbors` меша, геометрия меша не меняется.
 """
 
 from __future__ import annotations
@@ -106,6 +119,139 @@ def smooth3x3(field: np.ndarray) -> np.ndarray:
             out += rows[1 + dj: 1 + dj + f.shape[0],
                         1 + di: 1 + di + f.shape[1]]
     return out / 9.0
+
+
+def smooth_cells(field: np.ndarray, neighbors: np.ndarray | list) -> np.ndarray:
+    """Сглаживание поля по ячейкам (N,) по замкнутой окрестности графа.
+
+    Для ячейки `i` — среднее `field[i]` и `field[j]` по всем `j` из
+    `neighbors[i]` (равные веса; замкнутая окрестность `self + соседи` —
+    аналог 3×3 на растре). `neighbors` — последовательность длины `N`,
+    каждый элемент — последовательность индексов соседей `0..N−1` без
+    собственного `i` и без дублей. Чистая функция, вход не изменяется.
+    """
+    f = np.asarray(field, dtype=float)
+    if f.ndim != 1:
+        raise ValueError(f"field: ожидается поле по ячейкам (N,), "
+                         f"получено {f.shape}")
+    n = int(f.shape[0])
+    if n == 0:
+        raise ValueError("field: пустой массив ячеек")
+    if not np.all(np.isfinite(f)):
+        raise ValueError("field: содержит NaN/inf")
+    try:
+        nbr_rows = list(neighbors)
+    except TypeError as exc:
+        raise ValueError("neighbors: ожидается последовательность длины N") from exc
+    if len(nbr_rows) != n:
+        raise ValueError(f"neighbors: длина {len(nbr_rows)} != числа ячеек {n}")
+    out = np.empty(n, dtype=float)
+    for i in range(n):
+        total = float(f[i])
+        count = 1
+        seen: set[int] = set()
+        try:
+            row = list(nbr_rows[i])
+        except TypeError as exc:
+            raise ValueError(f"neighbors[{i}]: ожидается список индексов") from exc
+        for raw in row:
+            try:
+                j = int(raw)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(
+                    f"neighbors[{i}]: индекс {raw!r} не целый") from exc
+            if j != raw or j < 0 or j >= n:
+                raise ValueError(
+                    f"neighbors[{i}]: индекс {raw!r} вне [0, {n - 1}]")
+            if j == i:
+                raise ValueError(f"neighbors[{i}]: содержит собственный id {i}")
+            if j in seen:
+                raise ValueError(f"neighbors[{i}]: дубль соседа {j}")
+            seen.add(j)
+            total += float(f[j])
+            count += 1
+        out[i] = total / count
+    if not np.all(np.isfinite(out)):
+        raise ValueError("smooth_cells: результат содержит NaN/inf")
+    return out
+
+
+def albedo_cells(temperature_c: np.ndarray, is_water: np.ndarray,
+                 *, land_albedo: float | np.ndarray = ALBEDO_LAND_DEFAULT,
+                 cloudiness: float | np.ndarray = DEFAULT_CLOUDINESS,
+                 smooth: bool = True,
+                 neighbors: np.ndarray | list | None = None,
+                 ocean_albedo: float = ALBEDO_OCEAN,
+                 ice_albedo: float = ALBEDO_ICE) -> np.ndarray:
+    """Стадия ALBEDO по ячейкам `(N,)`: α_eff для энергобаланса (§7.2).
+
+    Порядок спеки тот же: `surface_albedo` (сигмоида льда; `land_albedo` —
+    скаляр или поле `(N,)`) → сглаживание по графу `smooth_cells` при
+    `smooth=True` (тогда `neighbors` обязательны) → `effective_albedo` с
+    облачностью (скаляр 0…1 или поле `(N,)`).
+    """
+    temps = np.asarray(temperature_c, dtype=float)
+    if temps.ndim != 1:
+        raise ValueError(f"temperature_c: ожидается поле по ячейкам (N,), "
+                         f"получено {temps.shape}")
+    if temps.size == 0:
+        raise ValueError("temperature_c: пустой массив ячеек")
+    if not np.all(np.isfinite(temps)):
+        raise ValueError("temperature_c: содержит NaN/inf")
+    water = np.asarray(is_water, dtype=bool)
+    if water.shape != temps.shape:
+        raise ValueError(f"is_water: форма {water.shape} не совпадает с "
+                         f"полем температуры {temps.shape}")
+    cloud = np.asarray(cloudiness, dtype=float)
+    if cloud.ndim > 0 and cloud.shape != temps.shape:
+        raise ValueError(f"cloudiness: форма {cloud.shape} не совпадает с "
+                         f"полем температуры {temps.shape}")
+    if not np.all(np.isfinite(cloud)):
+        raise ValueError("cloudiness: содержит NaN/inf")
+    if float(cloud.min()) < 0.0 or float(cloud.max()) > 1.0:
+        raise ValueError(f"cloudiness вне [0, 1]: "
+                         f"[{float(cloud.min())}, {float(cloud.max())}]")
+    alpha = surface_albedo(temps, water, land_albedo,
+                           ocean_albedo=ocean_albedo, ice_albedo=ice_albedo)
+    if smooth:
+        if neighbors is None:
+            raise ValueError("albedo_cells: smooth=True требует neighbors "
+                             "(или используйте albedo_mesh)")
+        alpha = smooth_cells(alpha, neighbors)
+    out = effective_albedo(alpha, cloud)
+    if not np.all(np.isfinite(out)):
+        raise ValueError("albedo_cells: результат содержит NaN/inf")
+    return np.asarray(out, dtype=float)
+
+
+def albedo_mesh(mesh, temperature_c: np.ndarray, is_water: np.ndarray,
+                *, land_albedo: float | np.ndarray = ALBEDO_LAND_DEFAULT,
+                cloudiness: float | np.ndarray = DEFAULT_CLOUDINESS,
+                smooth: bool = True,
+                ocean_albedo: float = ALBEDO_OCEAN,
+                ice_albedo: float = ALBEDO_ICE) -> np.ndarray:
+    """Явный mesh-режим ALBEDO: поля ячеек `(N,)` → `α_eff` `(N,)`.
+
+    Соседи для сглаживания читаются из `Cell.neighbors` меша; геометрия
+    меша не изменяется.
+    """
+    cells = getattr(mesh, "cells", None)
+    if cells is None:
+        raise ValueError("mesh: отсутствует атрибут cells")
+    n = len(cells)
+    temps = np.asarray(temperature_c, dtype=float)
+    water = np.asarray(is_water, dtype=bool)
+    if temps.ndim != 1 or temps.shape[0] != n:
+        raise ValueError(f"temperature_c: ожидается форма ({n},), "
+                         f"получено {temps.shape}")
+    if water.shape != (n,):
+        raise ValueError(f"is_water: ожидается форма ({n},), "
+                         f"получено {water.shape}")
+    neighbors = [list(cell.neighbors) for cell in cells] if smooth else None
+    return albedo_cells(temps, water, land_albedo=land_albedo,
+                        cloudiness=cloudiness, smooth=smooth,
+                        neighbors=neighbors, ocean_albedo=ocean_albedo,
+                        ice_albedo=ice_albedo)
 
 
 def albedo_grid(temperature_c: np.ndarray, is_water: np.ndarray,

@@ -29,6 +29,15 @@ S0 → S0 / (1 − e·cos λs)². Приливный захват заменяе
 - полюс и экватор при δ = 0°/90°: произведение −tan φ·tan δ может дать
   `inf·0 = NaN` в плавающей точке; NaN заменяется на 0, что даёт H0 = π/2 —
   половину суток освещения, математически верно для δ = 0.
+
+## Ячеечный режим (полигональная сетка, T04)
+
+Функции `*_cells` принимают поля по ячейкам `(N,)` (широта/долгота центров
+ячеек `Mesh`, `Cell.center_lat/center_lon`) и возвращают массивы по ячейкам:
+годовое `S̄` `(N,)` и месячные `(12, N)`. Формулы те же, что у растровых
+функций (зональный месячный расчёт по широте; приливный захват — по долготе
+центра). `insolation_mesh(mesh, ...)` — явный mesh-режим: читает центры ячеек
+через `sampling.mesh_center_latlon` (геометрия меша не меняется).
 """
 
 from __future__ import annotations
@@ -123,6 +132,111 @@ def tidal_locked_grid(lat_deg: np.ndarray, lon_deg: np.ndarray,
     cos_dphi = np.cos(phi - np.radians(phi0_deg))
     cos_dlam = np.cos(lam - np.radians(lam0_deg))
     return s0 * np.maximum(0.0, cos_dphi * cos_dlam)
+
+
+def _cell_lat_lon(lat_deg, lon_deg) -> tuple[np.ndarray, np.ndarray]:
+    """Проверка и приведение широт/долгот центров ячеек к `(N,)` float64."""
+    lat = np.asarray(lat_deg, dtype=float)
+    lon = np.asarray(lon_deg, dtype=float)
+    if lat.ndim != 1 or lon.ndim != 1 or lat.shape != lon.shape:
+        raise ValueError(f"lat_deg/lon_deg: ожидаются одномерные массивы "
+                         f"одинаковой формы (N,), получено {lat.shape} и "
+                         f"{lon.shape}")
+    if lat.size == 0:
+        raise ValueError("lat_deg/lon_deg: пустой массив ячеек")
+    if not (np.all(np.isfinite(lat)) and np.all(np.isfinite(lon))):
+        raise ValueError("lat_deg/lon_deg: содержит NaN/inf")
+    if float(lat.min()) < -90.0 or float(lat.max()) > 90.0:
+        raise ValueError(f"lat_deg: широты вне [-90, 90]: "
+                         f"[{float(lat.min())}, {float(lat.max())}]")
+    return lat, lon
+
+
+def tidal_locked_cells(lat_deg: np.ndarray, lon_deg: np.ndarray,
+                       phi0_deg: float = 0.0, lam0_deg: float = 0.0,
+                       s0: float = S0_DEFAULT) -> np.ndarray:
+    """Освещённость при приливном захвате по ячейкам, форма `(N,)`.
+
+    `S̄ = S0·max(0, cos(φ − φ0)·cos(λ − λ0))` (§7.1) для центров ячеек;
+    `lat_deg`, `lon_deg` — массивы `(N,)` широт/долгот центров, градусы.
+    """
+    lat, lon = _cell_lat_lon(lat_deg, lon_deg)
+    phi = np.radians(lat)
+    lam = np.radians(lon)
+    cos_dphi = np.cos(phi - np.radians(phi0_deg))
+    cos_dlam = np.cos(lam - np.radians(lam0_deg))
+    return np.asarray(s0 * np.maximum(0.0, cos_dphi * cos_dlam), dtype=float)
+
+
+def monthly_flux_cells(lat_deg: np.ndarray, lon_deg: np.ndarray,
+                       tilt_deg: float, s0: float = S0_DEFAULT,
+                       ecc: float = 0.0, *,
+                       tidal_lock: bool = False,
+                       phi0_deg: float = 0.0, lam0_deg: float = 0.0,
+                       samples_per_month: int = SAMPLES_PER_MONTH
+                       ) -> np.ndarray:
+    """Месячное среднее освещённости по ячейкам, форма `(12, N)`.
+
+    `lat_deg`, `lon_deg` — координаты центров ячеек `Mesh`, градусы `(N,)`.
+    Без приливного захвата — зональный расчёт по широте центра (та же
+    формула, что `monthly_mean_flux`); при `tidal_lock=True` —
+    `tidal_locked_cells` во все 12 месяцев (сезонности нет).
+    """
+    lat, lon = _cell_lat_lon(lat_deg, lon_deg)
+    if tidal_lock:
+        annual = tidal_locked_cells(lat, lon, phi0_deg, lam0_deg, s0)
+        return np.repeat(annual[None, :], MONTH_COUNT, axis=0)
+    return monthly_mean_flux(lat, tilt_deg, s0=s0, ecc=ecc,
+                             samples_per_month=samples_per_month)
+
+
+def annual_flux_cells(lat_deg: np.ndarray, lon_deg: np.ndarray,
+                      tilt_deg: float, s0: float = S0_DEFAULT,
+                      ecc: float = 0.0, *,
+                      tidal_lock: bool = False,
+                      phi0_deg: float = 0.0, lam0_deg: float = 0.0,
+                      samples_per_month: int = SAMPLES_PER_MONTH) -> np.ndarray:
+    """Годовое среднее освещённости по ячейкам, форма `(N,)` (среднее 12 месяцев)."""
+    monthly = monthly_flux_cells(
+        lat_deg, lon_deg, tilt_deg, s0=s0, ecc=ecc, tidal_lock=tidal_lock,
+        phi0_deg=phi0_deg, lam0_deg=lam0_deg,
+        samples_per_month=samples_per_month)
+    return monthly.mean(axis=0)
+
+
+def insolation_cells(lat_deg: np.ndarray, lon_deg: np.ndarray,
+                     tilt_deg: float, s0: float = S0_DEFAULT,
+                     ecc: float = 0.0, *,
+                     tidal_lock: bool = False,
+                     phi0_deg: float = 0.0, lam0_deg: float = 0.0,
+                     samples_per_month: int = SAMPLES_PER_MONTH) -> dict:
+    """Стадия INSOLATION по полям ячеек: `annual` `(N,)` и `monthly` `(12, N)`.
+
+    Возврат — словарь `{"annual", "monthly"}` (как `pipeline._insolation_fields`).
+    """
+    monthly = monthly_flux_cells(
+        lat_deg, lon_deg, tilt_deg, s0=s0, ecc=ecc, tidal_lock=tidal_lock,
+        phi0_deg=phi0_deg, lam0_deg=lam0_deg,
+        samples_per_month=samples_per_month)
+    return {"annual": monthly.mean(axis=0), "monthly": monthly}
+
+
+def insolation_mesh(mesh, tilt_deg: float, s0: float = S0_DEFAULT,
+                    ecc: float = 0.0, *,
+                    tidal_lock: bool = False,
+                    phi0_deg: float = 0.0, lam0_deg: float = 0.0,
+                    samples_per_month: int = SAMPLES_PER_MONTH) -> dict:
+    """Явный mesh-режим INSOLATION: центры ячеек `Mesh` → поля `(N,)`/`(12, N)`.
+
+    Широты/долготы центров читаются `sampling.mesh_center_latlon`; геометрия
+    меша не изменяется. Выход — словарь `{"annual", "monthly"}`.
+    """
+    from .sampling import mesh_center_latlon
+    lat, lon = mesh_center_latlon(mesh)
+    return insolation_cells(
+        lat, lon, tilt_deg, s0=s0, ecc=ecc, tidal_lock=tidal_lock,
+        phi0_deg=phi0_deg, lam0_deg=lam0_deg,
+        samples_per_month=samples_per_month)
 
 
 def area_mean_zonal(zonal: np.ndarray, lat_deg: np.ndarray) -> float:

@@ -45,6 +45,24 @@ T_month = T_sfc + A_season · cos(2π(m − m0)/12)  со сдвигом фаз�
 5. **Формула f_c применена ко всем ячейкам**, включая воду: у воды
    `d_coast = 0`, `f_c = 0,25` — прибрежная полоса получает четверть
    континентального влияния, как выписано в §7.4.
+
+## Ячеечный режим на полигональной сетке (T04)
+
+Для полигонального меша (`Mesh`) стадия SURFACE_CORRECTIONS работает по
+полям ячеек `(N,)`:
+- `coast_distance_cells(is_water, edges_ab, edge_length_m, max_km=...)` —
+  расстояние до ближайшей воды, км, по графу меша: многократный источник —
+  ячейки воды (`d = 0`), затем детерминированный Дейкстра по рёбрам графа с
+  весами `Edge.length_m` (расстояние центров по большой окружности, м);
+  результат обрезается на `max_km = 1500 км` (как у растрового chamfer);
+  нет воды/путь длиннее — `1500 км`; ячейки без пути — `max_km`;
+- `monthly_temperatures_cells(t_sfc, a_season, lat_deg)` — месячные срезы
+  `(12, N)` с той же конвенцией фазы (север/юг по `hemisphere_sign(lat)`);
+- `surface_corrections_cells(...)` и `surface_corrections_mesh(mesh, ...)` —
+  полная стадия (T_sfc = T − Γ·max(0, h), f_c, A_season, t_month) по ячейкам
+  или явному мешу (широты центров — `sampling.mesh_center_latlon`, рёбра —
+  `Mesh.edges`); радиус/метрика тора не нужны — длины рёбер уже в метрах.
+Зависимости — stdlib (`heapq`) + numpy. Геометрия меша и входы не изменяются.
 """
 
 from __future__ import annotations
@@ -52,6 +70,7 @@ from __future__ import annotations
 from .common import hemisphere_sign
 
 import math
+import heapq
 
 import numpy as np
 
@@ -202,3 +221,289 @@ def surface_corrections(temperature_c: np.ndarray,
     t_month = monthly_temperatures(t_sfc, a_season, lat)
     return {"t_sfc": t_sfc, "a_season": a_season, "f_c": f_c,
             "d_coast_km": d_coast, "t_month": t_month}
+
+
+# ── ячеечный/mesh-режим (полигональная сетка, T04) ────────────────────────
+def coast_distance_cells(is_water: np.ndarray, edges_ab: np.ndarray,
+                         edge_length_m: np.ndarray, *,
+                         max_km: float = COAST_SCALE_KM) -> np.ndarray:
+    """Расстояние до ближайшей воды по графу меша, км, форма `(N,)`.
+
+    Вход: `is_water` — булева маска воды `(N,)`; `edges_ab` — рёбра графа
+    `(E, 2)` целые (`a`, `b` — индексы ячеек `0..N−1`, `a != b`);
+    `edge_length_m` — длины рёбер (расстояние центров по большой окружности),
+    м, `(E,)`, > 0. Вода — источники `d = 0`; расстояния — кратчайший путь по
+    рёбрам (Дейкстра с `heapq`), детерминированный; результат обрезается на
+    `max_km` (по умолчанию 1500 км): нет воды или путь длиннее → `max_km`.
+    """
+    water = np.asarray(is_water, dtype=bool)
+    if water.ndim != 1:
+        raise ValueError(f"is_water: ожидается поле (N,), получено {water.shape}")
+    n = int(water.size)
+    if n == 0:
+        raise ValueError("is_water: пустой массив ячеек")
+    if not (np.isfinite(max_km) and float(max_km) > 0.0):
+        raise ValueError(f"max_km {max_km} должен быть конечным > 0")
+
+    edges = np.asarray(edges_ab)
+    if edges.size == 0:
+        edges = np.zeros((0, 2), dtype=np.int64)
+    if edges.ndim != 2 or edges.shape[1] != 2:
+        raise ValueError(f"edges_ab: ожидается форма (E, 2), получено "
+                         f"{edges.shape}")
+    e_count = int(edges.shape[0])
+    if e_count > 0 and not np.issubdtype(edges.dtype, np.integer):
+        raise ValueError(f"edges_ab: ожидается целочисленный dtype, "
+                         f"получено {edges.dtype}")
+    lens = np.asarray(edge_length_m, dtype=float)
+    if lens.ndim != 1 or lens.shape[0] != e_count:
+        raise ValueError(f"edge_length_m: ожидается форма ({e_count},), "
+                         f"получено {lens.shape}")
+    if not np.all(np.isfinite(lens)):
+        raise ValueError("edge_length_m: содержит NaN/inf")
+    if e_count and float(lens.min()) <= 0.0:
+        raise ValueError(f"edge_length_m: длины должны быть > 0 "
+                         f"(min={float(lens.min())})")
+
+    adj: list[list[tuple[int, float]]] = [[] for _ in range(n)]
+    if e_count:
+        aa = edges[:, 0].astype(np.int64, copy=False)
+        bb = edges[:, 1].astype(np.int64, copy=False)
+        if int(aa.min()) < 0 or int(bb.min()) < 0 \
+                or int(aa.max()) >= n or int(bb.max()) >= n:
+            raise ValueError(f"edges_ab: индексы ячеек вне [0, {n - 1}]")
+        if np.any(aa == bb):
+            raise ValueError("edges_ab: ребро-петля (a == b) не допускается")
+        for a_i, b_i, l_i in zip(aa.tolist(), bb.tolist(), lens.tolist()):
+            adj[a_i].append((b_i, float(l_i)))
+            adj[b_i].append((a_i, float(l_i)))
+
+    limit_m = float(max_km) * 1000.0
+    dist = np.full(n, np.inf, dtype=float)
+    heap: list[tuple[float, int]] = []
+    for i in np.nonzero(water)[0].tolist():
+        dist[i] = 0.0
+        heap.append((0.0, i))
+    heapq.heapify(heap)
+    while heap:
+        d_u, u = heapq.heappop(heap)
+        if d_u > dist[u]:
+            continue
+        if d_u > limit_m:
+            break
+        for v, w in adj[u]:
+            nd = d_u + w
+            if nd <= limit_m and nd < dist[v]:
+                dist[v] = nd
+                heapq.heappush(heap, (nd, v))
+
+    dist_km = np.minimum(dist / 1000.0, float(max_km))
+    dist_km = np.where(np.isfinite(dist_km), dist_km, float(max_km))
+    return np.asarray(dist_km, dtype=float)
+
+
+def _mesh_edges_arrays(mesh, n_cells: int) -> tuple[np.ndarray, np.ndarray]:
+    """Рёбра `Mesh` → (`edges_ab (E,2) int64`, `length_m (E,) float64`)."""
+    edges = getattr(mesh, "edges", None)
+    if edges is None:
+        raise ValueError("mesh: отсутствует атрибут edges")
+    edges = list(edges)
+    e_count = len(edges)
+    ab = np.empty((e_count, 2), dtype=np.int64)
+    lens = np.empty(e_count, dtype=float)
+    for i, e in enumerate(edges):
+        try:
+            a = int(e.a)
+            b = int(e.b)
+            length_m = float(e.length_m)
+        except (TypeError, ValueError, AttributeError) as exc:
+            raise ValueError(f"mesh.edges[{i}]: некорректные a/b/length_m") from exc
+        if not (0 <= a < n_cells and 0 <= b < n_cells):
+            raise ValueError(f"mesh.edges[{i}]: индексы ({a}, {b}) вне "
+                             f"[0, {n_cells - 1}]")
+        ab[i, 0] = a
+        ab[i, 1] = b
+        lens[i] = length_m
+    return ab, lens
+
+
+def coast_distance_mesh(mesh, is_water: np.ndarray, *,
+                        max_km: float = COAST_SCALE_KM) -> np.ndarray:
+    """Явный mesh-режим: расстояние до воды по `Mesh.edges`, км, `(N,)`.
+
+    Рёбра и длины берутся из `Mesh.edges` (`a`, `b`, `length_m`); широты не
+    нужны. Геометрия меша не изменяется.
+    """
+    cells = getattr(mesh, "cells", None)
+    if cells is None:
+        raise ValueError("mesh: отсутствует атрибут cells")
+    n = len(cells)
+    if n == 0:
+        raise ValueError("mesh: список ячеек пуст")
+    water = np.asarray(is_water, dtype=bool)
+    if water.shape != (n,):
+        raise ValueError(f"is_water: ожидается форма ({n},), получено "
+                         f"{water.shape}")
+    ab, lens = _mesh_edges_arrays(mesh, n)
+    return coast_distance_cells(water, ab, lens, max_km=max_km)
+
+
+def monthly_temperatures_cells(t_sfc: np.ndarray, a_season: np.ndarray,
+                               lat_deg: np.ndarray) -> np.ndarray:
+    """Месячные срезы T_month по ячейкам, °C, форма `(12, N)`.
+
+    `T_month = T_sfc + A_season·cos(2π(m − m0)/12)`; `m0 = 4` в северном
+    полушарии и `10` в южном (решение 3 [Г], `hemisphere_sign`: lat == 0 →
+    север). Среднее 12 месяцев равно `T_sfc`, полуамплитуда — `A_season`.
+    """
+    t = np.asarray(t_sfc, dtype=float)
+    a = np.asarray(a_season, dtype=float)
+    lat = np.asarray(lat_deg, dtype=float)
+    if t.ndim != 1 or t.size == 0:
+        raise ValueError(f"t_sfc: ожидается поле по ячейкам (N,), получено "
+                         f"{t.shape}")
+    if a.shape != t.shape:
+        raise ValueError(f"t_sfc/a_season: формы {t.shape} и {a.shape} "
+                         f"должны совпадать")
+    if lat.shape != t.shape:
+        raise ValueError(f"lat_deg: форма {lat.shape} не совпадает с полем "
+                         f"ячеек {t.shape}")
+    if not (np.all(np.isfinite(t)) and np.all(np.isfinite(a))
+            and np.all(np.isfinite(lat))):
+        raise ValueError("t_sfc/a_season/lat_deg: содержит NaN/inf")
+    if float(lat.min()) < -90.0 or float(lat.max()) > 90.0:
+        raise ValueError(f"lat_deg: широты вне [-90, 90]: "
+                         f"[{float(lat.min())}, {float(lat.max())}]")
+    m0 = np.where(hemisphere_sign(lat) >= 0.0, MONTH0_NORTH, MONTH0_SOUTH)
+    months = np.arange(MONTH_COUNT)[:, None]
+    phase = np.cos(2.0 * np.pi * (months - m0[None, :]) / MONTH_COUNT)
+    out = t[None, :] + a[None, :] * phase
+    if not np.all(np.isfinite(out)):
+        raise ValueError("результат содержит NaN/inf: проверьте входы")
+    return out
+
+
+def _cell_field(value, n: int, name: str) -> np.ndarray:
+    """Скаляр или поле `(N,)` → `float64 (N,)` с проверкой конечности."""
+    arr = np.asarray(value, dtype=float)
+    if arr.ndim == 0:
+        arr = np.full(n, float(arr), dtype=float)
+    if arr.shape != (n,):
+        raise ValueError(f"{name}: ожидается форма ({n},) или скаляр, "
+                         f"получено {arr.shape}")
+    if not np.all(np.isfinite(arr)):
+        raise ValueError(f"{name}: содержит NaN/inf")
+    return arr
+
+
+def _cell_water(value, n: int, name: str = "is_water") -> np.ndarray:
+    """Скаляр или поле `(N,)` → `bool (N,)`."""
+    arr = np.asarray(value, dtype=bool)
+    if arr.ndim == 0:
+        arr = np.full(n, bool(arr), dtype=bool)
+    if arr.shape != (n,):
+        raise ValueError(f"{name}: ожидается форма ({n},) или скаляр, "
+                         f"получено {arr.shape}")
+    return arr
+
+
+def surface_corrections_cells(temperature_c: np.ndarray,
+                              height_m: float | np.ndarray,
+                              is_water: np.ndarray,
+                              lat_deg: np.ndarray, *,
+                              d_coast_km: np.ndarray | None = None,
+                              edges_ab: np.ndarray | None = None,
+                              edge_length_m: np.ndarray | None = None,
+                              max_km: float = COAST_SCALE_KM) -> dict:
+    """Стадия SURFACE_CORRECTIONS по ячейкам `(N,)`: T_sfc, A_season, t_month.
+
+    Входы:
+    - `temperature_c` — T стадии ENERGY_BALANCE, °C, `(N,)`;
+    - `height_m` — высота, м, скаляр или `(N,)`;
+    - `is_water` — маска воды, bool, скаляр или `(N,)`;
+    - `lat_deg` — широты центров ячеек, градусы `(N,)`, `[−90, 90]`;
+    - `d_coast_km` — готовое расстояние до воды, км, `(N,)` (опционально);
+      иначе задаются `edges_ab`/`edge_length_m` графа меша для
+      `coast_distance_cells`;
+    - `max_km` — обрезка расстояния (по умолчанию 1500 км).
+
+    Выход — словарь как у растровой `surface_corrections`:
+    `t_sfc (N,)`, `a_season (N,)`, `f_c (N,)`, `d_coast_km (N,)`,
+    `t_month (12, N)`.
+    """
+    t = np.asarray(temperature_c, dtype=float)
+    if t.ndim != 1 or t.size == 0:
+        raise ValueError(f"temperature_c: ожидается поле (N,), получено {t.shape}")
+    if not np.all(np.isfinite(t)):
+        raise ValueError("temperature_c: содержит NaN/inf")
+    n = int(t.size)
+    h = _cell_field(height_m, n, "height_m")
+    water = _cell_water(is_water, n)
+    lat = np.asarray(lat_deg, dtype=float)
+    if lat.shape != (n,):
+        raise ValueError(f"lat_deg: ожидается форма ({n},), получено {lat.shape}")
+    if not np.all(np.isfinite(lat)):
+        raise ValueError("lat_deg: содержит NaN/inf")
+    if float(lat.min()) < -90.0 or float(lat.max()) > 90.0:
+        raise ValueError(f"lat_deg: широты вне [-90, 90]: "
+                         f"[{float(lat.min())}, {float(lat.max())}]")
+    if not (np.isfinite(max_km) and float(max_km) > 0.0):
+        raise ValueError(f"max_km {max_km} должен быть конечным > 0")
+
+    if d_coast_km is not None:
+        d_coast = np.asarray(d_coast_km, dtype=float)
+        if d_coast.shape != (n,):
+            raise ValueError(f"d_coast_km: ожидается форма ({n},), получено "
+                             f"{d_coast.shape}")
+        if not np.all(np.isfinite(d_coast)):
+            raise ValueError("d_coast_km: содержит NaN/inf")
+        if float(d_coast.min()) < 0.0:
+            raise ValueError(f"d_coast_km: отрицательное расстояние "
+                             f"{float(d_coast.min())}")
+        d_coast = np.minimum(d_coast, float(max_km))
+    elif edges_ab is not None and edge_length_m is not None:
+        d_coast = coast_distance_cells(water, edges_ab, edge_length_m,
+                                       max_km=max_km)
+    else:
+        raise ValueError("surface_corrections_cells: нужно задать d_coast_km "
+                         "либо edges_ab и edge_length_m")
+
+    f_c = seasonality_fraction(d_coast)
+    a_season = seasonal_amplitude_k(f_c)
+    t_sfc = t - LAPSE_K_PER_M * np.maximum(h, 0.0)
+    t_month = monthly_temperatures_cells(t_sfc, a_season, lat)
+    out = {"t_sfc": t_sfc, "a_season": a_season, "f_c": f_c,
+           "d_coast_km": d_coast, "t_month": t_month}
+    if not all(np.all(np.isfinite(v)) for v in out.values()):
+        raise ValueError("surface_corrections_cells: результат содержит NaN/inf")
+    return out
+
+
+def surface_corrections_mesh(mesh, temperature_c: np.ndarray,
+                             height_m: float | np.ndarray,
+                             is_water: np.ndarray, *,
+                             d_coast_km: np.ndarray | None = None,
+                             max_km: float = COAST_SCALE_KM) -> dict:
+    """Явный mesh-режим SURFACE_CORRECTIONS: поля ячеек `Mesh` → °C.
+
+    Широты центров читаются `sampling.mesh_center_latlon`; если `d_coast_km`
+    не задано, расстояние до воды считается по графу `Mesh.edges`
+    (`coast_distance_mesh`). Иначе передаются готовые км `(N,)`. Геометрия
+    меша и входные поля не изменяются.
+    """
+    from .sampling import mesh_center_latlon
+    cells = getattr(mesh, "cells", None)
+    if cells is None:
+        raise ValueError("mesh: отсутствует атрибут cells")
+    n = len(cells)
+    if n == 0:
+        raise ValueError("mesh: список ячеек пуст")
+    lat, _lon = mesh_center_latlon(mesh)
+    if d_coast_km is not None:
+        return surface_corrections_cells(
+            temperature_c, height_m, is_water, lat, d_coast_km=d_coast_km,
+            max_km=max_km)
+    ab, lens = _mesh_edges_arrays(mesh, n)
+    return surface_corrections_cells(
+        temperature_c, height_m, is_water, lat, edges_ab=ab,
+        edge_length_m=lens, max_km=max_km)
