@@ -197,6 +197,15 @@ G0 — утверждение плана владельцем → G1 — смы�
 - 2026-12-16, владелец: NanoGPT недоступен («NanoGPT всё, меняй модели»). T12 (`exec-b3`)
   переключён по HYAI-MOD-13 на `opencode-go/deepseek-v4.1-flash`; NanoGPT-пул из
   приоритетов исключён, fallback — `commandcode/deepseek-v4.1-flash`.
+- 2026-12-16, V03 завершён (`reviewer4`, `commandcode/flint-v1.1:free`):
+  `docs/reviews/V03-integration-outputs-review.md` (`a467886`), вердикт **fail**,
+  3 блокера: (R-1) `psi=phi` алиас/фейковые psi-поля и `zetaTau` ValueError вместо
+  null+provenance; `climate-points.json` записан mesh-формой вместо контрактной
+  grid-формы `planet.climate-points/1`; контракт v0.2 противоречив по psi/§8.
+  Неблокирующие — в F01. F01 запущен: `fixer1` (`task_mxprxe7o_000k_rnsco8`,
+  `commandcode/glyph-cluster:free`, ≠ deepseek/ревьюеров), отчёт
+  `docs/reviews/F01-fixes-report.md`; после F01 — повторная проверка блокеров
+  (re-review, модель ≠ deepseek/фиксера) → A1 (аудит отдела) → A2 (АВУ).
 - 2026-12-16, T12 принят (`71eaea9`): нативные выходы polygon — koppen/biomes
   как MultiPolygon регионов Mesh (без изополос, внутренние границы не растворены),
   precipitation-annual полосатый по суше, temperature-annual канон 72×37, mesh
