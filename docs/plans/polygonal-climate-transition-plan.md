@@ -197,6 +197,16 @@ G0 — утверждение плана владельцем → G1 — смы�
 - 2026-12-16, владелец: NanoGPT недоступен («NanoGPT всё, меняй модели»). T12 (`exec-b3`)
   переключён по HYAI-MOD-13 на `opencode-go/deepseek-v4.1-flash`; NanoGPT-пул из
   приоритетов исключён, fallback — `commandcode/deepseek-v4.1-flash`.
+- 2026-12-16, T12 принят (`71eaea9`): нативные выходы polygon — koppen/biomes
+  как MultiPolygon регионов Mesh (без изополос, внутренние границы не растворены),
+  precipitation-annual полосатый по суше, temperature-annual канон 72×37, mesh
+  climate-points (`cell_index`), overlays/layers.json, state/field-совместимость,
+  контракт `climate-map-format.md` v0.2; тест `test_climate_outputs_mesh.py` на main
+  47 с OK. Запущен V03 (`reviewer4`). Открытые вопросы: Q-T12-1 (climate-points mesh
+  28.6 МБ при freq=64), Q-T12-2 (psi/phi), Q-T12-3 (растворение границ), Q-T12-4
+  (ключ mesh в кэше); R-1 — в T12 `psi=phi` как алиас, тогда как решение КВУ (d)
+  требует не подменять имя: phi — нативное, psi/zetaTau = null+provenance; исправить
+  в F01 по итогам V03.
 - 2026-12-16, T11 принят (`mesh_pipeline.py`, `pipeline.py`, `cli.py`,
   `test_climate_pipeline_mesh.py`, `511e00e`): все 9 стадий на Mesh, чекпоинты/резюм,
   `--climate-mesh polygon|grid`. Решение Q-T08-1: дефолт `refine_levels=0`
