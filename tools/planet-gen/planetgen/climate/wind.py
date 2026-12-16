@@ -407,3 +407,442 @@ def thermal_wind(t_sfc: np.ndarray,
             "geopotential_m": geopotential, "u_zonal": u_zonal,
             "wind_kind": wind_kind, "clipped_cells": clipped,
             "terrainInfluence": terrain_diag}
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Полигональная сетка Mesh (T07): ветер по ячейкам (N,) и рёбрам (E,)
+# ═══════════════════════════════════════════════════════════════════════════
+#
+# Решение Q-T06-01: Mesh не хранит треугольники, поэтому вместо функции тока
+# шаг 4 использует бездивергентную проекцию Гельмгольца из `solver.py`
+# (`project_velocity` / `project_flux`): потенциал `phi` (ячейки) + поток
+# `flux` (рёбра) бездивергентны с точностью PCG, а скорость на центрах
+# восстанавливается методом наименьших квадратов (`flux_to_velocity`).
+#
+# Отличия от растровой версии, зафиксированные для меша:
+# 1. Зональное среднее `T̄(φ)` — взвешенное по площадям среднее в широтных
+#    поясах `zonal_bins` (по умолчанию 36 полос по 5°, центры совпадают с
+#    рядами растра 36×72) с линейной интерполяцией по широте центра ячейки
+#    (пустые пояса на грубой сетке просто пропускаются интерполяцией).
+# 2. Градиент `∇Z` на ячейках — касательный 3D-вектор из потоков градиента
+#    `solver.gradient` и восстановления `solver.flux_to_velocity`.
+# 3. Зональный профиль `ū(φ)·e_λ` добавляется к геострофическому полю до
+#    проекции: на дискретном меше зональный профиль не бездивергентен
+#    тождественно, и совместная проекция даёт бездивергентный суммарный
+#    поток (нужно MOISTURE/OCEAN). На растре ū добавляется после проекции,
+#    потому что там аналитически ∂ū/∂x = 0.
+# 4. Террейновые плагины (`terrain_flow`) в T07 не переносятся: они работают
+#    с 2D-растром; поля меша — только термический ветер, Экман, проекция.
+
+ZONAL_BINS = 36                 # число широтных поясов зонального среднего
+MESH_MONTHS = 12                # месячных срезов в месячном режиме
+
+
+def zonal_mean_cells(lat_deg: np.ndarray, area_m2: np.ndarray,
+                     field: np.ndarray, *,
+                     bins: int = ZONAL_BINS) -> np.ndarray:
+    """Зональное среднее поля `(N,)` по широтным поясам, `(N,)`.
+
+    Вес внутри пояса — площадь ячейки `area_m2`; пояс `k` — равные полосы
+    по широте `[90° − (k+1)·180°/bins, 90° − k·180°/bins]`. Значения
+    поясов относятся к их центрам и линейно интерполируются по широте
+    центров ячеек (`np.interp`, за краями — ближайшее значение). Пустые
+    пояса отбрасываются. При `bins = 36` центры поясов совпадают с рядами
+    растровой сетки 36×72 (5°).
+    """
+    lat = np.asarray(lat_deg, dtype=float)
+    area = np.asarray(area_m2, dtype=float)
+    values = np.asarray(field, dtype=float)
+    if lat.ndim != 1 or lat.size == 0:
+        raise ValueError(f"lat_deg: ожидается поле (N,), получено {lat.shape}")
+    n = int(lat.size)
+    if area.shape != (n,):
+        raise ValueError(f"area_m2: форма {area.shape} не совпадает с ({n},)")
+    if values.shape != (n,):
+        raise ValueError(f"field: форма {values.shape} не совпадает с ({n},)")
+    if not (np.all(np.isfinite(lat)) and np.all(np.isfinite(area))
+            and np.all(np.isfinite(values))):
+        raise ValueError("lat_deg/area_m2/field: содержит NaN/inf")
+    if float(lat.min()) < -90.0 or float(lat.max()) > 90.0:
+        raise ValueError(
+            f"lat_deg: широты вне [-90, 90]: "
+            f"[{float(lat.min())}, {float(lat.max())}]")
+    if np.any(area <= 0.0):
+        raise ValueError("area_m2: площади должны быть > 0")
+    if int(bins) != bins or int(bins) < 1:
+        raise ValueError(f"bins должен быть целым >= 1: {bins}")
+    bins = int(bins)
+    if bins == 1:
+        return np.full(n, float(np.sum(area * values) / np.sum(area)))
+    idx = np.floor((90.0 - lat) * (bins / 180.0)).astype(np.int64)
+    idx = np.clip(idx, 0, bins - 1)
+    num = np.bincount(idx, weights=area * values, minlength=bins)
+    den = np.bincount(idx, weights=area, minlength=bins)
+    centers = 90.0 - (np.arange(bins, dtype=float) + 0.5) * (180.0 / bins)
+    present = den > 0.0
+    if not present.any():  # pragma: no cover - недостижимо при area > 0
+        raise ValueError("zonal_mean_cells: нет непустых широтных поясов")
+    xp = centers[present]
+    fp = num[present] / den[present]
+    order = np.argsort(xp)
+    xp = xp[order]
+    fp = fp[order]
+    if xp.size == 1:
+        return np.full(n, float(fp[0]))
+    return np.interp(lat, xp, fp)
+
+
+def _tangent_basis(lon_deg: np.ndarray, lat_deg: np.ndarray
+                   ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Локальный базис сферы: `(x, east, north)` — единичные 3D-векторы."""
+    lon = np.radians(np.asarray(lon_deg, dtype=float))
+    lat = np.radians(np.asarray(lat_deg, dtype=float))
+    cl = np.cos(lat)
+    sl = np.sin(lat)
+    co = np.cos(lon)
+    so = np.sin(lon)
+    zeros = np.zeros_like(cl)
+    x = np.stack([cl * co, cl * so, sl], axis=-1)
+    east = np.stack([-so, co, zeros], axis=-1)
+    north = np.stack([-sl * co, -sl * so, cl], axis=-1)
+    return x, east, north
+
+
+def cells_velocity(lon_deg: np.ndarray, lat_deg: np.ndarray,
+                   u: np.ndarray, v: np.ndarray) -> np.ndarray:
+    """Касательные 3D-векторы скорости `(..., 3)` из компонент `u` (восток),
+    `v` (север). Входные массивы транслируются по общей форме."""
+    lon, lat, uu, vv = np.broadcast_arrays(
+        np.asarray(lon_deg, dtype=float), np.asarray(lat_deg, dtype=float),
+        np.asarray(u, dtype=float), np.asarray(v, dtype=float))
+    shape = lon.shape
+    _, east, north = _tangent_basis(lon.ravel(), lat.ravel())
+    vel = (uu.ravel()[:, None] * east + vv.ravel()[:, None] * north)
+    return vel.reshape(shape + (3,))
+
+
+def _mesh_cell_geometry(mesh, *, lat_deg=None, lon_deg=None):
+    """Ячейки меша: `(N, lat_deg, lon_deg, areas)` с валидацией."""
+    cells = getattr(mesh, "cells", None)
+    if cells is None:
+        raise ValueError("mesh: отсутствует атрибут cells")
+    n = len(cells)
+    if n == 0:
+        raise ValueError("mesh: список ячеек пуст")
+    if lat_deg is None or lon_deg is None:
+        from .sampling import mesh_center_latlon
+        lat0, lon0 = mesh_center_latlon(mesh)
+        lat = lat0 if lat_deg is None else np.asarray(lat_deg, dtype=float)
+        lon = lon0 if lon_deg is None else np.asarray(lon_deg, dtype=float)
+    else:
+        lat = np.asarray(lat_deg, dtype=float)
+        lon = np.asarray(lon_deg, dtype=float)
+    if lat.shape != (n,):
+        raise ValueError(f"lat_deg: форма {lat.shape}, ожидается ({n},)")
+    if lon.shape != (n,):
+        raise ValueError(f"lon_deg: форма {lon.shape}, ожидается ({n},)")
+    if not (np.all(np.isfinite(lat)) and np.all(np.isfinite(lon))):
+        raise ValueError("lat_deg/lon_deg: содержит NaN/inf")
+    if float(lat.min()) < -90.0 or float(lat.max()) > 90.0:
+        raise ValueError(
+            f"lat_deg: широты вне [-90, 90]: "
+            f"[{float(lat.min())}, {float(lat.max())}]")
+    areas = np.empty(n, dtype=float)
+    for i, cell in enumerate(cells):
+        try:
+            area = float(cell.area_m2)
+        except (TypeError, ValueError, AttributeError) as exc:
+            raise ValueError(f"mesh.cells[{i}].area_m2 некорректна") from exc
+        if not math.isfinite(area) or area <= 0.0:
+            raise ValueError(
+                f"mesh.cells[{i}].area_m2={area}: ожидается конечное > 0")
+        areas[i] = area
+    return n, lat, lon, areas
+
+
+def _validate_mesh_wind_params(period_seconds: float, gravity: float,
+                               u0: float, speed_limit: float,
+                               mode: str, zonal_bins: int) -> None:
+    if period_seconds <= 0.0:
+        raise ValueError(
+            f"period_seconds {period_seconds} <= 0")
+    if gravity <= 0.0:
+        raise ValueError(f"gravity {gravity} <= 0")
+    if u0 <= 0.0:
+        raise ValueError(f"u0 {u0} <= 0")
+    if speed_limit <= 0.0:
+        raise ValueError(f"speed_limit {speed_limit} <= 0")
+    if mode not in (MODE_SPHERICAL_PROXY, MODE_FLAT):
+        raise ValueError(f"mode {mode!r}: ожидается "
+                         f"{MODE_SPHERICAL_PROXY!r} или {MODE_FLAT!r}")
+    if int(zonal_bins) != zonal_bins or int(zonal_bins) < 1:
+        raise ValueError(f"zonal_bins должен быть целым >= 1: {zonal_bins}")
+
+
+def _mesh_wind_core(mesh, t_sfc: np.ndarray, is_water: np.ndarray,
+                    lat: np.ndarray, lon: np.ndarray, areas: np.ndarray, *,
+                    period_seconds: float, gravity: float, mode: str,
+                    u0: float, speed_limit: float,
+                    zonal_bins: int, solver_tol: float,
+                    solver_max_iter: int,
+                    solver_preconditioner: str) -> dict:
+    """Один срез ветра на ячейках меша (годовой или месяц)."""
+    from . import solver
+
+    t = np.asarray(t_sfc, dtype=float)
+    n = lat.size
+    if t.shape != (n,):
+        raise ValueError(
+            f"t_sfc: форма {t.shape}, ожидается ({n},)")
+    if not np.all(np.isfinite(t)):
+        raise ValueError("t_sfc: содержит NaN/inf")
+    water = np.asarray(is_water, dtype=bool)
+    if water.ndim == 0:
+        water = np.full(n, bool(water), dtype=bool)
+    if water.shape != (n,):
+        raise ValueError(
+            f"is_water: форма {water.shape}, ожидается ({n},)")
+
+    # Шаг 1: аномалия относительно зонального среднего по широтным поясам.
+    t_anomaly = t - zonal_mean_cells(lat, areas, t, bins=zonal_bins)
+    # Шаг 2: геопотенциальный прокси (гипсометрия).
+    geopotential = hypsometric_coefficient(gravity) * t_anomaly
+    # Шаг 3: касательный градиент Z по ячейкам (поток градиента T06 +
+    # LS-восстановление скорости) и геострофический ветер с Экманом.
+    grad_flux = solver.gradient(mesh, geopotential)
+    grad3 = solver.flux_to_velocity(mesh, grad_flux)
+    _x, east, north = _tangent_basis(lon, lat)
+    dZ_dx = np.sum(grad3 * east, axis=1)
+    dZ_dy = np.sum(grad3 * north, axis=1)
+    omega = 2.0 * math.pi / float(period_seconds)
+    sin_phi = np.sin(np.radians(lat))
+    if mode == MODE_FLAT:
+        f_ref = 2.0 * omega * math.sin(math.radians(FLAT_REFERENCE_DEG))
+        u = -(gravity / f_ref) * dZ_dy
+        v = (gravity / f_ref) * dZ_dx
+    else:
+        dx_f = 2.0 * omega * math.sin(math.radians(CORIOLIS_FLOOR_DEG))
+        f = hemisphere_sign(lat) * np.maximum(
+            np.abs(2.0 * omega * sin_phi), dx_f)
+        w = np.minimum(
+            1.0, np.abs(sin_phi)
+            / math.sin(math.radians(CORIOLIS_FLOOR_DEG)))
+        ug = -(gravity / f) * dZ_dy * w
+        vg = (gravity / f) * dZ_dx * w
+        beta = np.radians(np.where(water, EKMAN_OCEAN_DEG, EKMAN_LAND_DEG))
+        s = hemisphere_sign(lat)
+        u = ug * np.cos(beta) - vg * s * np.sin(beta)
+        v = ug * s * np.sin(beta) + vg * np.cos(beta)
+        k_scale = np.where(water, SCALE_OCEAN, SCALE_LAND)
+        u = u * k_scale
+        v = v * k_scale
+    speed = np.hypot(u, v)
+    limit = np.minimum(1.0, speed_limit / np.maximum(speed, 1.0e-12))
+    clipped = int(np.count_nonzero(speed > speed_limit))
+    u = u * limit
+    v = v * limit
+
+    # Шаг 5: зональный профиль ū(φ)·e_λ (в FLAT отключён).
+    if mode == MODE_SPHERICAL_PROXY:
+        u_zonal = zonal_u_profile(lat, u0)
+    else:
+        u_zonal = np.zeros(n, dtype=float)
+
+    # Шаг 4: бездивергентная проекция Гельмгольца (T06) суммарного поля
+    # (термический ветер + ū): на дискретном меше зональный профиль не
+    # бездивергентен тождественно, поэтому проецируется вместе с ветром.
+    vel_pre = cells_velocity(lon, lat, u + u_zonal, v)
+    flux_pre = solver.velocity_to_flux(mesh, vel_pre)
+    proj = solver.project_flux(
+        mesh, flux_pre, tol=solver_tol, max_iter=int(solver_max_iter),
+        preconditioner=solver_preconditioner)
+    flux = proj["flux"]
+    phi = proj["phi"]
+    vel = solver.flux_to_velocity(mesh, flux)
+    u_out = np.sum(vel * east, axis=1)
+    v_out = np.sum(vel * north, axis=1)
+    div_before_max = float(np.max(np.abs(
+        solver.divergence(mesh, flux_pre))))
+    div_after_max = float(np.max(np.abs(
+        solver.divergence(mesh, flux))))
+    div_ratio = (div_after_max / div_before_max
+                 if div_before_max > 0.0 else 0.0)
+
+    # Финальный предел |V| ≤ speed_limit (§10 п.8, решение 4 [Г]).
+    speed = np.hypot(u_out, v_out)
+    limit = np.minimum(1.0, speed_limit / np.maximum(speed, 1.0e-12))
+    clipped += int(np.count_nonzero(speed > speed_limit))
+    u_out = u_out * limit
+    v_out = v_out * limit
+    vel_out = vel * limit[:, None]
+
+    # Шаг 6: классификация по знаку ū и поясу.
+    if mode == MODE_SPHERICAL_PROXY:
+        wind_kind = classify_wind_kind(lat, u_zonal)
+    else:
+        wind_kind = np.full(n, WIND_KIND_LOCAL, dtype=np.uint8)
+
+    if not (np.all(np.isfinite(u_out)) and np.all(np.isfinite(v_out))
+            and np.all(np.isfinite(flux)) and np.all(np.isfinite(phi))
+            and np.all(np.isfinite(vel_out))):
+        raise ValueError("результат содержит NaN/inf: проверьте входы")
+    return {
+        "u": u_out,
+        "v": v_out,
+        "velocity": vel_out,
+        "flux": flux,
+        "phi": phi,
+        "t_anomaly": t_anomaly,
+        "geopotential_m": geopotential,
+        "u_zonal": u_zonal,
+        "wind_kind": wind_kind,
+        "clipped_cells": clipped,
+        "solver": {
+            "iterations": int(proj["iterations"]),
+            "rel_residual": float(proj["rel_residual"]),
+            "converged": bool(proj["converged"]),
+            "rhs_mean": float(proj["rhs_mean"]),
+            "method": proj["method"],
+            "tol": float(proj["tol"]),
+            "max_iter": int(proj["max_iter"]),
+            "div_before_max": div_before_max,
+            "div_after_max": div_after_max,
+            "div_ratio": div_ratio,
+        },
+    }
+
+
+def thermal_wind_cells(mesh, t_sfc: np.ndarray, is_water: np.ndarray,
+                       lat_deg: np.ndarray, lon_deg: np.ndarray, *,
+                       period_seconds: float = 86400.0,
+                       gravity: float = GRAVITY_DEFAULT,
+                       mode: str = MODE_SPHERICAL_PROXY,
+                       u0: float = U0_DEFAULT,
+                       speed_limit: float = SPEED_LIMIT_MS,
+                       zonal_bins: int = ZONAL_BINS,
+                       solver_tol: float = 1e-10,
+                       solver_max_iter: int = 2000,
+                       solver_preconditioner: str = "jacobi") -> dict:
+    """Стадия WIND на ячейках `Mesh` (T07): поле `(N,)` → поля `(N,)`.
+
+    Входы:
+    - `mesh` — `Mesh` контракта `planet.climate-mesh/1` (граф рёбер/площади);
+    - `t_sfc` — температура поверхности, °C, `(N,)`;
+    - `is_water` — маска воды, bool, скаляр или `(N,)`;
+    - `lat_deg`, `lon_deg` — широта/долгота центров ячеек, градусы `(N,)`;
+    - `period_seconds`, `gravity`, `mode`, `u0`, `speed_limit` — как у
+      растровой `thermal_wind`;
+    - `zonal_bins` — число широтных поясов зонального среднего;
+    - `solver_tol`, `solver_max_iter`, `solver_preconditioner` — параметры
+      PCG `solver.project_velocity`.
+
+    Выход (словарь полей):
+    - `u`, `v` — компоненты ветра (восток/север), м/с, `(N,)`;
+    - `velocity` — касательные 3D-векторы скорости, `(N, 3)`;
+    - `flux` — бездивергентный поток на рёбрах `Mesh.edges`, `(E,)`;
+      знак потока «от a к b»; `solver.divergence(mesh, flux) ≈ 0`;
+    - `phi` — потенциал Гельмгольца, `(N,)` (решение Q-T06-01: вместо
+      функции тока; `flux = F_pre − gradient(phi)`);
+    - `t_anomaly` — T* = T − T̄(φ), K, `(N,)`;
+    - `geopotential_m` — Z = c_Z·T*, м, `(N,)`;
+    - `u_zonal` — профиль ū(φ) в центрах ячеек, м/с, `(N,)` (в FLAT нули);
+    - `wind_kind` — классификация шага 6, uint8, `(N,)`;
+    - `clipped_cells` — число ячеек, где сработал предел |V|;
+    - `solver` — диагностика PCG (`iterations`, `rel_residual`, `converged`,
+      `rhs_mean`, `method`, `tol`, `max_iter`) и дивергенции до/после
+      проекции (`div_before_max`, `div_after_max`, `div_ratio`).
+    """
+    _validate_mesh_wind_params(period_seconds, gravity, u0, speed_limit,
+                               mode, zonal_bins)
+    n, lat, lon, areas = _mesh_cell_geometry(
+        mesh, lat_deg=lat_deg, lon_deg=lon_deg)
+    return _mesh_wind_core(
+        mesh, t_sfc, is_water, lat, lon, areas,
+        period_seconds=period_seconds, gravity=gravity, mode=mode, u0=u0,
+        speed_limit=speed_limit, zonal_bins=int(zonal_bins),
+        solver_tol=float(solver_tol), solver_max_iter=int(solver_max_iter),
+        solver_preconditioner=str(solver_preconditioner))
+
+
+def thermal_wind_mesh(mesh, t_sfc: np.ndarray, is_water: np.ndarray, *,
+                      t_month: np.ndarray | None = None,
+                      period_seconds: float = 86400.0,
+                      gravity: float = GRAVITY_DEFAULT,
+                      mode: str = MODE_SPHERICAL_PROXY,
+                      u0: float = U0_DEFAULT,
+                      speed_limit: float = SPEED_LIMIT_MS,
+                      zonal_bins: int = ZONAL_BINS,
+                      solver_tol: float = 1e-10,
+                      solver_max_iter: int = 2000,
+                      solver_preconditioner: str = "jacobi") -> dict:
+    """Явный mesh-режим WIND: годовой срез и (опционально) 12 месяцев.
+
+    Широты/долготы центров читаются `sampling.mesh_center_latlon`, площади —
+    `Cell.area_m2`, поток и проекция — `solver.project_velocity` (T06).
+    Геометрия меша и входные поля не изменяются.
+
+    - `t_sfc` — годовая температура поверхности, °C, `(N,)`;
+    - `t_month` — необязательные месячные срезы, °C, `(12, N)`.
+
+    Результат — словарь `thermal_wind_cells` для годового среза; если задан
+    `t_month`, добавляются месячные поля формы `(12, N)`: `u_month`,
+    `v_month`, `phi_month`, `wind_kind_month` (uint8), `t_anomaly_month`,
+    `clipped_cells_month` `(12,)`, `flux_month` `(12, E)` и диагностика
+    решателя по месяцам `solver_iterations_month`,
+    `solver_converged_month`, `solver_rel_residual_month`.
+    """
+    _validate_mesh_wind_params(period_seconds, gravity, u0, speed_limit,
+                               mode, zonal_bins)
+    n, lat, lon, areas = _mesh_cell_geometry(mesh)
+    kw = dict(
+        period_seconds=float(period_seconds), gravity=float(gravity),
+        mode=mode, u0=float(u0), speed_limit=float(speed_limit),
+        zonal_bins=int(zonal_bins), solver_tol=float(solver_tol),
+        solver_max_iter=int(solver_max_iter),
+        solver_preconditioner=str(solver_preconditioner))
+    out = _mesh_wind_core(mesh, t_sfc, is_water, lat, lon, areas, **kw)
+    if t_month is None:
+        return out
+
+    months = np.asarray(t_month, dtype=float)
+    if months.ndim != 2 or months.shape != (MESH_MONTHS, n):
+        raise ValueError(
+            f"t_month: ожидается форма ({MESH_MONTHS}, {n}), "
+            f"получено {months.shape}")
+    if not np.all(np.isfinite(months)):
+        raise ValueError("t_month: содержит NaN/inf")
+    u_m = np.empty((MESH_MONTHS, n), dtype=float)
+    v_m = np.empty((MESH_MONTHS, n), dtype=float)
+    phi_m = np.empty((MESH_MONTHS, n), dtype=float)
+    tanom_m = np.empty((MESH_MONTHS, n), dtype=float)
+    kind_m = np.empty((MESH_MONTHS, n), dtype=np.uint8)
+    clipped_m = np.empty(MESH_MONTHS, dtype=np.int64)
+    iters_m = np.empty(MESH_MONTHS, dtype=np.int64)
+    conv_m = np.empty(MESH_MONTHS, dtype=bool)
+    rel_m = np.empty(MESH_MONTHS, dtype=float)
+    flux_m = np.empty((MESH_MONTHS, mesh.n_edges), dtype=float)
+    for m in range(MESH_MONTHS):
+        r = _mesh_wind_core(mesh, months[m], is_water, lat, lon, areas, **kw)
+        u_m[m] = r["u"]
+        v_m[m] = r["v"]
+        phi_m[m] = r["phi"]
+        tanom_m[m] = r["t_anomaly"]
+        kind_m[m] = r["wind_kind"]
+        clipped_m[m] = r["clipped_cells"]
+        iters_m[m] = r["solver"]["iterations"]
+        conv_m[m] = r["solver"]["converged"]
+        rel_m[m] = r["solver"]["rel_residual"]
+        flux_m[m] = r["flux"]
+    out.update({
+        "u_month": u_m,
+        "v_month": v_m,
+        "phi_month": phi_m,
+        "t_anomaly_month": tanom_m,
+        "wind_kind_month": kind_m,
+        "clipped_cells_month": clipped_m,
+        "solver_iterations_month": iters_m,
+        "solver_converged_month": conv_m,
+        "solver_rel_residual_month": rel_m,
+        "flux_month": flux_m,
+    })
+    return out
