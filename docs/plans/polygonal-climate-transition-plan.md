@@ -197,6 +197,15 @@ G0 — утверждение плана владельцем → G1 — смы�
 - 2026-12-16, владелец: NanoGPT недоступен («NanoGPT всё, меняй модели»). T12 (`exec-b3`)
   переключён по HYAI-MOD-13 на `opencode-go/deepseek-v4.1-flash`; NanoGPT-пул из
   приоритетов исключён, fallback — `commandcode/deepseek-v4.1-flash`.
+- 2026-12-17, A2 завершён (`auditor2`, `commandcode/beam-contributor:free`):
+  `docs/audits/A2-general-audit.md` (`c8b47fe`) — вердикт **PASS**: критерии плана §1
+  7/7, ворота V01→V02→V03(fail)→F01→V03R→F01R→V03R2→cf0cfd1→V03R3(PASS)→A1
+  (conditional)→C1 (41/41, 525.6 с) подтверждены; B1/B2/B3 закрыты; R-1 (phi нативный,
+  psi/zetaTau unavailable), climate-points grid+опц. mesh, CLI default polygon/API
+  default grid; точечные тесты outputs_mesh 42.39 с, pipeline_mesh 12.77 с (1 skip);
+  grep psi=phi/helmholtzPhi=0. Отложенные неблокирующие (Q-MESH-02/03, Q-T08-1,
+  Q-T12-1/3/4, V01/V02/V03-API-default doc) — владельцу/ПУО, не блокируют.
+  Итог перехода: принято; закрытие команды — после подтверждения владельца.
 - 2026-12-16, A1 завершён (`auditor1`, `opencode-go/subq-savant-1.4-free`):
   `docs/audits/A1-department-audit.md` (`c78d345`) — вердикт **conditional**
   (pass-with-conditions); блокеры V03/V03R/V03R2/V03R3 закрыты (19 тестовых файлов,
