@@ -324,10 +324,12 @@ source: "tools/planet-gen/planetgen/climate/polygons.py; tools/planet-gen/planet
 
 ## 9. Открытые вопросы (для V03 / решения)
 
-- [?] Q-T12-1: объём `climate-points.json` mesh-формы (≈28,6 МБ на freq=64
-  с точными полигонами для `cell_index`). Нужен ли компактный вариант без
-  `cells` (nearest-center; ≈1 МБ) или отдельный бинарный индекс — решает
-  владелец/ПУО; текущий контракт допускает оба синтаксиса.
+- [?] Q-T12-1 (уточнение после F01/R-1): объём **опционального** файла
+  `climate-points-mesh.json` (mesh-форма, ≈28,6 МБ на freq=64 с точными
+  полигонами для `cell_index`); обязательный `climate-points.json` — всегда
+  grid-форма `planet.climate-points/1` (§5). Нужен ли компактный вариант mesh-формы
+  без `cells` (nearest-center; ≈1 МБ) или отдельный бинарный индекс — решает
+  владелец/ПУО; текущий контракт допускает оба синтаксиса для опционального файла.
 - [x] Q-T12-2 (решено R-1, F01): `psi` на меше **не** равен `phi` и не алиасится.
   Нативный потенциал mesh-решателя — `phi` (provenance `solver=helmholtz-phi`,
   `field=phi` в `diagnostics.compat.nativeProvenance`). `wind.psi_annual` /

@@ -411,8 +411,9 @@ def run_pipeline_mesh(params, field, seed: int, rng_algorithm: str = "pcg32",
     Выход — словарь полей по ячейкам `(N,)`/`(12,N)`/`(E,)`, `mesh`,
     `config`, `diagnostics`; ключи стадий совместимы по смыслу с растровым
     выходом. Нативные выходы (слои `planet.climate-map/1` из регионов,
-    `climate-points.json` mesh-формы, совместимые срезы для канона/state/
-    field) строит компилятор T12 `mesh_map_report` (`cli.generate` и
+    `climate-points.json` в контрактной grid-форме и опциональный отдельный
+    `climate-points-mesh.json`, совместимые срезы для канона/state/field)
+    строит компилятор T12 `mesh_map_report` (`cli.generate` и
     `--export-only`); адаптер T11 `mesh_grid_compat` удалён.
     """
     from . import pipeline as _pl
