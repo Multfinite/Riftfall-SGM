@@ -90,7 +90,7 @@ source: "tools/planet-gen/planetgen/climate/* (pipeline.py, wind.py, moisture.py
 | --- | --- | --- | --- |
 | `HYAI/Coordinator/General` | КВУ (лид) | `opencode-go/deepseek-v4.1-flash` (текущая) | общение с владельцем, ворота, паспорт, итог |
 | `HYAI/Planner/General` | ПВУ (`pvu1`) | `commandcode/beam-contributor:free` | смысловая карта/границы этапов, бесплатная аналитика |
-| `HYAI/Coordinator/Department` | КУО (`kuo`) | `opencode-go/muse-ember-1.1-free` | координация отдела, бесплатная |
+| `HYAI/Coordinator/Department` | КУО (`kuo`) | `opencode/mimo-v2.6-flash-free` | координация отдела, бесплатная |
 | `HYAI/Planner/Department` | ПУО (`puo1`) | `opencode/hy4-flash-free` | доска задач и зависимости, бесплатная |
 | `HYAI/Head/Department` | ГЛАВА (дежурный) | `opencode/flint-v1.1-free` | эскалация при провале рядовых |
 | `HYAI/Executor/Executor` | Исполнитель A (меш/точечные/интеграция) | `opencode-go/deepseek-v4.1-flash` (1214) | разрешено владельцем для разработчиков |
@@ -162,3 +162,10 @@ G0 — утверждение плана владельцем → G1 — смы�
   записью. Решатель T06: собственный CG на numpy (`SOLVER_DECISION="own-cg"`).
 - 2026-12-16, Q-PVU-02: `T05←T03` (чистые функции классификации по полям Mesh;
   реальные `precip/T` подаются в T11 после T08).
+- 2026-12-16, смена модели КУО по триггеру HYAI-MOD-13 (модель
+  `opencode-go/muse-ember-1.1-free` стала недоступна): `opencode/mimo-v2.6-flash-free`,
+  основание — бесплатная, координация отдела.
+- 2026-12-16, W2 принята: T02 (`mesh.py`, `cf01f58`) и T03 (`sampling.py`, `7fcc6bd`)
+  смержены; тесты `test_climate_mesh.py` и `test_climate_sampling.py` на main зелёные.
+  Открытые вопросы T02: Q-MESH-02 (сборка адаптивного freq=64 ~4,35 с vs ориентир 2 с),
+  Q-MESH-03 (`cell_index` ~95–120 мкс/запрос) — не блокируют, разобрать в T11/V01.
