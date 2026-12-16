@@ -39,7 +39,9 @@ from .spin import write_spin_json
 from .temperature import CLIMATE_MONTHS
 from .palette import palette_from_params
 from .velocity import write_velocity_artifacts
-from .climate.pipeline import cache_climate_fields, run_pipeline
+from .climate.mesh_pipeline import mesh_grid_compat
+from .climate.pipeline import (cache_climate_fields, cache_pipeline_fields,
+                               run_pipeline)
 from .climate.artifacts import write_pipeline_artifacts
 from .climate.polygons import write_climate_polygons as write_climate_polygon_layers
 from . import field_export
@@ -353,12 +355,21 @@ def _pipeline_stage_weights() -> dict[str, float]:
 
 
 def _build_inputs_digest(*, seed: int, width: float, height: float, algorithm: str,
-                         params: PlanetParams, export_fields: str, field_format: str) -> str:
+                         params: PlanetParams, export_fields: str, field_format: str,
+                         mesh_mode: str = "grid", mesh_freq: int | None = None,
+                         mesh_refine_levels: int | None = None,
+                         mesh_refine_threshold: float | None = None,
+                         mesh_steps: dict | None = None) -> str:
     payload = {
         "seed": int(seed), "width": float(width), "height": float(height),
         "rng": str(algorithm), "params": params.to_dict(),
         "exportFields": str(export_fields), "fieldFormat": str(field_format),
         "pipelineVersion": 1, "climateVersion": 1,
+        "climateMesh": str(mesh_mode),
+        "meshFreq": mesh_freq,
+        "meshRefineLevels": mesh_refine_levels,
+        "meshRefineThreshold": mesh_refine_threshold,
+        "meshSteps": dict(mesh_steps or {}),
     }
     return compute_inputs_digest(payload)
 
@@ -440,8 +451,23 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
              from_stage: str | None = None,
              rerun: str | None = None,
              progress_file: str | Path | None = None,
-             checkpoint_file: str | Path | None = None) -> dict:
+             checkpoint_file: str | Path | None = None,
+             mesh_mode: str = "grid",
+             climate_mesh: str | None = None,
+             mesh_freq: int | None = None,
+             mesh_refine_levels: int | None = None,
+             mesh_refine_threshold: float | None = None,
+             mesh_steps_moisture: int | None = None,
+             mesh_steps_ebalance: int | None = None,
+             mesh_steps_ocean: int | None = None,
+             mesh_steps: int | None = None) -> dict:
     params.validate()
+    if climate_mesh is not None:
+        mesh_mode = climate_mesh
+    mesh_mode = str(mesh_mode).strip().lower()
+    if mesh_mode not in ("grid", "polygon"):
+        raise ValueError(
+            f"mesh_mode={mesh_mode!r}: ожидается 'grid' или 'polygon'")
     # Сетка нужна и при возобновлении из контрольной точки (ветка артефактов пропускается).
     nx, ny = params.grid
     out_dir = Path(out_dir)
@@ -451,9 +477,19 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
     rerun_set = {s.strip() for s in str(rerun or "").split(",") if s.strip()}
     from_stage_name = (from_stage or "").strip() or None
     stage_order = ["source", "relief", "climate", "artifacts", "finalize"]
+    steps_override = {
+        "moisture": mesh_steps_moisture if mesh_steps_moisture is not None else mesh_steps,
+        "energy_balance": mesh_steps_ebalance if mesh_steps_ebalance is not None else mesh_steps,
+        "ocean": mesh_steps_ocean if mesh_steps_ocean is not None else mesh_steps,
+    }
+    steps_digest = {k: int(v) for k, v in steps_override.items() if v is not None}
     inputs_digest = _build_inputs_digest(
         seed=seed, width=width, height=height, algorithm=algorithm,
-        params=params, export_fields=export_fields, field_format=field_format)
+        params=params, export_fields=export_fields, field_format=field_format,
+        mesh_mode=mesh_mode, mesh_freq=mesh_freq,
+        mesh_refine_levels=mesh_refine_levels,
+        mesh_refine_threshold=mesh_refine_threshold,
+        mesh_steps=steps_digest)
     checkpoint_path = Path(checkpoint_file) if checkpoint_file else (out_dir / "checkpoint.json")
     progress_path = Path(progress_file) if progress_file else (out_dir / "progress.json")
 
@@ -922,24 +958,48 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
                                    checkpoint_path=checkpoint_path,
                                    inputs_digest=inputs_digest,
                                    checkpoint_every=checkpoint_every,
-                                   on_layer_ready=_on_layer_ready)
+                                   on_layer_ready=_on_layer_ready,
+                                   mesh_mode=mesh_mode,
+                                   mesh_freq=mesh_freq,
+                                   mesh_refine_levels=mesh_refine_levels,
+                                   mesh_refine_threshold=mesh_refine_threshold,
+                                   steps_moisture=steps_override["moisture"],
+                                   steps_energy_balance=steps_override["energy_balance"],
+                                   steps_ocean=steps_override["ocean"])
             climate_art_name = _save_stage("climate", {"climate": climate})
             _stage_ok("climate", seconds=round(time.monotonic() - t_climate, 3),
                       artifacts=[climate_art_name] if climate_art_name else [])
+        # T11: outputs/artifacts/state/field пока в зоне T12; для polygon-режима
+        # CLI использует адаптер nearest-center, чтобы старые артефакты не ломались.
+        climate_outputs = climate
+        if (isinstance(climate, dict)
+                and climate.get("mesh_mode") == "polygon"):
+            climate_outputs = mesh_grid_compat(climate, params)
         _stage_start("artifacts", message="write climate artifacts/export/report")
         t_art = time.monotonic()
         wind_block, temp_block, climate_layers = write_pipeline_artifacts(
-            maps, params, climate, palette_from_params(params))
+            maps, params, climate_outputs, palette_from_params(params))
         # Полигональные карты климата (Кёппен, биомы, осадки): сетка — только
         # источник модели, на карту климат кладётся полигонами, как температура.
         climate_polygons, climate_polygon_layers = write_climate_polygon_layers(
-            maps, params, climate)
+            maps, params, climate_outputs)
         climate_layers = climate_layers + climate_polygon_layers
         report["climatePolygons"] = climate_polygons
         report["windField"] = wind_block
         report["temperatureField"] = temp_block
         report["climate"] = climate_months_block()
         report["climatePipeline"] = climate["diagnostics"]
+        if climate.get("mesh_mode") == "polygon":
+            _md = climate["diagnostics"].get("mesh", {})
+            report["climateMesh"] = {
+                "mode": "polygon",
+                "schema": _md.get("schema"),
+                "nCells": _md.get("nCells"),
+                "nEdges": _md.get("nEdges"),
+                "freq": _md.get("freq"),
+                "refineLevels": _md.get("refineLevels"),
+                "artifactCompatProjection": "nearest-center",
+            }
         report["overlays"] = write_overlays(maps, report.get("seed", "?"),
                                             report.get("rng", "?"),
                                             extra=climate_layers)
@@ -948,12 +1008,12 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
         # реальные значения из t0_state через FieldContext.state (W2-GEN).
         from . import state_export as _state_export
         from . import phenomenon_plugins as _phenom
-        budget_report = _state_export.build_budget_report(climate=climate, t=0, dt_seconds=86400)
+        budget_report = _state_export.build_budget_report(climate=climate_outputs, t=0, dt_seconds=86400)
         report["budgets"] = budget_report
         epoch = f"{seed:#x}@c1"
         t0_state = _state_export.build_t0_state(
             seed=seed, epoch=epoch, params=params, field=field,
-            climate=climate, report=report, mask=mask,
+            climate=climate_outputs, report=report, mask=mask,
             plates=plates, lakes=lakes, rivers=rivers,
             labels=extras.get("labels") if isinstance(extras, dict) else None,
         )
@@ -967,7 +1027,7 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
         phenom_results = _phenom.run_generation_plugins(
             t0_state,
             plugins=phenom_registry.list(phase=_phenom.PHASE_GENERATION),
-            climate=climate,
+            climate=climate_outputs,
             params=params,
             strict=False,
         )
@@ -988,7 +1048,7 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
             # [А] Q9: state передаётся в контекст — срезы geo.*/water.* несут
             # реальные значения плит/границ/гидрологии из построенного t0_state.
             ctx = field_export.FieldContext(
-                climate, params, field, seed, rng_algorithm=algorithm,
+                climate_outputs, params, field, seed, rng_algorithm=algorithm,
                 state=t0_state)
             written: list[dict] = []
             if export_on_ready and '_ready_written' in locals() and _ready_written:
@@ -1062,7 +1122,7 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
                 "params": params.to_dict(),
                 # Поля конвейера климата (CLIMATE-07): по ним архивное превью
                 # строит WeatherModel без пересчёта мира (сетка 1°, float32).
-                "climate": cache_climate_fields(climate, seed, algorithm),
+                "climate": cache_pipeline_fields(climate, seed, algorithm),
                 # Полный результат конвейера для --export-only/--from-cache (MVP).
                 "climate_full": climate,
             }, handle, protocol=4)
@@ -1127,6 +1187,9 @@ def export_only(out_dir: Path, *, source_dir: Path, export_fields: str,
     params = src["params"]
     seed = src["seed"]
     rng_algorithm = src["rng_algorithm"]
+    if isinstance(climate, dict) and climate.get("mesh_mode") == "polygon":
+        # T11: совместимость экспорта из mesh-кэша до T12 (как в generate).
+        climate = mesh_grid_compat(climate, params)
 
     # Минимальный report: фиксируем источник и экспорт. Полный climate report
     # не пересчитывается (export-only). создаём до build_t0_state.
@@ -1290,6 +1353,22 @@ def main(argv: list[str] | None = None) -> int:
                         help="формат экспортного файла поля: json (default) или yaml")
     parser.add_argument("--moisture-prepass", choices=["full", "fast", "skip"], default=os.environ.get("PLANETGEN_MOISTURE_PREPASS", "full"),
                         help="prepass облачности: full (2 прогона moisture, идентично) | fast/skip (1 прогон, быстрее, НЕ идентично)")
+    parser.add_argument("--climate-mesh", choices=["polygon", "grid"], default="polygon",
+                        help="сетка климатического конвейера: polygon (полигональный Mesh, default) | grid (растровая сетка для сверки)")
+    parser.add_argument("--mesh-freq", type=int, default=None,
+                        help="частота икосаэдрической геосетки polygon-режима (default: авто по шагу растра)")
+    parser.add_argument("--mesh-refine-levels", type=int, default=None,
+                        help="уровни красно-зелёного сгущения Mesh (default: 2 при freq>=32, 0 для малого freq)")
+    parser.add_argument("--mesh-refine-threshold", type=float, default=None,
+                        help="порог сгущения Mesh (default 0.85)")
+    parser.add_argument("--mesh-steps", type=int, default=None,
+                        help="переопределить число шагов всех итеративных стадий polygon-режима (для тестов/e2e)")
+    parser.add_argument("--mesh-steps-moisture", type=int, default=None,
+                        help="число шагов MOISTURE в polygon-режиме (default 4800)")
+    parser.add_argument("--mesh-steps-ebalance", type=int, default=None,
+                        help="число шагов ENERGY_BALANCE в polygon-режиме (default 600)")
+    parser.add_argument("--mesh-steps-ocean", type=int, default=None,
+                        help="число шагов OCEAN в polygon-режиме (default 300)")
     parser.add_argument("--compute", choices=["auto", "cpu", "gpu"], default=os.environ.get("PLANETGEN_COMPUTE_BACKEND", "auto"),
                         help="режим вычислений: cpu (native CPU/python fallback), gpu (Vulkan, требует рабочий GPU backend), auto (по умолчанию)")
     parser.add_argument("--cpu", action="store_true", help="алиас --compute cpu")
@@ -1414,7 +1493,15 @@ def main(argv: list[str] | None = None) -> int:
                      from_stage=args.from_stage,
                      rerun=args.rerun,
                      progress_file=args.progress_file,
-                     checkpoint_file=args.checkpoint)
+                     checkpoint_file=args.checkpoint,
+                     mesh_mode=args.climate_mesh,
+                     mesh_freq=args.mesh_freq,
+                     mesh_refine_levels=args.mesh_refine_levels,
+                     mesh_refine_threshold=args.mesh_refine_threshold,
+                     mesh_steps_moisture=args.mesh_steps_moisture,
+                     mesh_steps_ebalance=args.mesh_steps_ebalance,
+                     mesh_steps_ocean=args.mesh_steps_ocean,
+                     mesh_steps=args.mesh_steps)
     check = report["coverage"]
     print(f"сид {report['seed']} ({report['rng']}): плит {len(report['plates'])}, "
           f"площадь {report['areaFraction']:.6f} от карты")

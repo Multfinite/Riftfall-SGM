@@ -1,0 +1,1166 @@
+"""Полигональный климатический конвейер (T11): оркестрация стадий на `Mesh`.
+
+Порядок стадий тот же, что у растрового `pipeline.run_pipeline`:
+
+```text
+INSOLATION -> ALBEDO (x2) -> ENERGY_BALANCE -> SURFACE_CORRECTIONS
+           -> WIND -> MOISTURE -> OCEAN -> CLASSIFY -> WEATHER
+```
+
+Носитель полей — ячейки `Mesh` контракта `planet.climate-mesh/1`:
+`sampling.sample_inputs` переносит рельеф/маску воды на центры ячеек,
+точечные стадии (`insolation`, `albedo`, `ebalance`, `surface`) читают поля
+`(N,)`, перенос (`wind`, `moisture`, `ocean`) работает по рёбрам/графу меша
+(`flux`/`flux_month` из WIND передаются в MOISTURE напрямую, Q-T08-2),
+`classify` — по ячейкам, `weather` — `weather_fields_mesh` (T09) с кэшем 1°
+`cache_climate_fields_mesh` (проекция nearest-center).
+
+Чекпоинты: stage-артефакты `climate.<stage>.result` в каталоге чекпоинта
+(как в растровом пути) + sub-checkpoint состояния `t_hat` ENERGY_BALANCE
+(форма `(belts//2 + 1,)`; belts — эффективное число поясов, см. отчёт).
+Растровый путь (`mesh_mode="grid"`) не изменяется.
+"""
+
+from __future__ import annotations
+
+import math
+import os
+import time
+from typing import Any, Mapping
+
+import numpy as np
+
+from . import albedo as _albedo
+from . import classify as _classify
+from . import ebalance as _ebalance
+from . import insolation as _insolation
+from . import mesh as _mesh_mod
+from . import moisture as _moisture
+from . import ocean as _ocean
+from . import sampling as _sampling
+from . import surface as _surface
+from . import weather as _weather
+from . import wind as _wind
+
+MESH_PIPELINE_VERSION = 1
+POLYGON_MODE = "polygon"
+GRID_MODE = "grid"
+MESH_MODES = (POLYGON_MODE, GRID_MODE)
+
+
+# ── вспомогательные функции ─────────────────────────────────────────────────
+
+
+def _lat_centers(ny: int) -> np.ndarray:
+    return 90.0 - (np.arange(ny, dtype=float) + 0.5) * 180.0 / ny
+
+
+def _lon_centers(nx: int) -> np.ndarray:
+    return -180.0 + (np.arange(nx, dtype=float) + 0.5) * 360.0 / nx
+
+
+def auto_mesh_freq(nx: int, ny: int) -> int:
+    """Авточастота геосетки под разрешение исходного растра.
+
+    `freq` даёт ячейку ~`64.2 / freq` градусов; берём ближайшую к шагу
+    растра (не выше `mesh.DEFAULT_FREQ = 64`). Для сетки 1440x720 это 64,
+    для 48x24 — 9. Явный `mesh_freq` всегда сильнее авторежима.
+    """
+    if int(nx) < 2 or int(ny) < 2:
+        raise ValueError(f"grid: ожидается nx>=2, ny>=2, получено ({nx}, {ny})")
+    cell_deg = min(360.0 / float(nx), 180.0 / float(ny))
+    target = int(round(64.2 / max(cell_deg, 1.0e-9)))
+    return max(4, min(int(_mesh_mod.DEFAULT_FREQ), target))
+
+
+def _refine_score_raster(height: np.ndarray, water: np.ndarray) -> np.ndarray:
+    """Скор сгущения `[0,1]` из береговой зоны и градиента рельефа.
+
+    Берег — размытая (3x3 без дрейфа на полюсе) маска воды, максимум
+    `4·b·(1−b)` на границе вода/суша; рельеф — нормализованный модуль
+    конечных разностей высоты. Детерминирован, не зависит от стадий.
+    """
+    h = np.asarray(height, dtype=float)
+    w = np.asarray(water, dtype=float)
+    if h.ndim != 2 or w.shape != h.shape:
+        raise ValueError("refine score: height/water должны быть 2D одной формы")
+
+    def _blur(a: np.ndarray) -> np.ndarray:
+        left = np.roll(a, 1, axis=1)
+        right = np.roll(a, -1, axis=1)
+        up = np.vstack([a[:1], a[:-1]])
+        down = np.vstack([a[1:], a[-1:]])
+        return 0.2 * (a + left + right + up + down)
+
+    b = _blur(w)
+    coast = np.clip(4.0 * b * (1.0 - b), 0.0, 1.0)
+    dlon = 0.5 * (np.roll(h, -1, axis=1) - np.roll(h, 1, axis=1))
+    dlat = np.zeros_like(h)
+    if h.shape[0] > 2:
+        dlat[1:-1] = 0.5 * (h[2:] - h[:-2])
+    dlat[0] = h[1] - h[0]
+    dlat[-1] = h[-1] - h[-2]
+    grad = np.hypot(dlon, dlat)
+    p95 = float(np.percentile(grad, 95.0)) if grad.size else 0.0
+    relief = np.clip(grad / p95, 0.0, 1.0) if p95 > 0.0 else np.zeros_like(grad)
+    return np.clip(0.75 * coast + 0.5 * relief, 0.0, 1.0).astype(float)
+
+
+def _make_refine_field(score: np.ndarray, ny: int, nx: int):
+    lat_c = _lat_centers(ny)
+    lon_c = _lon_centers(nx)
+
+    def _field(xyz: np.ndarray) -> np.ndarray:
+        pts = np.asarray(xyz, dtype=float)
+        if pts.ndim != 2 or pts.shape[1] != 3:
+            raise ValueError(
+                f"refine_field: ожидается (M,3), получено {pts.shape}")
+        lat = np.degrees(np.arcsin(np.clip(pts[:, 2], -1.0, 1.0)))
+        lon = np.degrees(np.arctan2(pts[:, 1], pts[:, 0]))
+        return _sampling.raster_values_at(
+            score, lat, lon, method="bilinear",
+            lat_centers=lat_c, lon_centers=lon_c)
+
+    return _field
+
+
+def _build_pipeline_mesh(params, height: np.ndarray, water: np.ndarray,
+                         nx: int, ny: int, *,
+                         mesh_freq: int | None,
+                         mesh_refine_levels: int | None,
+                         mesh_refine_threshold: float | None,
+                         mesh=None) -> tuple[Any, dict]:
+    radius_km = float(params.planet_radius_km)
+    if mesh is not None:
+        mesh_radius_m = float(getattr(mesh, "radius_m", radius_km * 1000.0))
+        if abs(mesh_radius_m - radius_km * 1000.0) > 1.0e-6 * max(
+                radius_km * 1000.0, 1.0):
+            raise ValueError(
+                f"mesh.radius_m={mesh_radius_m} не совпадает с радиусом "
+                f"планеты params.planet_radius_km={radius_km} км")
+        info = {
+            "freq": int((getattr(mesh, "params", {}) or {}).get(
+                "freq", 0) or 0),
+            "refineLevels": int((getattr(mesh, "params", {}) or {}).get(
+                "refineLevels", 0) or 0),
+            "refineThreshold": float((getattr(mesh, "params", {}) or {}).get(
+                "refineThreshold", 0.0) or 0.0),
+            "freqSource": "provided-mesh",
+            "refineLevelsSource": "provided-mesh",
+            "buildSeconds": 0.0,
+            "refineFromRaster": False,
+        }
+        return mesh, info
+
+    if mesh_freq is None:
+        freq = auto_mesh_freq(nx, ny)
+        freq_source = "auto-grid"
+    else:
+        if isinstance(mesh_freq, bool) or int(mesh_freq) != mesh_freq:
+            raise ValueError(f"mesh_freq: ожидается целое >= 1, получено {mesh_freq!r}")
+        freq = int(mesh_freq)
+        if freq < 1:
+            raise ValueError(f"mesh_freq: ожидается целое >= 1, получено {mesh_freq!r}")
+        freq_source = "explicit"
+
+    if mesh_refine_levels is None:
+        # Q-T08-1 (T11): адаптивное сгущение freq=64 (refine_levels=2,
+        # refine_from_raster) даёт мелкие прибрежные ячейки и локальный CFL
+        # MOISTURE ~42 подшага/шаг (замер: N≈71k, 20 шагов 6.73 с,
+        # substeps_total=840 → ~1616 с на 4800 шагов). Поэтому по умолчанию
+        # конвейер использует равномерную базу (refine_levels=0): freq=64 →
+        # N=40962 (в бюджете 40–160k), 4800 шагов ≈ 20 с. Сгущение остаётся
+        # явным (`mesh_refine_levels>0`) и фиксируется в диагностике.
+        levels = 0
+        levels_source = "default-uniform-budget"
+    else:
+        if (isinstance(mesh_refine_levels, bool)
+                or int(mesh_refine_levels) != mesh_refine_levels):
+            raise ValueError(
+                f"mesh_refine_levels: ожидается целое >= 0, "
+                f"получено {mesh_refine_levels!r}")
+        levels = int(mesh_refine_levels)
+        if levels < 0:
+            raise ValueError(
+                f"mesh_refine_levels: ожидается целое >= 0, "
+                f"получено {mesh_refine_levels!r}")
+        levels_source = "explicit"
+
+    if mesh_refine_threshold is None:
+        threshold = float(_mesh_mod.DEFAULT_REFINE_THRESHOLD)
+    else:
+        threshold = float(mesh_refine_threshold)
+        if not math.isfinite(threshold) or not (0.0 < threshold <= 1.0):
+            raise ValueError(
+                f"mesh_refine_threshold: ожидается 0 < t <= 1, "
+                f"получено {mesh_refine_threshold!r}")
+
+    refine_field = None
+    refine_from_raster = False
+    if levels > 0:
+        score = _refine_score_raster(height, water)
+        refine_field = _make_refine_field(score, ny, nx)
+        refine_from_raster = True
+    t0 = time.perf_counter()
+    mesh_obj = _mesh_mod.build_mesh(
+        radius_km=radius_km, freq=freq, refine_levels=levels,
+        refine_threshold=threshold, refine_field=refine_field)
+    build_seconds = time.perf_counter() - t0
+    info = {
+        "freq": int(freq),
+        "refineLevels": int(levels),
+        "refineThreshold": float(threshold),
+        "freqSource": freq_source,
+        "refineLevelsSource": levels_source,
+        "buildSeconds": round(float(build_seconds), 4),
+        "refineFromRaster": bool(refine_from_raster),
+    }
+    return mesh_obj, info
+
+
+def _effective_belts(lat: np.ndarray) -> tuple[int, str]:
+    """Число широтных поясов EBM: 36 (5°) или меньше для малого меша.
+
+    Контракт T04: belts=36 (5°) и раздача по belt_index центра. На очень
+    малой сетке (freq=8, N=642) часть 5° поясов пуста — `energy_balance_cells`
+    требует непустые пояса; для таких мешей берётся наибольшее из
+    (24,18,12,6,4), при котором все пояса заняты. Выбор фиксируется в
+    диагностике (`ebalance.beltsSource`), молчаливым не является.
+    """
+    candidates = (int(_ebalance.DEFAULT_BELTS), 24, 18, 12, 6, 4)
+    for b in candidates:
+        if b < 2:
+            continue
+        idx = _ebalance.belt_index(lat, b)
+        if bool(np.all(np.bincount(idx, minlength=b) > 0)):
+            src = "default" if b == int(_ebalance.DEFAULT_BELTS) else (
+                "mesh-coverage-fallback")
+            return int(b), src
+    raise ValueError(
+        "не удалось подобрать широтные пояса EBM: сетка не покрывает "
+        "широтные пояса")
+
+
+def _config_block(params, *, radius_m: float, tilt: float, period_s: float,
+                  gravity: float, p0_pa: float, ocean_albedo: float,
+                  land_albedo: float, ice_albedo: float,
+                  cloudiness_default: float, moisture_prepass_mode: str,
+                  transport_d: float, transport_b: float,
+                  greenhouse_forcing: float, s0_wm2: float, s0_scale: float,
+                  s0_source: str) -> dict:
+    return {
+        "s0Wm2": float(s0_wm2),
+        "s0Scale": float(s0_scale),
+        "s0Source": s0_source,
+        "starLuminosityLSun": float(params.star_luminosity_lsun),
+        "starDistanceAU": float(params.star_distance_au),
+        "tiltDeg": tilt,
+        "periodSeconds": period_s,
+        "eccentricity": float(_pipeline_const("ECCENTRICITY_DEFAULT")),
+        "greenhouseForcingWm2": float(greenhouse_forcing),
+        "pressurePa": float(p0_pa),
+        "gravityMs2": float(gravity),
+        "salinityPpt": float(_pipeline_const("SALINITY_DEFAULT_PPT")),
+        "landAlbedo": float(land_albedo),
+        "oceanAlbedo": float(ocean_albedo),
+        "iceAlbedo": float(ice_albedo),
+        "cloudinessDefault": float(cloudiness_default),
+        "moisturePrepassMode": moisture_prepass_mode,
+        "computeBackend": str(os.environ.get("PLANETGEN_COMPUTE_BACKEND", "auto")),
+        "transportDWm2K": float(transport_d),
+        "transportBWm2K": float(transport_b),
+        "radiusKm": float(params.planet_radius_km),
+        "tidalLock": bool(params.rotation_tidal_lock),
+        "retrograde": bool(params.rotation_retrograde),
+    }
+
+
+def _pipeline_const(name: str):
+    from . import pipeline as _pl
+    return getattr(_pl, name)
+
+
+def _apply_retrograde_to_wind(wind_out: dict) -> None:
+    """Знак ветра при ретроградном вращении (§7.5, решение 5 [Г]).
+
+    Разворачиваются годовые/месячные u/v, поток на рёбрах (`flux`,
+    `flux_month` — чтобы MOISTURE получал согласованный поток, Q-T08-2),
+    потенциал Гельмгольца и касательная скорость; `wind_kind` не
+    перевычисляется (как в растровом конвейере).
+    """
+    for key in ("u", "v", "u_month", "v_month", "flux", "flux_month",
+                "phi", "phi_month"):
+        val = wind_out.get(key)
+        if isinstance(val, np.ndarray):
+            wind_out[key] = -val
+    vel = wind_out.get("velocity")
+    if isinstance(vel, np.ndarray):
+        wind_out["velocity"] = -vel
+
+
+def _chain_to_cloudiness_mesh(mesh, temperature_c: np.ndarray,
+                              height_m: np.ndarray, water: np.ndarray, *,
+                              radius_m: float, period_s: float,
+                              gravity: float, pressure_pa: float,
+                              steps_moisture: int,
+                              dt_moisture_s: float) -> tuple:
+    """SURFACE -> WIND -> MOISTURE на меше для облачности prepass-итерации."""
+    surf = _surface.surface_corrections_mesh(
+        mesh, temperature_c, height_m, water)
+    wind_out = _wind.thermal_wind_mesh(
+        mesh, surf["t_sfc"], water, period_seconds=period_s, gravity=gravity)
+    moist = _moisture.moisture_budget_mesh(
+        mesh, wind_out["u"], wind_out["v"], surf["t_sfc"], height_m, water,
+        pressure_pa=pressure_pa, gravity=gravity, steps=steps_moisture,
+        dt_seconds=dt_moisture_s, flux=wind_out["flux"])
+    return surf, wind_out, moist
+
+
+def _resolve_steps(*, steps_moisture, steps_energy_balance, steps_ocean,
+                   steps_map) -> tuple[int, int, int]:
+    from . import pipeline as _pl
+    values = {
+        "energy_balance": _pl.STEPS_ENERGY_BALANCE,
+        "moisture": _pl.STEPS_MOISTURE,
+        "ocean": _pl.STEPS_OCEAN,
+    }
+    if steps_map is not None:
+        if not isinstance(steps_map, Mapping):
+            # Скаляр `steps=N` — переопределить все итеративные стадии.
+            try:
+                scalar = int(steps_map)
+                is_bad = isinstance(steps_map, bool) or scalar != steps_map
+            except (TypeError, ValueError):
+                is_bad = True
+            if is_bad or scalar < 1:
+                raise ValueError(
+                    "steps: ожидается словарь переопределений или целое >= 1, "
+                    f"получено {steps_map!r}")
+            steps_map = {"energy_balance": scalar, "moisture": scalar,
+                         "ocean": scalar}
+        aliases = {
+            "energy_balance": "energy_balance",
+            "energyBalance": "energy_balance",
+            "ebalance": "energy_balance",
+            "moisture": "moisture",
+            "ocean": "ocean",
+        }
+        for key, raw in steps_map.items():
+            canon = aliases.get(str(key))
+            if canon is None:
+                raise ValueError(
+                    f"steps: неизвестный ключ {key!r}; допустимы "
+                    f"{sorted(set(aliases))}")
+            values[canon] = raw
+    direct = {
+        "energy_balance": steps_energy_balance,
+        "moisture": steps_moisture,
+        "ocean": steps_ocean,
+    }
+    for key, raw in direct.items():
+        if raw is not None:
+            values[key] = raw
+    out = {}
+    for key, raw in values.items():
+        try:
+            is_bad = isinstance(raw, bool) or int(raw) != raw
+        except (TypeError, ValueError):
+            is_bad = True
+        if is_bad or int(raw) < 1:
+            raise ValueError(
+                f"steps[{key}]: ожидается целое >= 1, получено {raw!r}")
+        out[key] = int(raw)
+    return out["energy_balance"], out["moisture"], out["ocean"]
+
+
+def _mesh_public_state(mesh, lat: np.ndarray, lon: np.ndarray,
+                       height_m: np.ndarray, water: np.ndarray) -> dict:
+    return {
+        "mesh_mode": POLYGON_MODE,
+        "n_cells": int(mesh.n_cells),
+        "n_edges": int(mesh.n_edges),
+        "lat": lat, "lon": lon,
+        "height_m": height_m, "is_water": water,
+    }
+
+
+# ── основной прогон ─────────────────────────────────────────────────────────
+
+
+def run_pipeline_mesh(params, field, seed: int, rng_algorithm: str = "pcg32",
+                      lakes=None, *, reporter=None, checkpoint=None,
+                      checkpoint_path=None, inputs_digest=None,
+                      checkpoint_every: int = 0, on_layer_ready=None,
+                      mesh=None, mesh_freq: int | None = None,
+                      mesh_refine_levels: int | None = None,
+                      mesh_refine_threshold: float | None = None,
+                      steps_moisture: int | None = None,
+                      steps_energy_balance: int | None = None,
+                      steps_ocean: int | None = None,
+                      steps: Mapping[str, Any] | None = None) -> dict:
+    """Полный климатический конвейер на полигональной сетке `Mesh` (T11).
+
+    Входы — как у растрового `pipeline.run_pipeline`, плюс:
+    - `mesh` — готовый `Mesh` (тогда `mesh_freq`/`mesh_refine_*` не нужны);
+    - `mesh_freq`, `mesh_refine_levels`, `mesh_refine_threshold` — параметры
+      генератора сетки (None — авточастота под шаг растра/дефолт);
+    - `steps_moisture` / `steps_energy_balance` / `steps_ocean` (или
+      `steps={"moisture": ...}`) — переопределение числа шагов итеративных
+      стадий (для e2e/бюджета; фактические значения идут в диагностику).
+
+    Выход — словарь полей по ячейкам `(N,)`/`(12,N)`/`(E,)`, `mesh`,
+    `config`, `diagnostics`; ключи стадий совместимы по смыслу с растровым
+    выходом. Артефакты/контракты — зона T12; для совместимости CLI на время
+    T11 есть адаптер `mesh_grid_compat` (проекция nearest-center на сетку
+    источника), помеченный в диагностике.
+    """
+    from . import pipeline as _pl
+    from ..checkpoint import (
+        mark_stage_done as _ck_done,
+        mark_stage_running as _ck_run,
+        mark_stage_failed as _ck_fail,
+        save_checkpoint as _ck_save,
+        mark_sub_checkpoint as _ck_sub,
+        save_sub_checkpoint_state as _ck_save_state,
+        load_sub_checkpoint_state as _ck_load_state,
+        sub_checkpoint_path as _ck_sub_path,
+    )
+    from ..checkpoint import load_stage_artifact as _load_art
+    from ..checkpoint import save_stage_artifact as _save_art
+
+    t_total0 = time.perf_counter()
+    stage_seconds: dict[str, float] = {}
+
+    def _notify_layer_ready(stage_name: str, partial: dict) -> None:
+        if on_layer_ready is None:
+            return
+        try:
+            on_layer_ready(stage_name, partial)
+        except Exception:
+            pass
+
+    def _pst(name, steps=None):
+        if reporter is not None:
+            try:
+                reporter.stage_started(f"climate.{name}", steps=steps)
+            except Exception:
+                pass
+        if checkpoint is not None and checkpoint_path is not None:
+            try:
+                _ck_run(checkpoint, f"climate.{name}",
+                        inputs_digest=inputs_digest, steps=steps)
+                _ck_save(checkpoint_path, checkpoint)
+            except Exception:
+                pass
+        return time.monotonic()
+
+    def _pok(name, t0):
+        dt = round(time.monotonic() - t0, 3)
+        stage_seconds[name] = round(stage_seconds.get(name, 0.0) + dt, 3)
+        if reporter is not None:
+            try:
+                reporter.stage_done(f"climate.{name}", seconds=dt)
+            except Exception:
+                pass
+        if checkpoint is not None and checkpoint_path is not None:
+            try:
+                _ck_done(checkpoint, f"climate.{name}",
+                         inputs_digest=inputs_digest, seconds=dt)
+                _ck_save(checkpoint_path, checkpoint)
+            except Exception:
+                pass
+
+    def _pfail(name, err):
+        if reporter is not None:
+            try:
+                reporter.stage_failed(f"climate.{name}", error=str(err))
+            except Exception:
+                pass
+        if checkpoint is not None and checkpoint_path is not None:
+            try:
+                _ck_fail(checkpoint, f"climate.{name}", error=str(err),
+                         inputs_digest=inputs_digest)
+                _ck_save(checkpoint_path, checkpoint)
+            except Exception:
+                pass
+
+    def _step_cb(stage_name: str):
+        def _cb(step, steps, state=None):
+            step_i = int(step)
+            steps_i = int(steps)
+            if reporter is not None:
+                try:
+                    reporter.stage_step(f"climate.{stage_name}",
+                                        step=step_i, steps=steps_i)
+                except Exception:
+                    pass
+            if checkpoint is not None and checkpoint_path is not None:
+                try:
+                    from pathlib import Path as _Path
+                    base = _Path(checkpoint_path).parent
+                    arrays = {}
+                    if isinstance(state, dict):
+                        for k, v in state.items():
+                            if isinstance(v, np.ndarray):
+                                arrays[k] = v
+                            elif isinstance(v, (int, float, np.integer,
+                                                np.floating, bool)):
+                                arrays[k] = v
+                    if arrays:
+                        st_path = _ck_sub_path(
+                            base, f"climate.{stage_name}", step_i, ext=".npz")
+                        _ck_save_state(st_path, arrays, fmt="npz")
+                    else:
+                        st_path = (base / "checkpoint"
+                                   / f"climate.{stage_name}.step{step_i}.json")
+                        _ck_save_state(
+                            st_path, {"step": step_i, "steps": steps_i},
+                            fmt="json")
+                    _ck_sub(checkpoint, f"climate.{stage_name}", step=step_i,
+                            steps=steps_i, state_file=str(st_path),
+                            inputs_digest=inputs_digest)
+                    _ck_save(checkpoint_path, checkpoint)
+                except Exception:
+                    pass
+        return _cb
+
+    def _resume_sub(stage_name: str, expected_steps: int):
+        if checkpoint is None or not inputs_digest:
+            return 0, None
+        st = (checkpoint.get("stages") or {}).get(f"climate.{stage_name}") or {}
+        if st.get("status") != "running":
+            return 0, None
+        if st.get("inputsDigest") != inputs_digest:
+            return 0, None
+        state_file = st.get("stateFile")
+        step = st.get("step")
+        if not state_file or step is None:
+            return 0, None
+        try:
+            from pathlib import Path as _Path
+            p = _Path(state_file)
+            if not p.is_absolute() and checkpoint_path is not None:
+                p = _Path(checkpoint_path).parent / p
+            if not p.exists():
+                return 0, None
+            state = _ck_load_state(p)
+            step_i = int(step)
+            if step_i <= 0 or step_i >= int(expected_steps):
+                return 0, None
+            return step_i, state
+        except Exception:
+            return 0, None
+
+    def _sub_artifact_name(stage_name: str) -> str:
+        return f"climate.{stage_name}.result"
+
+    def _save_sub_result(stage_name: str, payload):
+        if checkpoint_path is None or not inputs_digest:
+            return None
+        from pathlib import Path as _Path
+        base = _Path(checkpoint_path).parent
+        try:
+            return str(_save_art(base, _sub_artifact_name(stage_name), payload,
+                                 inputs_digest=inputs_digest))
+        except Exception:
+            return None
+
+    def _load_sub_result(stage_name: str):
+        if checkpoint_path is None or not inputs_digest:
+            return None
+        from pathlib import Path as _Path
+        base = _Path(checkpoint_path).parent
+        return _load_art(base, _sub_artifact_name(stage_name),
+                         inputs_digest=inputs_digest)
+
+    def _sub_done(stage_name: str) -> bool:
+        if checkpoint is None or not inputs_digest:
+            return False
+        st = (checkpoint.get("stages") or {}).get(f"climate.{stage_name}") or {}
+        return st.get("status") == "done" and st.get("inputsDigest") == inputs_digest
+
+    nx, ny = params.grid
+    height_raster = _pl.cell_heights(field, nx, ny)
+    if not np.all(np.isfinite(height_raster)):
+        raise ValueError("field: содержит NaN/inf")
+    water_raster = _pl.water_mask(field, nx, ny, lakes)
+
+    mesh_obj, mesh_info = _build_pipeline_mesh(
+        params, height_raster, water_raster, nx, ny, mesh_freq=mesh_freq,
+        mesh_refine_levels=mesh_refine_levels,
+        mesh_refine_threshold=mesh_refine_threshold, mesh=mesh)
+    try:
+        validate_report = mesh_obj.validate()
+    except Exception as exc:  # pragma: no cover - защита контракта
+        raise ValueError(f"mesh.validate() не выполнен: {exc}") from exc
+    if not bool(validate_report.get("ok", False)):
+        raise ValueError(
+            f"mesh.validate(): меш не прошёл инварианты: {validate_report}")
+
+    sampled = _sampling.sample_inputs(
+        mesh_obj, height_raster, water_raster.astype(np.uint8),
+        height_method="bilinear",
+        lat_centers=_lat_centers(ny), lon_centers=_lon_centers(nx))
+    height_cells = np.asarray(sampled["height_m"], dtype=float)
+    if not np.all(np.isfinite(height_cells)):
+        raise ValueError("sampled height_m: содержит NaN/inf")
+    water = np.asarray(sampled["is_water"], dtype=bool)
+    lat, lon = _sampling.mesh_center_latlon(mesh_obj)
+    n = int(mesh_obj.n_cells)
+    areas = np.array([float(c.area_m2) for c in mesh_obj.cells], dtype=float)
+
+    steps_eb, steps_moist, steps_ocean = _resolve_steps(
+        steps_moisture=steps_moisture,
+        steps_energy_balance=steps_energy_balance,
+        steps_ocean=steps_ocean, steps_map=steps)
+    eff_belts, belts_source = _effective_belts(lat)
+
+    radius_m = float(params.planet_radius_km) * 1000.0
+    tilt = float(params.rotation_axis_tilt_deg)
+    period_s = float(params.rotation_period_seconds)
+    gravity = float(getattr(params, "gravity_m_s2", _pl.GRAVITY_DEFAULT_MS2))
+    p0_pa = float(getattr(params, "p0_hpa",
+                          _pl.PRESSURE_DEFAULT_PA / 100.0)) * 100.0
+    ocean_albedo = float(getattr(params, "ocean_albedo",
+                                 _albedo.ALBEDO_OCEAN))
+    land_albedo = float(getattr(params, "land_albedo",
+                                _albedo.ALBEDO_LAND_DEFAULT))
+    ice_albedo = float(getattr(params, "ice_albedo", _albedo.ALBEDO_ICE))
+    cloudiness_default = float(getattr(params, "cloudiness_default",
+                                       _albedo.DEFAULT_CLOUDINESS))
+    moisture_prepass_mode = str(os.environ.get(
+        "PLANETGEN_MOISTURE_PREPASS", "full")).lower().strip()
+    if moisture_prepass_mode not in ("full", "fast", "skip"):
+        moisture_prepass_mode = "full"
+    transport_d = float(getattr(
+        params, "transport_d_w_m2_k",
+        1.1e13 / max(radius_m * radius_m, 1.0)))
+    transport_b = float(getattr(params, "transport_b_w_m2_k",
+                                _ebalance.B_CONSTANT))
+    greenhouse_forcing = float(getattr(
+        params, "greenhouse_forcing_w_m2", _pl.GREENHOUSE_DEFAULT_WM2))
+    s0_scale = float(getattr(params, "s0_scale", 1.0))
+    s0_wm2 = (_pl.SOLAR_CONSTANT_WM2 * float(params.star_luminosity_lsun)
+              / (float(params.star_distance_au) ** 2) * s0_scale)
+    s0_source = ("solar_constant_wm2 * star_luminosity_lsun / "
+                 "star_distance_au^2 * s0_scale")
+    config = _config_block(
+        params, radius_m=radius_m, tilt=tilt, period_s=period_s,
+        gravity=gravity, p0_pa=p0_pa, ocean_albedo=ocean_albedo,
+        land_albedo=land_albedo, ice_albedo=ice_albedo,
+        cloudiness_default=cloudiness_default,
+        moisture_prepass_mode=moisture_prepass_mode,
+        transport_d=transport_d, transport_b=transport_b,
+        greenhouse_forcing=greenhouse_forcing, s0_wm2=s0_wm2,
+        s0_scale=s0_scale, s0_source=s0_source)
+
+    base_partial = _mesh_public_state(mesh_obj, lat, lon, height_cells, water)
+
+    # 1. INSOLATION
+    _ins_done = _sub_done("insolation")
+    _t = _pst("insolation")
+    try:
+        _ins = _load_sub_result("insolation") if _ins_done else None
+        if isinstance(_ins, dict) and "annual" in _ins and "monthly" in _ins:
+            insol = _ins
+        else:
+            insol = _insolation.insolation_mesh(
+                mesh_obj, tilt, s0=s0_wm2, ecc=_pl.ECCENTRICITY_DEFAULT,
+                tidal_lock=bool(params.rotation_tidal_lock),
+                phi0_deg=_pl.TIDAL_PHI0_DEG, lam0_deg=_pl.TIDAL_LAM0_DEG)
+            _save_sub_result("insolation", insol)
+        _notify_layer_ready("insolation", {
+            **base_partial, "insolation": insol})
+        _pok("insolation", _t)
+    except Exception as _e:
+        _pfail("insolation", _e)
+        raise
+
+    # 2–3. ALBEDO x ALBEDO_PASSES + ENERGY_BALANCE
+    _ab_done = _sub_done("albedo_ebalance")
+    _t = _pst("albedo_ebalance", steps=_pl.ALBEDO_PASSES)
+    try:
+        _ab = _load_sub_result("albedo_ebalance") if _ab_done else None
+        if isinstance(_ab, dict) and "t_current" in _ab:
+            t_current = _ab["t_current"]
+            chain = _ab.get("chain")
+        else:
+            t_current = np.full(n, 50.0, dtype=float)
+            chain = None
+            for _pass in range(_pl.ALBEDO_PASSES):
+                cloudiness = (cloudiness_default if chain is None
+                              else chain[2]["cloudiness"])
+                alpha = _albedo.albedo_mesh(
+                    mesh_obj, t_current, water,
+                    land_albedo=land_albedo, cloudiness=cloudiness,
+                    smooth=True, ocean_albedo=ocean_albedo,
+                    ice_albedo=ice_albedo)
+                _eb_stage = f"energy_balance_pass{_pass + 1}"
+                _eb_start, _eb_state = _resume_sub(_eb_stage, steps_eb)
+                t_current = _ebalance.energy_balance_mesh(
+                    mesh_obj, insol["annual"], alpha, water,
+                    radius=radius_m, greenhouse_forcing=greenhouse_forcing,
+                    steps=steps_eb, dt_s=_ebalance.DEFAULT_DT_S,
+                    initial_c=0.0, belts=eff_belts,
+                    checkpoint_every=checkpoint_every,
+                    step_callback=(_step_cb(_eb_stage)
+                                   if checkpoint_every > 0 else None),
+                    transport_b_w_m2_k=transport_b,
+                    transport_d_w_m2_k=transport_d,
+                    start_step=_eb_start, initial_state=_eb_state)
+                if reporter is not None:
+                    try:
+                        reporter.stage_step("climate.albedo_ebalance",
+                                            step=_pass + 1,
+                                            steps=_pl.ALBEDO_PASSES)
+                    except Exception:
+                        pass
+                if _pass < _pl.ALBEDO_PASSES - 1:
+                    _pre_done = _sub_done("moisture_prepass")
+                    _t_pre = _pst("moisture_prepass", steps=steps_moist)
+                    try:
+                        if moisture_prepass_mode in ("fast", "skip"):
+                            chain = None
+                            _save_sub_result(
+                                "moisture_prepass",
+                                {"chain": chain,
+                                 "mode": moisture_prepass_mode})
+                            _pok("moisture_prepass", _t_pre)
+                        else:
+                            _mp_cached = (_load_sub_result("moisture_prepass")
+                                          if _pre_done else None)
+                            if (isinstance(_mp_cached, dict)
+                                    and "chain" in _mp_cached
+                                    and _mp_cached.get("mode") == "full"):
+                                chain = _mp_cached["chain"]
+                            else:
+                                chain = _chain_to_cloudiness_mesh(
+                                    mesh_obj, t_current, height_cells, water,
+                                    radius_m=radius_m, period_s=period_s,
+                                    gravity=gravity, pressure_pa=p0_pa,
+                                    steps_moisture=steps_moist,
+                                    dt_moisture_s=_pl.MOISTURE_DT_S)
+                                _save_sub_result(
+                                    "moisture_prepass",
+                                    {"chain": chain, "mode": "full"})
+                            _pok("moisture_prepass", _t_pre)
+                    except Exception as _e:
+                        _pfail("moisture_prepass", _e)
+                        raise
+            _save_sub_result("albedo_ebalance",
+                             {"t_current": t_current, "chain": chain})
+        _notify_layer_ready("albedo_ebalance", {
+            **base_partial, "insolation": insol,
+            "temperature_c": t_current})
+        _pok("albedo_ebalance", _t)
+    except Exception as _e:
+        _pfail("albedo_ebalance", _e)
+        raise
+
+    # 4. SURFACE_CORRECTIONS
+    _sf_done = _sub_done("surface")
+    _t = _pst("surface")
+    try:
+        _sv = _load_sub_result("surface") if _sf_done else None
+        if isinstance(_sv, dict) and "t_sfc" in _sv:
+            surf = _sv
+        else:
+            surf = _surface.surface_corrections_mesh(
+                mesh_obj, t_current, height_cells, water)
+            _save_sub_result("surface", surf)
+        _notify_layer_ready("surface", {
+            **base_partial, "insolation": insol, "surface": surf,
+            "temperature_c": t_current})
+        _pok("surface", _t)
+    except Exception as _e:
+        _pfail("surface", _e)
+        raise
+
+    # 5. WIND (годовой + 12 месяцев; ретроградность — знак u/v/flux [Г]).
+    _wd_done = _sub_done("wind")
+    _t = _pst("wind")
+    try:
+        _wv = _load_sub_result("wind") if _wd_done else None
+        if isinstance(_wv, dict) and "wind_out" in _wv:
+            wind_out = _wv["wind_out"]
+        else:
+            wind_out = _wind.thermal_wind_mesh(
+                mesh_obj, surf["t_sfc"], water, t_month=surf["t_month"],
+                period_seconds=period_s, gravity=gravity)
+            if params.rotation_retrograde:
+                _apply_retrograde_to_wind(wind_out)
+            _save_sub_result("wind", {"wind_out": wind_out})
+        wind_month = (wind_out["u_month"], wind_out["v_month"])
+        _notify_layer_ready("wind", {
+            **base_partial, "insolation": insol, "surface": surf,
+            "temperature_c": t_current, "wind": wind_out,
+            "wind_month": wind_month})
+        _pok("wind", _t)
+    except Exception as _e:
+        _pfail("wind", _e)
+        raise
+
+    # 6. MOISTURE: годовой срез; flux передаётся из WIND напрямую (Q-T08-2).
+    _mo_done = _sub_done("moisture")
+    _t = _pst("moisture", steps=steps_moist)
+    try:
+        _mv = _load_sub_result("moisture") if _mo_done else None
+        if isinstance(_mv, dict) and "moist" in _mv:
+            moist = _mv["moist"]
+        else:
+            moist = _moisture.moisture_budget_mesh(
+                mesh_obj, wind_out["u"], wind_out["v"], surf["t_sfc"],
+                height_cells, water, pressure_pa=p0_pa, gravity=gravity,
+                steps=steps_moist, dt_seconds=_pl.MOISTURE_DT_S,
+                flux=wind_out["flux"])
+            _save_sub_result("moisture", {"moist": moist})
+        _notify_layer_ready("moisture", {
+            **base_partial, "insolation": insol, "surface": surf,
+            "temperature_c": t_current, "wind": wind_out,
+            "wind_month": wind_month, "moisture": moist})
+        _pok("moisture", _t)
+    except Exception as _e:
+        _pfail("moisture", _e)
+        raise
+
+    # 7. OCEAN: E−P по времени прогона MOISTURE; месячные поля не считаем
+    #    (как в растровом конвейере — годовой срез).
+    run_seconds = steps_moist * _pl.MOISTURE_DT_S
+    e_minus_p = ((moist["evap_mm_year"] - moist["precip_mm_year"])
+                 * run_seconds / _moisture.YEAR_S)
+    _oc_done = _sub_done("ocean")
+    _t = _pst("ocean", steps=steps_ocean)
+    try:
+        _ov = _load_sub_result("ocean") if _oc_done else None
+        if isinstance(_ov, dict) and "ocean_out" in _ov:
+            ocean_out = _ov["ocean_out"]
+        else:
+            ocean_out = _ocean.ocean_circulation_mesh(
+                mesh_obj, wind_out["u"], wind_out["v"], surf["t_sfc"], water,
+                height_m=height_cells, radius=radius_m, steps=steps_ocean,
+                salinity_ppt=_pl.SALINITY_DEFAULT_PPT,
+                e_minus_p_kgm2=e_minus_p)
+            _save_sub_result("ocean", {"ocean_out": ocean_out})
+        _notify_layer_ready("ocean", {
+            **base_partial, "insolation": insol, "surface": surf,
+            "temperature_c": t_current, "wind": wind_out,
+            "wind_month": wind_month, "moisture": moist,
+            "ocean": ocean_out})
+        _pok("ocean", _t)
+    except Exception as _e:
+        _pfail("ocean", _e)
+        raise
+
+    # 8. CLASSIFY
+    _cl_done = _sub_done("classify")
+    _t = _pst("classify")
+    try:
+        _cv = _load_sub_result("classify") if _cl_done else None
+        if (isinstance(_cv, dict) and "cls" in _cv
+                and "precip_month" in _cv):
+            cls = _cv["cls"]
+            precip_month = _cv["precip_month"]
+        else:
+            precip_month = _classify.monthly_precip_climatology_cells(
+                moist["precip_mm_year"], surf["t_month"])
+            cls = _classify.classify_mesh(
+                mesh_obj, surf["t_month"], moist["precip_mm_year"],
+                insol["monthly"], precip_month=precip_month)
+            _save_sub_result("classify",
+                             {"cls": cls, "precip_month": precip_month})
+        _notify_layer_ready("classify", {
+            **base_partial, "insolation": insol, "surface": surf,
+            "temperature_c": t_current, "wind": wind_out,
+            "wind_month": wind_month, "moisture": moist,
+            "ocean": ocean_out, "classify": cls,
+            "precip_month": precip_month})
+        _pok("classify", _t)
+    except Exception as _e:
+        _pfail("classify", _e)
+        raise
+
+    # 9. WEATHER: weather_fields_mesh (T09) — модель + месячные/годовые поля.
+    _wt_done = _sub_done("weather")
+    _t = _pst("weather")
+    try:
+        _wv2 = _load_sub_result("weather") if _wt_done else None
+        if isinstance(_wv2, dict) and "weather" in _wv2:
+            weather_fields = _wv2["weather"]
+        else:
+            weather_fields = _weather.weather_fields_mesh(
+                mesh_obj, water, surf, moist, seed,
+                wind_month=wind_month, period_seconds=period_s,
+                year_seconds=_weather.YEAR_S, pressure_pa=p0_pa,
+                radius=radius_m, gravity=gravity,
+                rng_algorithm=rng_algorithm)
+            _save_sub_result("weather", {"weather": weather_fields})
+        model = weather_fields["model"]
+        _pok("weather", _t)
+    except Exception as _e:
+        _pfail("weather", _e)
+        raise
+
+    # ── диагностика ────────────────────────────────────────────────────────
+    speed = np.hypot(wind_out["u"], wind_out["v"])
+    groups = {letter: int(np.count_nonzero(cls["koppen"] >> 5 == code))
+              for letter, code in _classify.KOPPEN_GROUPS.items()}
+    biomes = {str(_classify.biome_name(int(biome_id))):
+              int(np.count_nonzero(cls["biome_id"] == biome_id))
+              for biome_id in np.unique(cls["biome_id"])}
+    solver_wind = wind_out.get("solver") or {}
+    solver_ocean = ocean_out.get("solver") or {}
+    mesh_diag = {
+        "schema": _mesh_mod.SCHEMA,
+        "strategy": getattr(mesh_obj, "strategy", None),
+        "freq": int(mesh_info["freq"]),
+        "refineLevels": int(mesh_info["refineLevels"]),
+        "refineThreshold": float(mesh_info["refineThreshold"]),
+        "freqSource": mesh_info["freqSource"],
+        "refineLevelsSource": mesh_info["refineLevelsSource"],
+        "refineFromRaster": bool(mesh_info["refineFromRaster"]),
+        "nCells": n,
+        "nEdges": int(mesh_obj.n_edges),
+        "radiusKm": float(params.planet_radius_km),
+        "buildSeconds": float(mesh_info["buildSeconds"]),
+        "validate": {
+            "ok": bool(validate_report.get("ok")),
+            "areaRelError": float(validate_report.get("area_rel_error",
+                                                      0.0)),
+            "neighborsMin": int(validate_report.get("neighbors_min", 0)),
+            "neighborsMean": float(validate_report.get("neighbors_mean", 0.0)),
+            "cellsLt3": int(validate_report.get("cells_lt3", 0)),
+            "polygonsOk": bool(validate_report.get("polygons_ok", False)),
+            "centersInside": bool(validate_report.get("centers_inside",
+                                                      False)),
+        },
+    }
+    moisture_diag = {
+        "cflLimit": float(moist.get("cfl_limit", 0.0)),
+        "cflMax": float(moist.get("cfl_max", 0.0)),
+        "substeps": int(moist.get("substeps", 0)),
+        "substepsTotal": int(moist.get("substeps_total", 0)),
+        "budget": moist.get("budget"),
+    }
+    perf = {
+        "meshBuildSeconds": float(mesh_info["buildSeconds"]),
+        "stageSeconds": {k: round(float(v), 3)
+                         for k, v in stage_seconds.items()},
+        "totalSeconds": round(float(time.perf_counter() - t_total0), 3),
+    }
+    moist_sec = float(stage_seconds.get("moisture", 0.0))
+    moist_per_step = (moist_sec / float(steps_moist)
+                      if steps_moist > 0 else 0.0)
+    budget_block = {
+        "qT08_1": (
+            "freq=64 adaptive refine_levels=2 + refine_from_raster: "
+            "N~71k, moisture 20 steps 6.73 s (substeps_total=840, ~42 "
+            "substeps/step) => ~1616 s for 4800 steps — exceeded budget; "
+            "default pipeline density reduced to uniform base "
+            "(refine_levels=0, N=40962, 4800 steps ~20 s); adaptive only "
+            "explicit via mesh_refine_levels>0"),
+        "moistureSteps": int(steps_moist),
+        "moistureStageSeconds": round(moist_sec, 3),
+        "moistureSecondsPerStep": round(moist_per_step, 5),
+        "substepsTotal": int(moist.get("substeps_total", 0)),
+        "cflMax": float(moist.get("cfl_max", 0.0)),
+    }
+    diagnostics = {
+        "meshMode": POLYGON_MODE,
+        "sourceGrid": [nx, ny],
+        "albedoPasses": int(_pl.ALBEDO_PASSES),
+        "steps": {
+            "energyBalance": int(steps_eb),
+            "moisture": int(steps_moist),
+            "moistureDtS": float(_pl.MOISTURE_DT_S),
+            "ocean": int(steps_ocean),
+        },
+        "constants": dict(config),
+        "waterBalance": {
+            "balanceRatio": float(moist["balance_ratio"]),
+            "evapScale": float(moist["evap_scale"]),
+        },
+        "wind": {
+            "clippedCells": int(wind_out["clipped_cells"]),
+            "maxSpeedMS": round(float(speed.max()), 3),
+            "solver": {
+                "iterations": int(solver_wind.get("iterations", 0)),
+                "relResidual": float(solver_wind.get("rel_residual", 0.0)),
+                "converged": bool(solver_wind.get("converged", False)),
+                "divRatio": float(solver_wind.get("div_ratio", 0.0)),
+            },
+            "monthlyClippedCells": [
+                int(v) for v in np.asarray(
+                    wind_out.get("clipped_cells_month", []), dtype=int)
+            ],
+        },
+        "ocean": {
+            "currentKinds": {
+                int(k): int(np.count_nonzero(
+                    ocean_out["current_kind"] == k))
+                for k in np.unique(ocean_out["current_kind"])
+            },
+            "solver": {
+                "iterations": int(solver_ocean.get("iterations", 0)),
+                "relResidual": float(solver_ocean.get("rel_residual", 0.0)),
+                "converged": bool(solver_ocean.get("converged", False)),
+                "divRatio": float(solver_ocean.get("div_ratio", 0.0)),
+            },
+        },
+        "moisture": moisture_diag,
+        "ebalance": {
+            "belts": int(eff_belts),
+            "beltsSource": belts_source,
+        },
+        "thermalEquatorLat": float(cls["thermal_equator_lat"]),
+        "koppenGroups": groups,
+        "biomes": biomes,
+        "mesh": mesh_diag,
+        "budget": budget_block,
+        "cache": {
+            "grid": [int(_pl.CACHE_GRID[0]), int(_pl.CACHE_GRID[1])],
+            "projection": _weather.MESH_CACHE_PROJECTION,
+            "artifactGrid": [72, 37],
+        },
+        "perf": perf,
+        "compat": {
+            "note": ("T11: артефакты/выходы на меше — зона T12; CLI-совместимость "
+                     "на время T11 — проекция nearest-center на сетку источника"),
+            "projection": "nearest-center",
+            "placeholders": ["wind.psi<-phi", "ocean.psi<-phi",
+                             "ocean.zetaTau<-0"],
+        },
+    }
+
+    out = {
+        "version": MESH_PIPELINE_VERSION,
+        "mesh_mode": POLYGON_MODE,
+        "grid": [int(nx), int(ny)],
+        "config": config,
+        "diagnostics": diagnostics,
+        "mesh": mesh_obj,
+        "n_cells": n,
+        "n_edges": int(mesh_obj.n_edges),
+        "lat": lat,
+        "lon": lon,
+        "height_m": height_cells,
+        "is_water": water,
+        "insolation": insol,
+        "temperature_c": t_current,
+        "surface": surf,
+        "wind": wind_out,
+        "wind_month": wind_month,
+        "flux": wind_out["flux"],
+        "flux_month": wind_out["flux_month"],
+        "moisture": moist,
+        "ocean": ocean_out,
+        "classify": cls,
+        "precip_month": precip_month,
+        "weather": weather_fields,
+        "weather_model": model,
+    }
+    return out
+
+
+# ── совместимость CLI на время T11 (до T12) ─────────────────────────────────
+
+
+def _project_array(arr: Any, ids: np.ndarray, n: int) -> Any:
+    a = np.asarray(arr)
+    if a.ndim == 0:
+        return a.item()
+    if a.ndim == 1 and a.shape[0] == n:
+        return a[ids]
+    if a.ndim == 2 and a.shape[1] == n:
+        return a[:, ids]
+    return arr
+
+
+def mesh_grid_compat(mesh_out: dict, params=None) -> dict:
+    """Адаптер T11: проекция mesh-полей на сетку источника (nearest-center).
+
+    Нужен только чтобы существующие `artifacts`/`state_export`/`field_export`
+    (зона T12) не ломались при `--climate-mesh polygon` до T12. Не является
+    новым контрактом; помечен в `diagnostics.compat`. Геометрия меша и сам
+    `mesh_out` не изменяются.
+    """
+    if not isinstance(mesh_out, dict) or mesh_out.get("mesh_mode") != POLYGON_MODE:
+        return mesh_out
+    mesh_obj = mesh_out["mesh"]
+    if params is not None:
+        nx, ny = int(params.grid[0]), int(params.grid[1])
+    else:
+        g = mesh_out.get("grid") or [360, 180]
+        nx, ny = int(g[0]), int(g[1])
+    lat_c = _lat_centers(ny)
+    lon_c = _lon_centers(nx)
+    n = int(mesh_out["n_cells"])
+    ids = _weather.project_mesh_field_to_grid(
+        mesh_obj, np.arange(n, dtype=np.int64), lat_c, lon_c)
+
+    def proj(value: Any) -> Any:
+        return _project_array(value, ids, n)
+
+    def proj_map(mapping: Mapping[str, Any]) -> dict:
+        out = {}
+        for key, value in mapping.items():
+            if isinstance(value, np.ndarray):
+                if value.ndim == 0:
+                    out[key] = value.item()
+                elif ((value.ndim == 1 and value.shape[0] == n)
+                        or (value.ndim == 2 and value.shape[1] == n)):
+                    out[key] = proj(value)
+                else:
+                    out[key] = value
+            elif isinstance(value, (int, float, bool, np.integer, np.floating)):
+                out[key] = value
+            else:
+                out[key] = value
+        return out
+
+    surface_out = proj_map(mesh_out["surface"])
+    moisture_out = proj_map(mesh_out["moisture"])
+    wind_out = proj_map(mesh_out["wind"])
+    # psi/phi мост: у mesh-ветра потенциал Гельмгольца phi (T06: psi нет);
+    # в compat-слое отдаём его под старым ключом psi, чтобы не ломать T12-зоны.
+    if "phi" in wind_out and "psi" not in wind_out:
+        wind_out["psi"] = wind_out["phi"]
+    ocean_out = proj_map(mesh_out["ocean"])
+    if "phi" in ocean_out and "psi" not in ocean_out:
+        ocean_out["psi"] = ocean_out["phi"]
+    if "zeta_tau" not in ocean_out:
+        ocean_out["zeta_tau"] = np.zeros((ny, nx), dtype=float)
+    cls_out = proj_map(mesh_out["classify"])
+    wind_month = mesh_out["wind_month"]
+    precip_month = proj(mesh_out["precip_month"])
+    return {
+        "version": mesh_out.get("version", 1),
+        "mesh_mode": POLYGON_MODE,
+        "config": dict(mesh_out["config"]),
+        "diagnostics": mesh_out["diagnostics"],
+        "lat": lat_c,
+        "lon": lon_c,
+        "nx": nx,
+        "ny": ny,
+        "height_m": proj(mesh_out["height_m"]),
+        "is_water": proj(mesh_out["is_water"]).astype(bool),
+        "insolation": {
+            "annual": proj(mesh_out["insolation"]["annual"]),
+            "monthly": proj(mesh_out["insolation"]["monthly"]),
+        },
+        "temperature_c": proj(mesh_out["temperature_c"]),
+        "surface": surface_out,
+        "wind": wind_out,
+        "wind_month": (proj(wind_month[0]), proj(wind_month[1])),
+        "moisture": moisture_out,
+        "ocean": ocean_out,
+        "classify": cls_out,
+        "precip_month": precip_month,
+        "weather_model": mesh_out["weather_model"],
+        "compat": {
+            "source": POLYGON_MODE,
+            "projection": "nearest-center",
+            "n_cells": n,
+            "placeholders": ["wind.psi<-phi", "ocean.psi<-phi",
+                             "ocean.zetaTau<-0"],
+        },
+    }

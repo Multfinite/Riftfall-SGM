@@ -209,8 +209,18 @@ def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
                  lakes=None, *, reporter=None, checkpoint=None,
                  checkpoint_path=None, inputs_digest=None,
                  checkpoint_every: int = 0,
-                 on_layer_ready=None) -> dict:
-    """Полный климатический конвейер §7.10 на сетке `params.grid`.
+                 on_layer_ready=None,
+                 mesh_mode: str = "grid",
+                 mesh=None,
+                 mesh_freq: int | None = None,
+                 freq: int | None = None,
+                 mesh_refine_levels: int | None = None,
+                 mesh_refine_threshold: float | None = None,
+                 steps_moisture: int | None = None,
+                 steps_energy_balance: int | None = None,
+                 steps_ocean: int | None = None,
+                 steps: dict | int | None = None) -> dict:
+    """Полный климатический конвейер §7.10 на сетке `params.grid` или `Mesh`.
 
     Вход: `params` — `PlanetParams`; `field` — поле высот генератора,
     узловая сетка (ny+1)×(nx+1) или центры ячеек (ny, nx), строка 0 —
@@ -218,11 +228,37 @@ def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
     — алгоритм ГСЧ репо (§8.6); `lakes` — список озёр гидрологии
     (`build_water_svg`) для маски воды, None — только океан.
 
+    `mesh_mode`:
+    - `"grid"` (по умолчанию для прямого API — совместимость с растровыми
+      тестами/конвейером) — старый путь на регулярной сетке;
+    - `"polygon"` (T11) — все 9 стадий на полигональной сетке `Mesh`, см.
+      `planetgen.climate.mesh_pipeline.run_pipeline_mesh`; параметры
+      `mesh`/`mesh_freq`/`mesh_refine_levels`/`mesh_refine_threshold` и
+      `steps_moisture`/`steps_energy_balance`/`steps_ocean`/`steps`
+      действуют только в этом режиме.
+
     Выход — словарь стадий и диагностики (см. ключи ниже); канонические
     артефакты из него пишет `climate.artifacts.write_pipeline_artifacts`.
-   
-
     """
+    mode = str(mesh_mode).strip().lower()
+    if mode == "polygon":
+        from . import mesh_pipeline as _mesh_pipeline
+        if mesh_freq is None and freq is not None:
+            mesh_freq = freq
+        return _mesh_pipeline.run_pipeline_mesh(
+            params, field, seed, rng_algorithm=rng_algorithm, lakes=lakes,
+            reporter=reporter, checkpoint=checkpoint,
+            checkpoint_path=checkpoint_path, inputs_digest=inputs_digest,
+            checkpoint_every=checkpoint_every, on_layer_ready=on_layer_ready,
+            mesh=mesh, mesh_freq=mesh_freq,
+            mesh_refine_levels=mesh_refine_levels,
+            mesh_refine_threshold=mesh_refine_threshold,
+            steps_moisture=steps_moisture,
+            steps_energy_balance=steps_energy_balance,
+            steps_ocean=steps_ocean, steps=steps)
+    if mode != "grid":
+        raise ValueError(
+            f"mesh_mode={mesh_mode!r}: ожидается 'grid' или 'polygon'")
 
     import time as _time
     from ..checkpoint import (
@@ -805,3 +841,18 @@ def _resample_rows(ny: int, cny: int) -> np.ndarray:
     """Индексы строк исходной сетки для кэша (край — зажим)."""
     return np.clip(((np.arange(cny, dtype=float) + 0.5) * ny / cny
                     ).astype(np.int64), 0, ny - 1)
+
+
+def cache_pipeline_fields(out: dict, seed: int, rng_algorithm: str) -> dict:
+    """Кэш превью 1° для выхода любого режима конвейера.
+
+    `mesh_mode="polygon"` (T11) — `weather.cache_climate_fields_mesh`
+    (проекция nearest-center на 360×180, ключи совместимы с
+    `cache_climate_fields`); иначе — растровый `cache_climate_fields`.
+    """
+    if (isinstance(out, dict) and out.get("mesh_mode") == "polygon"
+            and out.get("mesh") is not None):
+        from . import weather as _weather
+        return _weather.cache_climate_fields_mesh(
+            out["mesh"], out, seed, rng_algorithm)
+    return cache_climate_fields(out, seed, rng_algorithm)
