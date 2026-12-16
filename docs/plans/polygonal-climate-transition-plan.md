@@ -197,6 +197,16 @@ G0 — утверждение плана владельцем → G1 — смы�
 - 2026-12-16, владелец: NanoGPT недоступен («NanoGPT всё, меняй модели»). T12 (`exec-b3`)
   переключён по HYAI-MOD-13 на `opencode-go/deepseek-v4.1-flash`; NanoGPT-пул из
   приоритетов исключён, fallback — `commandcode/deepseek-v4.1-flash`.
+- 2026-12-16, F01 принят (`fixer1`, `1d2b9ad`): R-1 исправлен — wind/ocean Mesh выдают
+  нативный `phi` с provenance `helmholtz-phi` (без psi-алиаса); `field_export` для mesh
+  помечает `wind.psi_annual`/`currents.psi_annual`/`currents.zetaTau_annual` как
+  unavailable (skip+reason, без нулей/ValueError), grid не тронут; `climate-points.json`
+  — контрактная grid-форма `planet.climate-points/1` (nearest-center из Mesh),
+  mesh-форма вынесена в опциональный `climate-points-mesh.json`; контракт
+  `climate-map-format.md` синхронизирован; `test_climate_outputs_mesh.py` 46 с OK;
+  отчёт `docs/reviews/F01-fixes-report.md`. Отложенные неблокирующие V01/V02/Q-T12
+  перечислены в отчёте. Запущен V03R (`reviewer5`, `task_mxqelyt5_004v_y5nsyf`,
+  `commandcode/flint-v1.1:free`, ≠ deepseek/glyph-cluster) — re-review блокеров.
 - 2026-12-16, V03 завершён (`reviewer4`, `commandcode/flint-v1.1:free`):
   `docs/reviews/V03-integration-outputs-review.md` (`a467886`), вердикт **fail**,
   3 блокера: (R-1) `psi=phi` алиас/фейковые psi-поля и `zetaTau` ValueError вместо
