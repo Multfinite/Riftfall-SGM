@@ -106,7 +106,8 @@ source: "tools/planet-gen/planetgen/climate/* (pipeline.py, wind.py, moisture.py
 Примечание: id из первых версий плана (`opencode/beam-free`, `opencode-go/hy4-flash-free`,
 `opencode/flint-40b-free`) отсутствовали в инвентаре сессии — заменены на доступные
 (`opencode models`, 2026-12-16). Alternatives: второй пул для deepseek —
-`commandcode/deepseek-v4.1-flash`, если упрёмся в квоту `opencode-go`.
+`commandcode/deepseek-v4.1-flash` и `nano-gpt/deepseek/deepseek-v4.1-flash-1214`
+(владелец разрешил NanoGPT deepseek для агентов, 2026-12-16: `nano-gpt/deepseek/deepseek-v4.1-flash-1214`).
 Ревью/аудит — всегда модель, отличная от проверяемых (`HYAI-MOD-20`).
 
 ## 5. Волны и распределение
@@ -183,3 +184,8 @@ G0 — утверждение плана владельцем → G1 — смы�
 - 2026-12-16, смена модели КУО по триггеру HYAI-MOD-13: `opencode/mimo-v2.6-flash-free`
   упёрлась в лимит бесплатного использования → `commandcode/glyph-cluster:free`.
 - 2026-12-16, запущены W6: T11 (`exec-a4`, run_pipeline polygon, e2e) и V02 (`reviewer2`).
+- 2026-12-16, владелец разрешил NanoGPT deepseek для агентов: доступен пул
+  `nano-gpt/deepseek/deepseek-v4.1-flash-1214` (инвентарь сессии). Использовать как
+  альтернативу `opencode-go/deepseek-v4.1-flash` для исполнителей при квотах/429;
+  ревью/аудит по-прежнему на моделях ≠ исполнителей (HYAI-MOD-20). Смена ревьюера:
+  `opencode/flint-v1.1-free` → `commandcode/flint-v1.1:free` по лимиту free-пула.
