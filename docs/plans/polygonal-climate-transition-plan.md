@@ -194,3 +194,11 @@ G0 — утверждение плана владельцем → G1 — смы�
   commandcode); для вспомогательных ролей — бесплатные flash-модели там, где доступны
   (opencode/hy4-flash-free, opencode/mimo-v2.6-flash-free), при free-лимите —
   ближайшая доступная бесплатная модель другого пула.
+- 2026-12-16, T11 принят (`mesh_pipeline.py`, `pipeline.py`, `cli.py`,
+  `test_climate_pipeline_mesh.py`, `511e00e`): все 9 стадий на Mesh, чекпоинты/резюм,
+  `--climate-mesh polygon|grid`. Решение Q-T08-1: дефолт `refine_levels=0`
+  (freq=64 → N=40 962, 4800 шагов ≈20 с; адаптивный freq=64 refine=2 — ~1616 с, дороже
+  бюджета), адаптивность — явно `mesh_refine_levels>0`. Прямой API `run_pipeline`
+  default `grid` (совместимость), CLI default `polygon`. Compat-мосты T11
+  (`psi<-phi`, `zetaTau<-0`) — заглушки, заменяются нативными выходами в T12.
+  T12 запущен: `exec-b3` на `nano-gpt/deepseek/deepseek-v4.1-flash-1214`.
