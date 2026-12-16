@@ -1353,6 +1353,11 @@ def _mesh_ocean_core(ctx: _MeshOceanContext, u_wind: np.ndarray,
         "component_sizes": list(ctx.comp_sizes),
         "solver": solver_diag,
         "advection": adv_diag,
+        # T12: на меше функция тока psi — потенциал Гельмгольца ветрового
+        # потока `phi` (T06); завихрённость напряжения `zeta_tau` не
+        # вычисляется отдельно — поток ветровых течений уже спроецирован
+        # (`flux` бездивергентен), нулевая заглушка не подставляется.
+        "psi": phi,
     }
 
 

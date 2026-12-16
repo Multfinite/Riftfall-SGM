@@ -709,6 +709,11 @@ def _mesh_wind_core(mesh, t_sfc: np.ndarray, is_water: np.ndarray,
             "div_after_max": div_after_max,
             "div_ratio": div_ratio,
         },
+        # T12: на меше функция тока psi не вычисляется (T06: бездивергентный
+        # поток задаётся потенциалом Гельмгольца `phi`); ключ `psi` — это
+        # тот же потенциал под унаследованным именем (для field/1
+        # wind.psi_annual), помечено в `mesh_out["diagnostics"]["compat"]`.
+        "psi": phi,
     }
 
 

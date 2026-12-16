@@ -460,7 +460,13 @@ def _field_source(ctx: FieldContext, field_id: str) -> tuple[str, object]:
         return "vector", (np.asarray(climate["wind_month"][0][idx], dtype=float),
                           np.asarray(climate["wind_month"][1][idx], dtype=float))
     if field_id == "wind.psi_annual":
-        return "scalar", np.asarray(climate["wind"]["psi"], dtype=float)
+        # T12: `psi` — нативный ключ выхода WIND (на меше = потенциал
+        # Гельмгольца `phi`, см. wind.py); отсутствие ключа — ошибка.
+        wind = climate["wind"]
+        if "psi" not in wind:
+            raise ValueError(
+                "field_export: wind.psi_annual отсутствует в выходе WIND")
+        return "scalar", np.asarray(wind["psi"], dtype=float)
     if field_id == "wind.geopotential_annual":
         return "scalar", np.asarray(climate["wind"]["geopotential_m"], dtype=float)
     if field_id == "wind.tAnomaly_annual":
@@ -477,9 +483,24 @@ def _field_source(ctx: FieldContext, field_id: str) -> tuple[str, object]:
         return "vector", (np.asarray(climate["ocean"]["u_th"], dtype=float),
                           np.asarray(climate["ocean"]["v_th"], dtype=float))
     if field_id == "currents.psi_annual":
-        return "scalar", np.asarray(climate["ocean"]["psi"], dtype=float)
+        # T12: `psi` — нативный ключ выхода OCEAN (на меше = потенциал
+        # Гельмгольца ветрового потока `phi`, см. ocean.py).
+        ocean = climate["ocean"]
+        if "psi" not in ocean:
+            raise ValueError(
+                "field_export: currents.psi_annual отсутствует в выходе OCEAN")
+        return "scalar", np.asarray(ocean["psi"], dtype=float)
     if field_id == "currents.zetaTau_annual":
-        return "scalar", np.asarray(climate["ocean"]["zeta_tau"], dtype=float)
+        # T12: на полигональном меше `zeta_tau` не вычисляется (ветровой
+        # поток уже спроецирован; T06 — потенциал Гельмгольца). Заглушка-ноль
+        # запрещена: экспорт поля — явная ошибка, пока источник не заявлен.
+        source = climate.get("ocean") or {}
+        if "zeta_tau" not in source:
+            raise ValueError(
+                "field_export: currents.zetaTau_annual недоступен для "
+                "источника mesh (zeta_tau не вычисляется на полигональном "
+                "меше; см. diagnostics.compat.unsupported)")
+        return "scalar", np.asarray(source["zeta_tau"], dtype=float)
     if field_id == "currents.tOcean_annual":
         return "scalar", np.asarray(climate["ocean"]["t_ocean"], dtype=float)
     if field_id == "currents.tAnomaly":
@@ -654,8 +675,28 @@ def export_field_documents(ctx: FieldContext, selection: str) -> list[tuple[str,
     """Документы выбранных полей (fieldId, doc) в порядке реестра."""
     documents: list[tuple[str, dict]] = []
     for field_id in select_field_ids(selection):
-        documents.append((field_id, build_field_document(ctx, field_id)))
+        try:
+            documents.append((field_id, build_field_document(ctx, field_id)))
+        except ValueError:
+            # T12: поле реестра, честно недоступное на источнике (mesh:
+            # currents.zetaTau_annual), не роняет экспорт остальных полей;
+            # вызывающий получает список пропуска через `unavailable_fields`.
+            if _is_unavailable(ctx, field_id):
+                continue
+            raise
     return documents
+
+
+def unavailable_fields(ctx: FieldContext, selection: str) -> list[str]:
+    """Поля выбора, которые источник не может дать (T12, `_is_unavailable`)."""
+    out = []
+    for field_id in select_field_ids(selection):
+        try:
+            if _is_unavailable(ctx, field_id):
+                out.append(field_id)
+        except Exception:  # noqa: BLE001 - защита от нестандартного контекста
+            continue
+    return out
 
 
 def _field_is_ready(ctx: FieldContext, field_id: str) -> bool:
@@ -763,8 +804,30 @@ def _field_is_ready(ctx: FieldContext, field_id: str) -> bool:
     return False
 
 
+def _is_unavailable(ctx: FieldContext, field_id: str) -> bool:
+    """Поле известно источнику, но недоступно на этом носителе (T12).
+
+    На полигональном меше не вычисляется `currents.zetaTau_annual`
+    (`ocean.zeta_tau` отсутствует в выходе OCEAN); поле честно недоступно:
+    не пишется нулями, а фиксируется в `report.fieldsSkipped` (см. CLI).
+    """
+    if field_id == "currents.zetaTau_annual":
+        ocean = (ctx.climate or {}).get("ocean") or {}
+        return "zeta_tau" not in ocean
+    return False
+
+
+def _is_partial(ctx: FieldContext) -> bool:
+    """Контекст с неполным набором стадий (export-on-ready по ходу конвейера)."""
+    c = ctx.climate or {}
+    return not (isinstance(c.get("classify"), dict)
+                and isinstance(c.get("ocean"), dict)
+                and isinstance(c.get("wind"), dict))
+
+
 def export_ready_fields(ctx: FieldContext, selection: str, *, maps_dir: Path, fmt: str,
-                        already_written: set[str] | None = None) -> list[dict]:
+                        already_written: set[str] | None = None,
+                        skipped: list[str] | None = None) -> list[dict]:
     """Экспортирует только те выбранные поля, чьи данные уже готовы.
     Возвращает записи report.fields для вновь записанных полей.
     """
@@ -774,9 +837,17 @@ def export_ready_fields(ctx: FieldContext, selection: str, *, maps_dir: Path, fm
         if field_id in seen:
             continue
         if not _field_is_ready(ctx, field_id):
+            if skipped is not None and _is_unavailable(ctx, field_id):
+                skipped.append(field_id)
             continue
         try:
             doc = build_field_document(ctx, field_id)
+        except ValueError:
+            # данных не хватает: в partial-контексте — пропускаем до финала;
+            # на финальном контексте недоступное поле учитывает вызывающий.
+            if skipped is not None and not _is_partial(ctx):
+                skipped.append(field_id)
+            continue
         except Exception:
             # данных может не хватать в partial-контексте; пропускаем до финала
             continue

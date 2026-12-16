@@ -633,8 +633,7 @@ def _arr2(a: Any) -> list:
 
 
 def _f32_grid(field2d: Any) -> list[list[float]]:
-    arr = np.asarray(field2d, dtype=np.float32)
-    return [[float(x) for x in row] for row in arr]
+    return _f32_grid_2d(field2d)
 
 
 def _classify_field(climate: dict, key: str):
@@ -658,6 +657,9 @@ def _koppen_legend(climate: dict) -> dict:
 
 def _u8_grid(field2d: Any) -> list[list[int]]:
     arr = np.asarray(field2d)
+    if arr.ndim != 2:
+        raise ValueError(
+            f"state_export: маска должна быть 2D, получено {arr.shape}")
     return [[int(x) for x in row] for row in arr]
 
 
@@ -669,6 +671,21 @@ def _nonempty(v: Any) -> Any:
     if isinstance(v, list):
         return v if len(v) > 0 else None
     return v
+
+
+def _f32_grid_2d(value: Any) -> list[list[float]]:
+    """2D-массив (ndarray или список строк) → [[float32]] для срезов state.
+
+    NaN/inf в срезе — ValueError (как в field_export `_to_grid`): срез с
+    нечисловыми значениями не пишется в state молча.
+    """
+    arr = np.asarray(value, dtype=float)
+    if arr.ndim != 2:
+        raise ValueError(
+            f"state_export: срез должен быть 2D, получено {arr.shape}")
+    if not np.all(np.isfinite(arr)):
+        raise ValueError("state_export: срез содержит NaN/inf")
+    return [[float(x) for x in row] for row in arr.astype(np.float32)]
 
 
 def build_t0_state(*, seed: int, epoch: str, params: Any, field: list[list[float]],
@@ -764,6 +781,33 @@ def build_t0_state(*, seed: int, epoch: str, params: Any, field: list[list[float
         e = np.asarray(e_ann, dtype=np.float32)
         soil = np.clip((p - e) / 2000.0 + 0.25, 0.0, 1.0).astype(np.float32) * 0.2
 
+    mesh_info = None
+    if climate.get("mesh_mode") == "polygon":
+        # T12: источник — полигональный меш (скомпилированные срезы
+        # mesh_map_report; срезы остаются на сетке nx×ny, nearest-center).
+        _md = (climate.get("diagnostics") or {}).get("mesh") or {}
+        mesh_info = {"mode": "polygon",
+                     "schema": _md.get("schema", "planet.climate-mesh/1"),
+                     "nCells": int(_md.get("nCells", 0)),
+                     "nEdges": int(_md.get("nEdges", 0)),
+                     "freq": _md.get("freq"),
+                     "refineLevels": _md.get("refineLevels"),
+                     "projection": "nearest-center"}
+    elif isinstance(climate.get("mesh"), dict):
+        mesh_info = dict(climate["mesh"])
+    grid_block = {
+        "nx": int(climate.get("grid", [nx, ny])[0]),
+        "ny": int(climate.get("grid", [nx, ny])[1]),
+        "originLon": -180.0,
+        "originLat": 90.0,
+        "cellLonDeg": 360.0 / max(1, int(climate.get("grid", [nx, ny])[0])),
+        "cellLatDeg": 180.0 / max(1, int(climate.get("grid", [nx, ny])[1])),
+    }
+    if mesh_info is not None:
+        # T12: срезы planet.state/1 и planet.field/1 остаются на регулярной
+        # сетке (nx×ny, nearest-center проекция полей Mesh), а источник —
+        # полигональный меш; ссылка на источник фиксируется в state.grid.mesh.
+        grid_block["mesh"] = mesh_info
     state = {
         "schema": SCHEMA,
         "meta": {
@@ -775,14 +819,7 @@ def build_t0_state(*, seed: int, epoch: str, params: Any, field: list[list[float
             "producer": "planetgen",
             "pipelineVersion": str(climate.get("version")),
         },
-        "grid": {
-            "nx": int(climate.get("grid", [nx, ny])[0]),
-            "ny": int(climate.get("grid", [nx, ny])[1]),
-            "originLon": -180.0,
-            "originLat": 90.0,
-            "cellLonDeg": 360.0 / max(1, int(climate.get("grid", [nx, ny])[0])),
-            "cellLatDeg": 180.0 / max(1, int(climate.get("grid", [nx, ny])[1])),
-        },
+        "grid": grid_block,
         "layers": {
             "static": {
                 "elevation_m": {"kind": "scalar", "units": "m", "grid": [nx1, ny1], "nodeGrid": True, "data": _f32_grid(field)},

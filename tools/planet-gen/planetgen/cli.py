@@ -39,7 +39,7 @@ from .spin import write_spin_json
 from .temperature import CLIMATE_MONTHS
 from .palette import palette_from_params
 from .velocity import write_velocity_artifacts
-from .climate.mesh_pipeline import mesh_grid_compat
+from .climate.mesh_pipeline import mesh_map_report
 from .climate.pipeline import (cache_climate_fields, cache_pipeline_fields,
                                run_pipeline)
 from .climate.artifacts import write_pipeline_artifacts
@@ -969,21 +969,26 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
             climate_art_name = _save_stage("climate", {"climate": climate})
             _stage_ok("climate", seconds=round(time.monotonic() - t_climate, 3),
                       artifacts=[climate_art_name] if climate_art_name else [])
-        # T11: outputs/artifacts/state/field пока в зоне T12; для polygon-режима
-        # CLI использует адаптер nearest-center, чтобы старые артефакты не ломались.
+        # T12: polygon-режим — нативные выходы. `climate_layers` (mesh-вид) даёт
+        # регионы/поля для карт/таблицы точек; `climate_outputs` (сетка
+        # источника nx×ny, явная проекция nearest-center) — для канона 72×37,
+        # state/planet.field/1 и кэша. Растровый grid-режим не меняется.
         climate_outputs = climate
+        climate_layers = climate
         if (isinstance(climate, dict)
                 and climate.get("mesh_mode") == "polygon"):
-            climate_outputs = mesh_grid_compat(climate, params)
+            _map = mesh_map_report(climate, params)
+            climate_outputs = _map["report_view"]
+            climate_layers = _map["mesh_view"]
         _stage_start("artifacts", message="write climate artifacts/export/report")
         t_art = time.monotonic()
-        wind_block, temp_block, climate_layers = write_pipeline_artifacts(
+        wind_block, temp_block, climate_layers_list = write_pipeline_artifacts(
             maps, params, climate_outputs, palette_from_params(params))
-        # Полигональные карты климата (Кёппен, биомы, осадки): сетка — только
-        # источник модели, на карту климат кладётся полигонами, как температура.
+        # Полигональные карты климата (Кёппен, биомы, осадки): polygon-режим —
+        # регионы Mesh (нативные полигоны, без изополос); grid — изополосы.
         climate_polygons, climate_polygon_layers = write_climate_polygon_layers(
-            maps, params, climate_outputs)
-        climate_layers = climate_layers + climate_polygon_layers
+            maps, params, climate_layers)
+        climate_layers_list = climate_layers_list + climate_polygon_layers
         report["climatePolygons"] = climate_polygons
         report["windField"] = wind_block
         report["temperatureField"] = temp_block
@@ -998,11 +1003,14 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
                 "nEdges": _md.get("nEdges"),
                 "freq": _md.get("freq"),
                 "refineLevels": _md.get("refineLevels"),
+                "climatePoints": "mesh",
+                "pointsLookup": "cell_index",
                 "artifactCompatProjection": "nearest-center",
+                "sourceGrid": [int(params.grid[0]), int(params.grid[1])],
             }
         report["overlays"] = write_overlays(maps, report.get("seed", "?"),
                                             report.get("rng", "?"),
-                                            extra=climate_layers)
+                                            extra=climate_layers_list)
         # GEN-0 / C0: стартовое состояние мира (t=0) + бюджетный отчёт.
         # Строим state ДО экспорта срезов: geo/water-поля planet.field/1 читают
         # реальные значения из t0_state через FieldContext.state (W2-GEN).
@@ -1044,6 +1052,7 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
         # Экспорт климатических/гео полей (planet.field/1): после t=0 state, до cache.pkl.
         # `none` — без экспорта, но блок `fields` в отчёте фиксирует выбранный набор.
         fields_block: list[dict] = []
+        skipped_fields: list[dict] = []
         if export_fields and export_fields != "none":
             # [А] Q9: state передаётся в контекст — срезы geo.*/water.* несут
             # реальные значения плит/границ/гидрологии из построенного t0_state.
@@ -1053,7 +1062,7 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
             written: list[dict] = []
             if export_on_ready and '_ready_written' in locals() and _ready_written:
                 # remaining layers ready after climate; export them now (geo — уже с state)
-                written.extend(field_export.export_ready_fields(ctx, export_fields, maps_dir=maps, fmt=field_format, already_written=_ready_written))
+                written.extend(field_export.export_ready_fields(ctx, export_fields, maps_dir=maps, fmt=field_format, already_written=_ready_written, skipped=skipped_fields))
                 # include already-exported early layers in report (deterministic order)
                 for field_id in field_export.select_field_ids(export_fields):
                     filename = field_export.field_filename(field_id, ctx.epoch, field_format)
@@ -1065,6 +1074,10 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
                 _order = {fid: i for i, fid in enumerate(field_export.select_field_ids(export_fields))}
                 written.sort(key=lambda e: _order.get(e.get('fieldId'), 10**9))
             else:
+                # T12: поля реестра, честно недоступные на источнике (mesh:
+                # currents.zetaTau_annual), не пишутся нулями — в fieldsSkipped.
+                skipped_fields.extend(
+                    field_export.unavailable_fields(ctx, export_fields))
                 for field_id, doc in field_export.export_field_documents(ctx, export_fields):
                     filename = field_export.field_filename(field_id, ctx.epoch, field_format)
                     entry = field_export.write_field_document(
@@ -1072,6 +1085,16 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
                     written.append(entry)
             fields_block = field_export.build_fields_block(written)
         report["fields"] = fields_block
+        if skipped_fields:
+            # T12: поля реестра, честно недоступные на источнике (mesh:
+            # currents.zetaTau_annual — zeta_tau не вычисляется), не пишутся
+            # нулями; фиксируются в отчёте/манифесте.
+            _skipped = sorted({str(fid) for fid in skipped_fields})
+            report["fieldsSkipped"] = _skipped
+            report["fieldsSkippedReasons"] = {
+                "currents.zetaTau_annual":
+                    "mesh: zeta_tau не вычисляется (потенциал Гельмгольца phi)"
+            }
 
         # Полный манифест данных запуска: параметры + диагностика + перечень всех экспортированных слоёв.
         run_manifest = {
@@ -1091,6 +1114,8 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
             "state": report.get("state"),
             "budgets": {"schema": budget_report.get("schema"), "status": budget_report.get("status")},
         }
+        if climate.get("mesh_mode") == "polygon":
+            run_manifest["climateOutputs"] = report.get("climateMesh")
         (out_dir / "run-manifest.json").write_text(
             json.dumps(run_manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n"
         )
@@ -1124,7 +1149,14 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
                 # строит WeatherModel без пересчёта мира (сетка 1°, float32).
                 "climate": cache_pipeline_fields(climate, seed, algorithm),
                 # Полный результат конвейера для --export-only/--from-cache (MVP).
-                "climate_full": climate,
+                # T12: в polygon-режиме это скомпилированные срезы сетки
+                # источника (mesh_map_report -> report_view, nearest-center):
+                # совместимы с field_export/state_export и cache_store;
+                # сырой mesh-выход — в `climate_mesh` (полные поля по ячейкам).
+                "climate_full": climate_outputs,
+                **({"climate_mesh": climate}
+                   if isinstance(climate_outputs, dict)
+                   and climate_outputs is not climate else {}),
             }, handle, protocol=4)
         _stage_ok("artifacts", seconds=round(time.monotonic() - t_art, 3), artifacts=[
             "maps/climate/temperature-annual.json",
@@ -1187,9 +1219,13 @@ def export_only(out_dir: Path, *, source_dir: Path, export_fields: str,
     params = src["params"]
     seed = src["seed"]
     rng_algorithm = src["rng_algorithm"]
-    if isinstance(climate, dict) and climate.get("mesh_mode") == "polygon":
-        # T11: совместимость экспорта из mesh-кэша до T12 (как в generate).
-        climate = mesh_grid_compat(climate, params)
+    if (isinstance(climate, dict) and climate.get("mesh_mode") == "polygon"
+            and not climate.get("mesh_map")):
+        # T12: экспорт из mesh-кэша — нативный компилятор выходов.
+        # Новый кэш хранит скомпилированный report_view в `climate_full`
+        # (mesh_map=True) и сырой mesh-выход в `climate_mesh`; старый кэш
+        # (climate_full == сырой mesh) компилируется на месте.
+        climate = mesh_map_report(climate, params)["report_view"]
 
     # Минимальный report: фиксируем источник и экспорт. Полный climate report
     # не пересчитывается (export-only). создаём до build_t0_state.

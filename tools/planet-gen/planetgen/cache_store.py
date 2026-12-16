@@ -19,7 +19,11 @@ _REQUIRED_CLIMATE_KEYS = {
     "surface", "moisture", "wind", "wind_month", "ocean", "precip_month",
 }
 _REQUIRED_SURFACE_KEYS = {"t_sfc", "t_month"}
-_REQUIRED_MOISTURE_KEYS = {"precip_mm_year", "precip_month", "evap_mm_year", "w", "cloudiness"}
+# T12: месячные осадки лежат на верхнем уровне конвейера (`precip_month`),
+# а не внутри `moisture`; поле обязательно для полного климата (см.
+# export_field_documents -> precipitation.month.*).
+_REQUIRED_MOISTURE_KEYS = {"precip_mm_year", "evap_mm_year", "w", "cloudiness"}
+_REQUIRED_TOP_KEYS = {"precip_month"}
 _REQUIRED_OCEAN_KEYS = {"u", "v", "t_anomaly"}
 _REQUIRED_WIND_KEYS = {"u", "v"}
 
@@ -70,6 +74,8 @@ def _is_full_climate(climate: Any) -> bool:
     if not isinstance(climate, dict):
         return False
     if not _REQUIRED_CLIMATE_KEYS.issubset(climate.keys()):
+        return False
+    if not _REQUIRED_TOP_KEYS.issubset(climate.keys()):
         return False
     surface = climate.get("surface")
     moisture = climate.get("moisture")
@@ -123,8 +129,13 @@ def resolve_params(cache: dict[str, Any], report: dict[str, Any] | None):
             "cache несовместим с --export-only: отсутствуют params (нет cache['params'] и report['params'])")
     params = PlanetParams()
     for name, value in params_dict.items():
-        # apply only known fields; ignore unknown for forward compat
+        # apply only known fields; ignore unknown for forward compat.
+        # `to_dict()` содержит производный ключ `viewer` (dict) — это метод
+        # `PlanetParams.viewer()`, его нельзя перезаписать значением (иначе
+        # params.to_dict() падает с TypeError). Пропускаем методы/производные.
         if not hasattr(params, name):
+            continue
+        if callable(getattr(params, name)):
             continue
         try:
             setattr(params, name, value)

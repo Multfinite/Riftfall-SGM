@@ -410,9 +410,10 @@ def run_pipeline_mesh(params, field, seed: int, rng_algorithm: str = "pcg32",
 
     Выход — словарь полей по ячейкам `(N,)`/`(12,N)`/`(E,)`, `mesh`,
     `config`, `diagnostics`; ключи стадий совместимы по смыслу с растровым
-    выходом. Артефакты/контракты — зона T12; для совместимости CLI на время
-    T11 есть адаптер `mesh_grid_compat` (проекция nearest-center на сетку
-    источника), помеченный в диагностике.
+    выходом. Нативные выходы (слои `planet.climate-map/1` из регионов,
+    `climate-points.json` mesh-формы, совместимые срезы для канона/state/
+    field) строит компилятор T12 `mesh_map_report` (`cli.generate` и
+    `--export-only`); адаптер T11 `mesh_grid_compat` удалён.
     """
     from . import pipeline as _pl
     from ..checkpoint import (
@@ -1022,12 +1023,16 @@ def run_pipeline_mesh(params, field, seed: int, rng_algorithm: str = "pcg32",
             "artifactGrid": [72, 37],
         },
         "perf": perf,
+        # T12: нативные выходы (mesh_map_report) компилируют поля Mesh в
+        # артефакты/совместимые срезы; адаптер T11 (mesh_grid_compat) удалён.
+        # nativно на меше нет psi/zeta_tau (T06: потенциал Гельмгольца phi) —
+        # ключи psi/zetaTau не подменяются заглушками, а помечены в
+        # diagnostics.compat.unsupported.
         "compat": {
-            "note": ("T11: артефакты/выходы на меше — зона T12; CLI-совместимость "
-                     "на время T11 — проекция nearest-center на сетку источника"),
-            "projection": "nearest-center",
-            "placeholders": ["wind.psi<-phi", "ocean.psi<-phi",
-                             "ocean.zetaTau<-0"],
+            "note": ("T12: нативные выходы mesh_map_report; psi/zeta_tau "
+                     "отсутствуют на меше (потенциал Гельмгольца phi)"),
+            "unsupported": ["wind.psi", "ocean.psi", "ocean.zetaTau"],
+            "helmholtzPhi": ["wind.phi", "ocean.phi"],
         },
     }
 
@@ -1061,7 +1066,7 @@ def run_pipeline_mesh(params, field, seed: int, rng_algorithm: str = "pcg32",
     return out
 
 
-# ── совместимость CLI на время T11 (до T12) ─────────────────────────────────
+# ── T12: нативные выходы и компиляция для совместимых потребителей ──────────
 
 
 def _project_array(arr: Any, ids: np.ndarray, n: int) -> Any:
@@ -1075,16 +1080,39 @@ def _project_array(arr: Any, ids: np.ndarray, n: int) -> Any:
     return arr
 
 
-def mesh_grid_compat(mesh_out: dict, params=None) -> dict:
-    """Адаптер T11: проекция mesh-полей на сетку источника (nearest-center).
+def mesh_map_report(mesh_out: dict, params=None) -> dict:
+    """T12: компилятор выходов polygon-конвейера `Mesh` в два вида.
 
-    Нужен только чтобы существующие `artifacts`/`state_export`/`field_export`
-    (зона T12) не ломались при `--climate-mesh polygon` до T12. Не является
-    новым контрактом; помечен в `diagnostics.compat`. Геометрия меша и сам
-    `mesh_out` не изменяются.
+    Возврат — `{"report_view": dict, "mesh_view": dict}`:
+
+    * `mesh_view` — **нативные** поля по ячейкам для слоёв контракта
+      `planet.climate-map/1` (`write_climate_polygons` → регионы Mesh,
+      `climate-points.json` в mesh-форме, `cell_index` в точке): `mesh_mode
+      == "polygon"`, `mesh` (объект `Mesh`), `classify` (`koppen`, `biome_id`,
+      `aridity` `(N,)`), `moisture` (`precip_mm_year` `(N,)`), `is_water`
+      `(N,)`, `surface` (`t_sfc`, `t_month`), `insolation`, `wind`,
+      `point`: данные для mesh-таблицы точек;
+    * `report_view` — срезы на **сетке источника** `nx×ny` (явная проекция
+      nearest-center `weather.project_mesh_field_to_grid`): нужны
+      `artifacts` (канон 72×37 SW-0034), `state_export` (`planet.state/1`),
+      `field_export` (`planet.field/1`) и `cache.pkl` — их контракты остаются
+      растровыми; `mesh_map = True` (флаг компилятора), `mesh_mode =
+      "polygon"`, `diagnostics` и `config` — как у mesh-выхода.
+
+    Отличия от адаптера T11 (`mesh_grid_compat`, удалён):
+    - нет `compat.placeholders`: `psi`/`zetaTau` не подменяются заглушками;
+      нативные `psi`/`phi` — это потенциал Гельмгольца (T12: `wind.py` и
+      `ocean.py` отдают `psi = phi`, помечено в `diagnostics.compat`);
+      `zeta_tau` на меше не вычисляется и в срезе отсутствует (потребитель
+      `field_export` проверяет наличие ключа до экспорта `currents.zetaTau_annual`);
+    - `diagnostics.compat` — `{"unsupported": [...], "helmholtzPhi": [...]}`;
+    - `nx/ny` — сетка источника `params.grid` (или `mesh_out["grid"]`).
+
+    Геометрия меша и сам `mesh_out` не изменяются.
     """
     if not isinstance(mesh_out, dict) or mesh_out.get("mesh_mode") != POLYGON_MODE:
-        return mesh_out
+        raise ValueError(
+            "mesh_map_report: ожидается выход mesh-конвейера (mesh_mode='polygon')")
     mesh_obj = mesh_out["mesh"]
     if params is not None:
         nx, ny = int(params.grid[0]), int(params.grid[1])
@@ -1120,23 +1148,32 @@ def mesh_grid_compat(mesh_out: dict, params=None) -> dict:
     surface_out = proj_map(mesh_out["surface"])
     moisture_out = proj_map(mesh_out["moisture"])
     wind_out = proj_map(mesh_out["wind"])
-    # psi/phi мост: у mesh-ветра потенциал Гельмгольца phi (T06: psi нет);
-    # в compat-слое отдаём его под старым ключом psi, чтобы не ломать T12-зоны.
-    if "phi" in wind_out and "psi" not in wind_out:
-        wind_out["psi"] = wind_out["phi"]
+    # T12: psi ветра — нативный потенциал Гельмгольца phi (см. wind.py);
+    # ключ `psi` приходит из mesh-выхода, отдельного моста тут нет.
     ocean_out = proj_map(mesh_out["ocean"])
-    if "phi" in ocean_out and "psi" not in ocean_out:
-        ocean_out["psi"] = ocean_out["phi"]
-    if "zeta_tau" not in ocean_out:
-        ocean_out["zeta_tau"] = np.zeros((ny, nx), dtype=float)
     cls_out = proj_map(mesh_out["classify"])
     wind_month = mesh_out["wind_month"]
     precip_month = proj(mesh_out["precip_month"])
-    return {
+    diagnostics = mesh_out["diagnostics"]
+    report_view = {
         "version": mesh_out.get("version", 1),
         "mesh_mode": POLYGON_MODE,
+        "mesh_map": True,
+        "climate_map": {
+            "schema": "planet.climate-map/1",
+            "mode": "polygon",
+            "layers": ["koppen", "biomes", "precipitation-annual",
+                       "temperature-annual"],
+            "points": {"file": "maps/climate/climate-points.json",
+                       "schema": "planet.climate-points/1",
+                       "mode": "mesh", "lookup": "cell_index"},
+            "overlays": ["temperature.annual", "climate.koppen",
+                         "climate.biomes", "climate.precipitation"],
+            "regionBasis": "regions.build_regions (Mesh graph, cell polygons)",
+        },
         "config": dict(mesh_out["config"]),
-        "diagnostics": mesh_out["diagnostics"],
+        "diagnostics": diagnostics,
+        "grid": [int(nx), int(ny)],
         "lat": lat_c,
         "lon": lon_c,
         "nx": nx,
@@ -1156,11 +1193,20 @@ def mesh_grid_compat(mesh_out: dict, params=None) -> dict:
         "classify": cls_out,
         "precip_month": precip_month,
         "weather_model": mesh_out["weather_model"],
-        "compat": {
-            "source": POLYGON_MODE,
-            "projection": "nearest-center",
-            "n_cells": n,
-            "placeholders": ["wind.psi<-phi", "ocean.psi<-phi",
-                             "ocean.zetaTau<-0"],
-        },
     }
+    # mesh_view: нативные поля по ячейкам (для регионов/таблицы точек).
+    mesh_view = {
+        "mesh_mode": POLYGON_MODE,
+        "mesh": mesh_obj,
+        "n_cells": n,
+        "is_water": mesh_out["is_water"],
+        "classify": mesh_out["classify"],
+        "moisture": mesh_out["moisture"],
+        "surface": mesh_out["surface"],
+        "insolation": mesh_out["insolation"],
+        "wind": mesh_out["wind"],
+        "precip_month": mesh_out["precip_month"],
+        "config": mesh_out["config"],
+        "diagnostics": diagnostics,
+    }
+    return {"report_view": report_view, "mesh_view": mesh_view}
