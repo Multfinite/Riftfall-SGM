@@ -197,6 +197,15 @@ G0 — утверждение плана владельцем → G1 — смы�
 - 2026-12-16, владелец: NanoGPT недоступен («NanoGPT всё, меняй модели»). T12 (`exec-b3`)
   переключён по HYAI-MOD-13 на `opencode-go/deepseek-v4.1-flash`; NanoGPT-пул из
   приоритетов исключён, fallback — `commandcode/deepseek-v4.1-flash`.
+- 2026-12-16, A1 завершён (`auditor1`, `opencode-go/subq-savant-1.4-free`):
+  `docs/audits/A1-department-audit.md` (`c78d345`) — вердикт **conditional**
+  (pass-with-conditions); блокеры V03/V03R/V03R2/V03R3 закрыты (19 тестовых файлов,
+  1026 `[ok]`, 0 `[fail]`). Условие C1 — полный `run_tests.py --include planet-gen`
+  на итоговом main; выполнено КВУ: **41/41 прошли за 525.6 с** (exit 0), лог
+  `Q:\Temp\Multfinite\opencode\full_planet_gen_tests_after_A1.log`, запись
+  `docs/audits/A1-C1-full-run.md` (`4caf272`). Запущен A2 (`auditor2`,
+  `opencode-go/iceman-contributor-free`, ≠ deepseek/A1), отчёт
+  `docs/audits/A2-general-audit.md`.
 - 2026-12-16, V03R2 (`reviewer6`, `cd5d8cf`): B1/B2 pass, B3 — остаточный докстринг
   `mesh_pipeline.py:414` + nit Q-T12-1. КВУ выполнен L0 `literal_edit` (`cf0cfd1`,
   исключение HYAI-DEL-01): исправлены докстринг и контракт §9; V03R3 (`reviewer7`,
