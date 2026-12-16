@@ -709,11 +709,11 @@ def _mesh_wind_core(mesh, t_sfc: np.ndarray, is_water: np.ndarray,
             "div_after_max": div_after_max,
             "div_ratio": div_ratio,
         },
-        # T12: на меше функция тока psi не вычисляется (T06: бездивергентный
-        # поток задаётся потенциалом Гельмгольца `phi`); ключ `psi` — это
-        # тот же потенциал под унаследованным именем (для field/1
-        # wind.psi_annual), помечено в `mesh_out["diagnostics"]["compat"]`.
-        "psi": phi,
+        # R-1/F01: на меше функция тока psi не вычисляется и не подменяется
+        # потенциалом Гельмгольца. Нативное поле — `phi` (потенциал
+        # Гельмгольца, solver=helmholtz-phi, provenance в diagnostics.compat).
+        # `psi_annual` в field/1 для mesh-источника отсутствует (null+provenance
+        # по решению КВУ d) — см. field_export.unavailable_fields.
     }
 
 

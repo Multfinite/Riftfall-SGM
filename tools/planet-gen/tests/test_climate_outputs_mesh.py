@@ -163,11 +163,12 @@ def test_mesh_map_report() -> None:
     n = out["n_cells"]
     nx, ny = PARAMS.grid
     compat = out["diagnostics"]["compat"]
-    check("(а) diagnostics.compat без placeholders, unsupported/helmholtzPhi",
+    check("(а) diagnostics.compat без placeholders, unsupported/native+provenance",
           "placeholders" not in compat
           and compat.get("unsupported") == ["wind.psi", "ocean.psi",
                                             "ocean.zetaTau"]
-          and compat.get("helmholtzPhi") == ["wind.phi", "ocean.phi"],
+          and compat.get("native") == ["wind.phi", "ocean.phi"]
+          and (compat.get("nativeProvenance") or {}).get("solver") == "helmholtz-phi",
           str(compat))
     check("(а) report_view: mesh_map=True, mesh_mode=polygon, grid=[nx,ny]",
           rv.get("mesh_map") is True and rv.get("mesh_mode") == "polygon"
@@ -178,17 +179,19 @@ def test_mesh_map_report() -> None:
         and rv["surface"]["t_month"].shape == (12, ny, nx)
         and rv["moisture"]["precip_mm_year"].shape == (ny, nx)
         and rv["wind"]["u"].shape == (ny, nx)
-        and rv["wind"]["psi"].shape == (ny, nx)
+        and rv["wind"]["phi"].shape == (ny, nx)
         and rv["wind_month"][0].shape == (12, ny, nx)
         and rv["ocean"]["t_ocean"].shape == (ny, nx)
-        and rv["ocean"]["psi"].shape == (ny, nx)
+        and rv["ocean"]["phi"].shape == (ny, nx)
         and rv["classify"]["koppen"].shape == (ny, nx)
         and rv["precip_month"].shape == (12, ny, nx)
     )
     check("(а) report_view: срезы на сетке источника nx×ny", bool(shapes_ok))
-    check("(а) report_view: psi = phi (ветер и океан) покомпонентно",
-          np.array_equal(rv["wind"]["psi"], rv["wind"]["phi"])
-          and np.array_equal(rv["ocean"]["psi"], rv["ocean"]["phi"]))
+    check("(а) report_view: psi отсутствует, phi нативный (ветер и океан)",
+          "psi" not in rv["wind"] and "psi" not in rv["ocean"]
+          and "psi" not in out["wind"] and "psi" not in out["ocean"]
+          and np.isfinite(rv["wind"]["phi"]).all()
+          and np.isfinite(rv["ocean"]["phi"]).all())
     check("(а) report_view: ocean.zeta_tau отсутствует (нет нулевой заглушки)",
           "zeta_tau" not in rv["ocean"] and "zeta_tau" not in out["ocean"])
     check("(а) mesh_view: нативные поля по ячейкам (N,)",
@@ -196,7 +199,8 @@ def test_mesh_map_report() -> None:
           and mv["classify"]["koppen"].shape == (n,)
           and mv["moisture"]["precip_mm_year"].shape == (n,)
           and mv["is_water"].shape == (n,)
-          and mv["wind"]["psi"].shape == (n,))
+          and mv["wind"]["phi"].shape == (n,)
+          and "psi" not in mv["wind"])
     check("(а) report_view: проекция nearest-center = project_mesh_field_to_grid",
           np.array_equal(
               rv["surface"]["t_sfc"],
@@ -386,52 +390,65 @@ def test_mesh_points_and_lookup() -> None:
     mp = mesh_pipeline.mesh_map_report(out, PARAMS)
     m = out["mesh"]
     n = out["n_cells"]
+    nx, ny = PARAMS.grid
     with tempfile.TemporaryDirectory() as td:
         maps = Path(td)
         block, _layers = polygons.write_climate_polygons(maps, PARAMS,
                                                          mp["mesh_view"])
         pts_path = maps / "climate" / "climate-points.json"
         raw = json.loads(pts_path.read_text(encoding="utf-8"))
-        check("(в) climate-points mesh: schema, grid.mode=mesh, nCells=N, "
-              "массивы длины N",
-              raw["schema"] == "planet.climate-points/1"
-              and raw["grid"]["mode"] == "mesh"
-              and raw["grid"]["nCells"] == n
-              and raw["grid"]["nEdges"] == m.n_edges
-              and len(raw["centers"]) == n
-              and len(raw["cells"]) == n
-              and len(raw["koppen"]) == n
-              and len(raw["biome_id"]) == n
-              and len(raw["is_water"]) == n
-              and block["climate-points.json"]["mode"] == "mesh")
-        check("(в) climate-points mesh: legend Кёппена и биомов",
-              all(isinstance(v, str) and v != "?" for v in raw["legend"].values())
-              and bool(raw.get("legendBiomes")))
-        pts = point.load_points(maps)
-        # центр каждой из выборки ячеек → тот же код по cell_index / nearest
+        # F01/R-1: обязательный climate-points.json — контрактная grid-форма.
+        g = raw.get("grid") or {}
+        check("(в) climate-points (обязательный): grid-форма planet.climate-points/1",
+              raw.get("schema") == "planet.climate-points/1"
+              and g.get("nx") == nx and g.get("ny") == ny
+              and "lonStep" in g and "latStep" in g and g.get("mode") != "mesh"
+              and len(raw.get("koppen", [])) == ny
+              and len(raw.get("koppen", [[]])[0]) == nx
+              and len(raw.get("biome_id", [])) == ny
+              and len(raw.get("is_water", [])) == ny
+              and block.get("climate-points.json", {}).get("mode") == "grid",
+              str({"grid": g, "block": block.get("climate-points.json")}))
+        ans = point.climate_at(raw, 0.0, 0.0)
+        check("(в) climate_at по grid-форме возвращает koppen/biome/ocean (row/col)",
+              "koppenCode" in ans and "ocean" in ans and "row" in ans and "col" in ans,
+              str(ans))
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = point.main(["--file", str(pts_path), "--lat", "0", "--lon", "0", "--json"])
+        cli_ans = json.loads(buf.getvalue())
+        check("(в) CLI point --json (grid): rc=0 и ответ содержит koppenCode",
+              rc == 0 and "koppenCode" in cli_ans)
+
+        # опциональный mesh-файл (отдельный) поддерживает cell_index.
+        mesh_path = maps / "climate" / "climate-points-mesh.json"
+        mesh_raw = json.loads(mesh_path.read_text(encoding="utf-8"))
+        mg = mesh_raw.get("grid") or {}
+        check("(в) опциональный climate-points-mesh.json: mesh-форма + cell_index",
+              mg.get("mode") == "mesh" and mg.get("nCells") == n
+              and len(mesh_raw.get("cells", [])) == n
+              and len(mesh_raw.get("koppen", [])) == n
+              and block.get("climate-points-mesh.json", {}).get("mode") == "mesh",
+              str(mg))
+        pts = point.load_points(mesh_path)
         rng = np.random.default_rng(7)
         sample = rng.choice(n, size=60, replace=False)
         ok_mesh = True
         for cid in sample:
             c = m.cells[int(cid)]
-            ans = point.climate_at(pts, c.center_lat, c.center_lon)
-            if ans["cell"] != int(cid) or ans["lookup"] != "cell_index":
-                # центр на границе может уйти соседу (правило min id);
-                # проверяем через сам cell_index
-                ci = m.cell_index(c.center_lat, c.center_lon)
-                if ans["cell"] != int(ci):
-                    ok_mesh = False
-                    break
-            if (ans["koppenCode"] != int(raw["koppen"][ans["cell"]])
-                    or ans["ocean"] != bool(raw["is_water"][ans["cell"]])):
+            ansm = point.climate_at(pts, c.center_lat, c.center_lon)
+            ci = m.cell_index(c.center_lat, c.center_lon)
+            if ansm["cell"] != int(ci):
                 ok_mesh = False
                 break
-        check("(в) climate_at(центр ячейки): cell совпадает с Mesh.cell_index, "
-              "коды/вода из таблицы", ok_mesh)
-        # суша и океан: в таблице есть обе, ответ по cell_index
-        iw = np.asarray(raw["is_water"], dtype=bool)
-        check("(в) в mesh-таблице есть и суша и океан (обрезка карт не "
-              "теряет океан)",
+            if (ansm["koppenCode"] != int(mesh_raw["koppen"][ansm["cell"]])
+                    or ansm["ocean"] != bool(mesh_raw["is_water"][ansm["cell"]])):
+                ok_mesh = False
+                break
+        check("(в) climate_at(центр ячейки) по mesh-файлу: cell == Mesh.cell_index, коды/вода из таблицы",
+              ok_mesh)
+        iw = np.asarray(mesh_raw["is_water"], dtype=bool)
+        check("(в) в mesh-таблице есть и суша и океан",
               bool(iw.any()) and bool((~iw).any()))
         land_i = int(np.where(~iw)[0][0])
         ocean_i = int(np.where(iw)[0][0])
@@ -439,43 +456,19 @@ def test_mesh_points_and_lookup() -> None:
         co = m.cells[ocean_i]
         ans_l = point.climate_at(pts, cl.center_lat, cl.center_lon)
         ans_o = point.climate_at(pts, co.center_lat, co.center_lon)
-        check("(в) ответ в точке суши (land) и океана (ocean)",
+        check("(в) ответ в точке суши (land) и океана (ocean) по mesh-файлу",
               ans_l["ocean"] is False and ans_l["surface"] == "land"
-              and ans_o["ocean"] is True and ans_o["surface"] == "ocean"
-              and ans_o["koppen"] == raw["legend"].get(
-                  str(int(raw["koppen"][ocean_i]))))
-        # полюса и шов ±180°: одинаковый ответ
+              and ans_o["ocean"] is True and ans_o["surface"] == "ocean")
         a_p1 = point.climate_at(pts, 90.0, 0.0)
         a_p2 = point.climate_at(pts, 90.0, 123.0)
         a_s1 = point.climate_at(pts, -89.9, 10.0)
         a_s2 = point.climate_at(pts, -89.9, -170.0)
         b_w = point.climate_at(pts, 0.0, 180.0)
         b_e = point.climate_at(pts, 0.0, -180.0)
-        check("(в) полюса ±90 и шов ±180: одна и та же ячейка",
+        check("(в) полюса ±90 и шов ±180: одна и та же ячейка (mesh)",
               a_p1["cell"] == a_p2["cell"] == m.cell_index(90.0, 0.0)
               and a_s1["cell"] == a_s2["cell"]
-              and b_w["cell"] == b_e["cell"]
-              and -180.0 <= b_e["lon"] < 180.0)
-        # без cells: nearest-center fallback
-        pts_nc = dict(raw)
-        pts_nc.pop("cells", None)
-        pts_nc["centers"] = raw["centers"]
-        ans_nc = point.climate_at(pts_nc, cl.center_lat, cl.center_lon)
-        check("(в) таблица без cells: nearest-center, ответ по коду ячейки",
-              ans_nc["lookup"] == "nearest-center"
-              and ans_nc["cell"] == int(m.nearest_center_index(
-                  cl.center_lat, cl.center_lon)))
-        # CLI point --file --json
-        buf = io.StringIO()
-        with contextlib.redirect_stdout(buf):
-            rc = point.main(["--file", str(pts_path), "--lat",
-                             f"{cl.center_lat:.4f}", "--lon",
-                             f"{cl.center_lon:.4f}", "--json"])
-        cli_ans = json.loads(buf.getvalue().strip())
-        check("(в) CLI climate.point --json отвечает по mesh-таблице",
-              rc == 0 and cli_ans["cell"] == int(m.cell_index(
-                  cl.center_lat, cl.center_lon))
-              and "koppen" in cli_ans and "biome" in cli_ans)
+              and b_w["cell"] == b_e["cell"])
 
 
 # ── (г) overlays ────────────────────────────────────────────────────────────
@@ -549,36 +542,26 @@ def test_state_field_compat() -> None:
           budget["status"] == "ok" and all(
               c["status"] != "fail" for c in budget["checks"]),
           str(budget["checks"]))
-    # field/1
+    # field/1 (R-1/F01): на mesh-источнике psi/zetaTau не подменяются phi,
+    # psi_annual/zetaTau_annual отсутствуют (null+provenance) => unavailable.
     ctx = field_export.FieldContext(
         rv, PARAMS, field_nodal, SEED, rng_algorithm="pcg32", state=state)
-    doc_w = field_export.build_field_document(ctx, "wind.psi_annual")
-    doc_c = field_export.build_field_document(ctx, "currents.psi_annual")
-    wind_phi_proj = _proj(out, out["wind"]["phi"])
-    ocean_phi_proj = _proj(out, out["ocean"]["phi"])
-    check("(д) field wind.psi_annual = проекция wind.phi (нативный psi=phi)",
-          np.allclose(np.asarray(doc_w["data"]["v"], dtype=np.float32),
-                      wind_phi_proj.astype(np.float32), atol=1e-6))
-    check("(д) field currents.psi_annual = проекция ocean.phi",
-          np.allclose(np.asarray(doc_c["data"]["v"], dtype=np.float32),
-                      ocean_phi_proj.astype(np.float32), atol=1e-6))
-    zeta_err = None
-    try:
-        field_export.build_field_document(ctx, "currents.zetaTau_annual")
-    except ValueError as exc:
-        zeta_err = exc
-    check("(д) currents.zetaTau_annual: ValueError (нет zeta_tau — нет "
-          "нулевой заглушки)", zeta_err is not None)
+    for fid in ("wind.psi_annual", "currents.psi_annual", "currents.zetaTau_annual"):
+        err = None
+        try:
+            field_export.build_field_document(ctx, fid)
+        except ValueError as exc:
+            err = exc
+        check(f"(д) field {fid}: ValueError на mesh-источнике (R-1, нет подмены phi)",
+              err is not None, f"{fid}: {err}")
     unavail = field_export.unavailable_fields(ctx, "all")
     docs = field_export.export_field_documents(ctx, "all")
     doc_ids = [fid for fid, _doc in docs]
-    check("(д) unavailable_fields(all) = [currents.zetaTau_annual]; "
-          "export_field_documents пропускает его и отдаёт 113 полей",
-          unavail == ["currents.zetaTau_annual"]
-          and "currents.zetaTau_annual" not in doc_ids
-          and "wind.psi_annual" in doc_ids
-          and "currents.psi_annual" in doc_ids
-          and len(doc_ids) == len(field_export.select_field_ids("all")) - 1,
+    expected_unavail = ["wind.psi_annual", "currents.psi_annual", "currents.zetaTau_annual"]
+    check("(д) unavailable_fields(all) = psi/zetaTau (mesh, R-1); export пропускает их",
+          unavail == expected_unavail
+          and all(x not in doc_ids for x in expected_unavail)
+          and len(doc_ids) == len(field_export.select_field_ids("all")) - len(expected_unavail),
           f"unavail={unavail} n={len(doc_ids)}")
     check("(д) все 113 документов собираются, grid=nx×ny, конечны",
           all(len(doc["data"].get("v", doc["data"].get("u"))) == ny
@@ -621,15 +604,16 @@ def test_cli_generate_polygon_and_export() -> None:
           all(cp.get(name, {}).get("source") == "mesh-regions"
               for name in ("koppen.geojson", "biomes.geojson",
                            "precipitation-annual.geojson"))
-          and cp.get("climate-points.json", {}).get("mode") == "mesh"
+          and cp.get("climate-points.json", {}).get("mode") == "grid"
           and cp.get("layers.json", {}).get("layers") == 3)
     cm = report.get("climateMesh", {})
-    check("(е) report.climateMesh: polygon, climatePoints=mesh, "
-          "pointsLookup=cell_index, nearest-center для канона",
+    check("(е) report.climateMesh: polygon, контрактный climatePoints=grid, "
+          "nearest-center; опциональный mesh-points отдельно",
           cm.get("mode") == "polygon"
           and cm.get("schema") == "planet.climate-mesh/1"
-          and cm.get("climatePoints") == "mesh"
-          and cm.get("pointsLookup") == "cell_index"
+          and cm.get("climatePoints") == "grid"
+          and cm.get("pointsLookup") == "nearest-center"
+          and cm.get("optionalMeshPoints") == "maps/climate/climate-points-mesh.json"
           and cm.get("artifactCompatProjection") == "nearest-center"
           and cm.get("sourceGrid") == [16, 8]
           and int(cm.get("nCells", 0)) > 0)
@@ -656,15 +640,17 @@ def test_cli_generate_polygon_and_export() -> None:
           and st["grid"].get("mesh", {}).get("mode") == "polygon"
           and len(koppen_state) == 8 and len(koppen_state[0]) == 16)
     fields = {f["fieldId"] for f in report.get("fields", [])}
-    check("(е) report.fields (annual): psi-поля на месте, zetaTau — в "
-          "fieldsSkipped, без файла-заглушки",
-          "wind.psi_annual" in fields and "currents.psi_annual" in fields
+    check("(е) report.fields (annual): psi/zetaTau отсутствуют (R-1, mesh), "
+          "в fieldsSkipped, без файлов-заглушек",
+          "wind.psi_annual" not in fields and "currents.psi_annual" not in fields
           and "currents.zetaTau_annual" not in fields
-          and report.get("fieldsSkipped") == ["currents.zetaTau_annual"]
-          and "currents.zetaTau_annual" in report.get(
-              "fieldsSkippedReasons", {})
-          and not list((maps / "fields").glob(
-              "currents.zetaTau_annual@*")))
+          and sorted(report.get("fieldsSkipped") or []) == [
+              "currents.psi_annual", "currents.zetaTau_annual", "wind.psi_annual"]
+          and "currents.zetaTau_annual" in report.get("fieldsSkippedReasons", {})
+          and "wind.psi_annual" in report.get("fieldsSkippedReasons", {})
+          and not list((maps / "fields").glob("currents.zetaTau_annual@*"))
+          and not list((maps / "fields").glob("wind.psi_annual@*"))
+          and not list((maps / "fields").glob("currents.psi_annual@*")))
     zeta_doc = field_export.registry_entry("currents.zetaTau_annual")
     check("(е) реестр field/1 не изменён (currents.zetaTau_annual остаётся "
           "в реестре)", zeta_doc["kind"] == "scalar")

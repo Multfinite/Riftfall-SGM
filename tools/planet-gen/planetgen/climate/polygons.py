@@ -460,17 +460,73 @@ def mesh_points_doc(mesh, climate: dict) -> dict:
 
 
 def write_climate_points_mesh(maps, mesh, climate: dict) -> dict:
-    """Пишет `maps/climate/climate-points.json` (mesh-форма) и возвращает блок отчёта."""
+    """Пишет mesh-форму таблицы точек как ОПЦИОНАЛЬНЫЙ файл (не контрактный).
+
+    F01/R-1: обязательный `climate-points.json` — grid-форма (см.
+    write_climate_polygons_mesh / _mesh_points_grid_doc). Mesh-форма
+    сохраняется отдельно для отладки/точного cell_index-запроса.
+    """
     data = mesh_points_doc(mesh, climate)
     if not data:
         return {}
-    target = Path(maps) / "climate" / "climate-points.json"
+    target = Path(maps) / "climate" / "climate-points-mesh.json"
     target.parent.mkdir(parents=True, exist_ok=True)
     payload = json.dumps(data, ensure_ascii=False, separators=(",", ":")) + "\n"
     target.write_text(payload, encoding="utf-8", newline="\n")
-    return {"file": "maps/climate/climate-points.json",
+    return {"file": "maps/climate/climate-points-mesh.json",
             "bytes": len(payload.encode("utf-8")),
             "mode": "mesh", "nCells": int(data["grid"]["nCells"])}
+
+
+def _mesh_points_grid_doc(climate: dict, *, nx: int, ny: int) -> dict:
+    """Таблица `planet.climate-points/1` в контрактной grid-форме для polygon-режима.
+
+    F01/R-1: обязательный артефакт `climate-points.json` остаётся grid-формой
+    (planet.climate-points/1, без изменения схемы: grid nx/ny/lonMin/latMax/
+    lonStep/latStep, row0 север, lon wrap, legend, koppen/biome_id/is_water).
+    Значения берутся из mesh-полей по nearest-center проекции на сетку центров
+    (детерминированно). Mesh-форма может сохраняться отдельно как опциональный
+    файл (climate-points-mesh.json), не подменяя контрактный.
+    """
+    cls = climate.get("classify") or {}
+    koppen = cls.get("koppen")
+    if koppen is None:
+        return {}
+    mesh_obj = climate.get("mesh")
+    if mesh_obj is None:
+        return {}
+    from . import weather as _weather
+
+    n = len(np.asarray(koppen))
+    lat_c = 90.0 - (np.arange(ny, dtype=float) + 0.5) * 180.0 / ny
+    lon_c = -180.0 + (np.arange(nx, dtype=float) + 0.5) * 360.0 / nx
+    ids = _weather.project_mesh_field_to_grid(mesh_obj, np.arange(n, dtype=np.int64), lat_c, lon_c)
+
+    def proj1(arr, dtype=int):
+        a = np.asarray(arr)
+        if a.shape != (n,):
+            return None
+        return a[ids].astype(dtype)
+
+    koppen_g = proj1(koppen, int)
+    biome = cls.get("biome_id")
+    biome_g = proj1(biome, int) if biome is not None and np.asarray(biome).shape == (n,) else None
+    water = climate.get("is_water")
+    if water is not None and np.asarray(water).shape == (n,):
+        is_water = np.asarray(water, dtype=bool)[ids]
+    else:
+        is_water = np.zeros((ny, nx), dtype=bool)
+
+    uniq = sorted({int(v) for v in np.unique(koppen_g)})
+    return {
+        "schema": POINTS_SCHEMA,
+        "grid": {"nx": int(nx), "ny": int(ny), "lonMin": -180.0, "latMax": 90.0,
+                 "lonStep": 360.0 / nx, "latStep": 180.0 / ny},
+        "legend": {str(c): koppen_str(c) for c in uniq},
+        "koppen": koppen_g.astype(int).tolist(),
+        "biome_id": (biome_g.astype(int).tolist() if biome_g is not None else []),
+        "is_water": is_water.astype(int).tolist(),
+    }
 
 
 def write_climate_polygons_mesh(maps, params, climate: dict) -> tuple[dict, list]:
@@ -539,9 +595,28 @@ def write_climate_polygons_mesh(maps, params, climate: dict) -> tuple[dict, list
         _save("precipitation-annual.geojson", coll, "climate.precipitation",
               "Осадки, годовые", 313)
 
-    points_block = write_climate_points_mesh(maps, mesh_obj, climate)
-    if points_block:
-        block["climate-points.json"] = points_block
+    # F01/R-1: обязательный climate-points.json — контрактная grid-форма.
+    # Сетка по умолчанию = сетка источника nx×ny конвейера (params.grid).
+    if params is not None and getattr(params, "grid", None):
+        nx, ny = int(params.grid[0]), int(params.grid[1])
+    else:
+        g = climate.get("grid") or [360, 180]
+        nx, ny = int(g[0]), int(g[1])
+    points_data = _mesh_points_grid_doc(climate, nx=nx, ny=ny)
+    if points_data:
+        target = Path(maps) / "climate" / "climate-points.json"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        payload = json.dumps(points_data, ensure_ascii=False, separators=(",", ":")) + "\n"
+        target.write_text(payload, encoding="utf-8", newline="\n")
+        block["climate-points.json"] = {
+            "file": "maps/climate/climate-points.json",
+            "bytes": len(payload.encode("utf-8")),
+            "mode": "grid", "nx": nx, "ny": ny,
+            "source": "mesh-nearest-center"}
+    # Опционально: mesh-форма отдельно (не подменяет контрактный файл).
+    mesh_points_block = write_climate_points_mesh(maps, mesh_obj, climate)
+    if mesh_points_block:
+        block["climate-points-mesh.json"] = mesh_points_block
 
     # Сводка слоёв (id/order/файл) для отчёта и воспроизводимости overlay-записей.
     layers_doc = {"schema": "planet.climate-layers/1", "mode": "mesh",

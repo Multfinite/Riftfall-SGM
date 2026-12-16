@@ -1003,8 +1003,9 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
                 "nEdges": _md.get("nEdges"),
                 "freq": _md.get("freq"),
                 "refineLevels": _md.get("refineLevels"),
-                "climatePoints": "mesh",
-                "pointsLookup": "cell_index",
+                "climatePoints": "grid",  # обязательный контрактный артефакт (F01/R-1)
+                "pointsLookup": "nearest-center",
+                "optionalMeshPoints": "maps/climate/climate-points-mesh.json",
                 "artifactCompatProjection": "nearest-center",
                 "sourceGrid": [int(params.grid[0]), int(params.grid[1])],
             }
@@ -1086,15 +1087,23 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
             fields_block = field_export.build_fields_block(written)
         report["fields"] = fields_block
         if skipped_fields:
-            # T12: поля реестра, честно недоступные на источнике (mesh:
-            # currents.zetaTau_annual — zeta_tau не вычисляется), не пишутся
-            # нулями; фиксируются в отчёте/манифесте.
+            # R-1/F01: поля реестра, честно недоступные на источнике mesh
+            # (psi/zetaTau не вычисляются и не подменяются phi; phi — нативный
+            # потенциал Гельмгольца, solver=helmholtz-phi) не пишутся нулями;
+            # фиксируются в отчёте/манифесте (null+provenance по решению КВУ d).
             _skipped = sorted({str(fid) for fid in skipped_fields})
             report["fieldsSkipped"] = _skipped
-            report["fieldsSkippedReasons"] = {
-                "currents.zetaTau_annual":
-                    "mesh: zeta_tau не вычисляется (потенциал Гельмгольца phi)"
-            }
+            reasons: dict[str, str] = {}
+            if "wind.psi_annual" in _skipped:
+                reasons["wind.psi_annual"] = (
+                    "mesh (R-1): psi не подменяется phi; нативный потенциал — wind.phi (helmholtz-phi), psi_annual отсутствует (null+provenance)")
+            if "currents.psi_annual" in _skipped:
+                reasons["currents.psi_annual"] = (
+                    "mesh (R-1): psi не подменяется phi; нативный потенциал — ocean.phi (helmholtz-phi), psi_annual отсутствует (null+provenance)")
+            if "currents.zetaTau_annual" in _skipped:
+                reasons["currents.zetaTau_annual"] = (
+                    "mesh (R-1): zeta_tau не вычисляется (потенциал Гельмгольца phi), zetaTau_annual отсутствует (null+provenance)")
+            report["fieldsSkippedReasons"] = reasons
 
         # Полный манифест данных запуска: параметры + диагностика + перечень всех экспортированных слоёв.
         run_manifest = {

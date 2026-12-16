@@ -494,9 +494,12 @@ def test_serialization_json_roundtrip():
          "cells": [], "edges": []},
         {"schema": mesh.SCHEMA, "version": 1, "cells": [], "edges": []},
     ]
+    # F01/V01: polygon опционален (round-trip include_polygons=False) — НЕ ошибка.
     no_poly = json.loads(text)
     del no_poly["cells"][0]["polygon"]
-    bad_cases.append(no_poly)
+    m_no_poly = mesh.Mesh.from_dict(no_poly)
+    assert m_no_poly.n_cells == m.n_cells
+    assert m_no_poly.cells[0].polygon == []
     no_nb = json.loads(text)
     del no_nb["cells"][0]["neighbors"]
     bad_cases.append(no_nb)

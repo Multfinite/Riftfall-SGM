@@ -804,16 +804,29 @@ def _field_is_ready(ctx: FieldContext, field_id: str) -> bool:
     return False
 
 
-def _is_unavailable(ctx: FieldContext, field_id: str) -> bool:
-    """Поле известно источнику, но недоступно на этом носителе (T12).
+def _is_mesh_source(ctx: FieldContext) -> bool:
+    """Источник климата — полигональный меш (а не регулярная сетка)."""
+    c = ctx.climate or {}
+    if c.get("mesh_mode") == "polygon":
+        return True
+    g = c.get("grid")
+    return isinstance(g, dict) and g.get("mode") == "mesh"
 
-    На полигональном меше не вычисляется `currents.zetaTau_annual`
-    (`ocean.zeta_tau` отсутствует в выходе OCEAN); поле честно недоступно:
-    не пишется нулями, а фиксируется в `report.fieldsSkipped` (см. CLI).
+
+def _is_unavailable(ctx: FieldContext, field_id: str) -> bool:
+    """Поле известно источнику, но недоступно на этом носителе (R-1/T12).
+
+    На полигональном меше psi/zetaTau не вычисляются и не подменяются phi
+    (phi — нативный потенциал Гельмгольца, provenance solver=helmholtz-phi).
+    Поэтому wind.psi_annual, currents.psi_annual и currents.zetaTau_annual
+    для mesh-источника отсутствуют (null+provenance по решению КВУ d) и не
+    экспортируются. На grid-источнике поведение не меняется.
     """
     if field_id == "currents.zetaTau_annual":
         ocean = (ctx.climate or {}).get("ocean") or {}
         return "zeta_tau" not in ocean
+    if _is_mesh_source(ctx) and field_id in ("wind.psi_annual", "currents.psi_annual"):
+        return True
     return False
 
 

@@ -278,7 +278,7 @@ class Mesh:
         for pos, raw in enumerate(cells_raw):
             if not isinstance(raw, Mapping):
                 raise ValueError(f"from_dict: cells[{pos}] не объект")
-            for key in ("id", "center", "areaM2", "polygon", "neighbors"):
+            for key in ("id", "center", "areaM2", "neighbors"):
                 if key not in raw:
                     raise ValueError(
                         f"from_dict: cells[{pos}] без обязательного поля {key!r}")
@@ -286,7 +286,9 @@ class Mesh:
             if (not isinstance(center, Mapping)
                     or "lon" not in center or "lat" not in center):
                 raise ValueError(f"from_dict: cells[{pos}].center без lon/lat")
-            poly = _polygon_from_json(raw["polygon"], pos)
+            # F01/V01: polygon опционален при include_polygons=False (round-trip);
+            # отсутствие полигона допустимо (nearest-center всё ещё работает).
+            poly = _polygon_from_json(raw["polygon"], pos) if "polygon" in raw else []
             nbrs = [int(v) for v in raw["neighbors"]]
             cells.append(Cell(
                 id=int(raw["id"]),

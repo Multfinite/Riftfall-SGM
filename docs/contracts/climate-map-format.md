@@ -177,9 +177,10 @@ source: "tools/planet-gen/planetgen/climate/polygons.py; tools/planet-gen/planet
 
 `maps/climate/climate-points.json`, схема `planet.climate-points/1`. Общее:
 `legend` (`{str(code): "Af"}`), `koppen` (коды), `biome_id`, `is_water`
-(1 — океан/море/озеро). Две формы `grid`:
+(1 — океан/море/озеро). **Обязательная форма артефакта — grid** (схема без
+изменений, F01/R-1).
 
-### 5.1 `grid`-форма (растровый режим, `--climate-mesh grid`)
+### 5.1 `grid`-форма (обязательная, grid-режим и polygon-режим)
 
 ```json
 {
@@ -194,9 +195,17 @@ source: "tools/planet-gen/planetgen/climate/polygons.py; tools/planet-gen/planet
 ```
 
 Сетка центров ячеек, строка 0 — север (`latMax`), долгота заворачивается в
-`[−180, 180)`. Ответ — ближайшая ячейка сетки (как раньше).
+`[−180, 180)`. Ответ — ближайшая ячейка сетки (`row`/`col`).
+В polygon-режиме значения заполняются из Mesh nearest-center проекцией на
+контрактную сетку (по умолчанию сетка источника `nx×ny` конвейера); схема
+артефакта не меняется.
 
-### 5.2 `mesh`-форма (polygon-режим, `--climate-mesh polygon`)
+### 5.2 Опциональная `mesh`-форма (отдельный файл, не подменяет контрактный)
+
+Для отладки/точного запроса по ячейке меша polygon-режим может дополнительно
+сохранить `maps/climate/climate-points-mesh.json` (тот же schema-id
+`planet.climate-points/1`, `grid.mode="mesh"`). Этот файл **не заменяет**
+обязательный `climate-points.json`.
 
 ```json
 {
@@ -217,38 +226,32 @@ source: "tools/planet-gen/planetgen/climate/polygons.py; tools/planet-gen/planet
 - Массивы `koppen`, `biome_id`, `is_water` — длины `N = grid.nCells`,
   индекс = `cell_id`; `centers` — `[lon, lat]` центров ячеек (`Cell`).
 - `cells` — опциональный ключ: центры, площади, точные полигоны и соседи
-  ячеек (полная точность double). Если он есть, ячейка точки определяется
-  **`Mesh.cell_index(lat, lon)`** — геометрическая принадлежность по
-  полигонам `Cell.polygon` (шов ±180° и полюса ±90° учтены; граница/ничья →
-  минимальный `id`, контракт `planet.climate-mesh/1` §3.1). Если ключа
-  `cells` нет — точный ближайший центр по `centers` (`nearest-center`,
-  ничья → меньший `id`).
+  ячеек. Если он есть, ячейка точки определяется **`Mesh.cell_index(lat, lon)`**
+  (шов ±180° и полюса ±90° учтены; граница/ничья → минимальный `id`,
+  контракт `planet.climate-mesh/1` §3.1). Если ключа `cells` нет — точный
+  ближайший центр по `centers` (`nearest-center`, ничья → меньший `id`).
 - Ответ на вопрос «какой климат в этой точке» — для **любой точки**, в том
   числе в океане и морях (коды воды хранятся в таблице, полигонов на море
   нет).
 - Запрос:
   `python -m planetgen.climate.point --export <каталог экспорта> --lat 0 --lon -140`
-  (или `--file <climate-points.json>`), `--json` даёт машинный ответ:
-  `{"lat":…, "lon":…, "ocean":true, "surface":"ocean", "koppen":"Af",
-  "koppenCode":33, "biomeId":1, "biome":"TropicalRainForest", "cell":641,
-  "lookup":"cell_index", ...}` (для grid-формы — `row`/`col` без `cell`).
-- Размер: `cells` с точными полигонами — основной объём файла (замер на
-  синтетике freq=64, N=40962: `climate-points.json` ≈ 28,6 МБ, загрузка
-  0,73 с, построение индекса поиска 0,65 с, запрос ≈ 0,09 мс). Компактный
-  вариант без `cells` (только `centers`, nearest-center) допустим синтаксисом
-  таблицы, но тогда теряется точность принадлежности у границ; выбор —
-  открытый вопрос Q-T12-1.
+  (или `--file <climate-points.json>`), `--json` даёт машинный ответ
+  (`row`/`col` для grid-формы; `cell`/`lookup` для mesh-формы).
+- Размер mesh-формы с `cells` зависит от N (замер: freq=64, N=40962 ≈ 28,6 МБ;
+  загрузка 0,73 с, построение индекса 0,65 с, запрос ≈ 0,09 мс) — поэтому она
+  не используется как обязательный `climate-points.json` (Q-T12-1).
 
 ## 6. Отчёт и проверяемость
 
 - `report.json` → `climatePolygons`: словарь
   `{ "<файл>": {"file", "features", "bytes", ...} }` для `koppen.geojson`,
   `biomes.geojson`, `precipitation-annual.geojson`; в polygon-режиме у
-  слоёв добавлено `source: "mesh-regions"`, у `climate-points.json` —
-  `mode: "mesh", nCells`, добавлен блок `layers.json`.
+  слоёв добавлено `source: "mesh-regions"`, у обязательного
+  `climate-points.json` — `mode: "grid", nx, ny, source: "mesh-nearest-center"`
+  (контрактная grid-форма), дополнительно может быть опциональный
+  `climate-points-mesh.json` (`mode: "mesh", nCells`); добавлен блок `layers.json`.
 - `report.json` → `climateMesh` (polygon): `mode: "polygon"`, `schema`
   (`planet.climate-mesh/1`), `nCells`, `nEdges`, `freq`, `refineLevels`,
-  `climatePoints: "mesh"`, `pointsLookup: "cell_index"`,
   `artifactCompatProjection: "nearest-center"`, `sourceGrid: [nx, ny]`.
 - `run-manifest.json` в polygon-режиме несёт `climateOutputs` = блок
   `climateMesh`.
@@ -282,24 +285,24 @@ source: "tools/planet-gen/planetgen/climate/polygons.py; tools/planet-gen/planet
   - `planet.field/1` (`maps/fields/*.json`): те же grid, что в grid-режиме
     (`FieldContext` не меняет контракт).
 
-§8-совместимость (без заглушек T11):
+§8-совместимость (без заглушек T11, F01/R-1):
 
 - адаптер T11 `mesh_grid_compat` удалён; `diagnostics.compat` больше не
   содержит `placeholders`, вместо них —
   `compat: {"unsupported": ["wind.psi", "ocean.psi", "ocean.zetaTau"],
-  "helmholtzPhi": ["wind.phi", "ocean.phi"], "note": "…"}`;
-- `wind.psi` и `ocean.psi` в mesh-выходе **нативные**: на меше функция тока
-  psi не вычисляется отдельно (T06: бездивергентный поток задан потенциалом
-  Гельмгольца `phi`), и оба выходных словаря (`wind.py`, `ocean.py`) отдают
-  `psi = phi` как documented alias; `planet.field/1` поля
-  `wind.psi_annual` и `currents.psi_annual` экспортируются из этих ключей;
+  "native": ["wind.phi", "ocean.phi"],
+  "nativeProvenance": {"solver": "helmholtz-phi", "field": "phi"}, "note": "…"}`.
+- R-1 (решение КВУ): на полигональном меше `psi`/`zetaTau` **не подменяются**
+  `phi` и не фальсифицируются. Нативное поле меша — `phi` (потенциал
+  Гельмгольца, `solver=helmholtz-phi`, provenance в `diagnostics.compat`).
+  Ключи `wind.psi_annual`/`currents.psi_annual`/`currents.zetaTau_annual`
+  в `planet.field/1` для mesh-источника **отсутствуют** (null+provenance):
+  экспорт пропускает их (`field_export.unavailable_fields`),
+  `build_field_document` бросает `ValueError`, CLI фиксирует в
+  `report.fieldsSkipped`/`report.fieldsSkippedReasons`. На grid-источнике
+  поведение не меняется.
 - `ocean.zeta_tau` на меше не вычисляется (ветровой поток уже спроецирован);
-  нулевая заглушка запрещена. Поле реестра `currents.zetaTau_annual`
-  недоступно: `export_field_documents`/`export_ready_fields` его пропускают
-  (`field_export.unavailable_fields`), `build_field_document` для него
-  бросает `ValueError`, а CLI фиксирует в `report.fieldsSkipped` (и
-  `report.fieldsSkippedReasons`) и `run-manifest.json` `fieldsSkipped`;
-  в файлах полей оно не появляется;
+  нулевая заглушка запрещена.
 - `cache.pkl` в polygon-режиме: `climate` — превью 1° (как раньше),
   `climate_full` — скомпилированный `report_view` (совместим с
   `field_export`/`state_export`/`cache_store` и `--export-only`),

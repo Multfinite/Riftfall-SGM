@@ -1023,16 +1023,19 @@ def run_pipeline_mesh(params, field, seed: int, rng_algorithm: str = "pcg32",
             "artifactGrid": [72, 37],
         },
         "perf": perf,
-        # T12: нативные выходы (mesh_map_report) компилируют поля Mesh в
+        # R-1/F01: нативные выходы (mesh_map_report) компилируют поля Mesh в
         # артефакты/совместимые срезы; адаптер T11 (mesh_grid_compat) удалён.
-        # nativно на меше нет psi/zeta_tau (T06: потенциал Гельмгольца phi) —
-        # ключи psi/zetaTau не подменяются заглушками, а помечены в
-        # diagnostics.compat.unsupported.
+        # На меше psi/zeta_tau не вычисляются и не подменяются phi: phi —
+        # нативный потенциал Гельмгольца (provenance solver=helmholtz-phi),
+        # psi_annual/zetaTau_annual в field/1 для mesh-источника отсутствуют
+        # (null+provenance, решение КВУ d). Грид-путь не менялся.
         "compat": {
-            "note": ("T12: нативные выходы mesh_map_report; psi/zeta_tau "
-                     "отсутствуют на меше (потенциал Гельмгольца phi)"),
+            "note": ("R-1: mesh-native phi (Helmholtz potential, solver=helmholtz-phi); "
+                     "psi/zetaTau not computed on mesh and not aliased — "
+                     "psi_annual/zetaTau_annual absent (null+provenance) in field/1 for mesh source"),
             "unsupported": ["wind.psi", "ocean.psi", "ocean.zetaTau"],
-            "helmholtzPhi": ["wind.phi", "ocean.phi"],
+            "native": ["wind.phi", "ocean.phi"],
+            "nativeProvenance": {"solver": "helmholtz-phi", "field": "phi"},
         },
     }
 
@@ -1166,7 +1169,8 @@ def mesh_map_report(mesh_out: dict, params=None) -> dict:
                        "temperature-annual"],
             "points": {"file": "maps/climate/climate-points.json",
                        "schema": "planet.climate-points/1",
-                       "mode": "mesh", "lookup": "cell_index"},
+                       "mode": "grid", "lookup": "nearest-center",
+                       "optionalMeshPoints": "maps/climate/climate-points-mesh.json"},
             "overlays": ["temperature.annual", "climate.koppen",
                          "climate.biomes", "climate.precipitation"],
             "regionBasis": "regions.build_regions (Mesh graph, cell polygons)",
