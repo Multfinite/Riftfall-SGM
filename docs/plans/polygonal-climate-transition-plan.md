@@ -106,8 +106,8 @@ source: "tools/planet-gen/planetgen/climate/* (pipeline.py, wind.py, moisture.py
 Примечание: id из первых версий плана (`opencode/beam-free`, `opencode-go/hy4-flash-free`,
 `opencode/flint-40b-free`) отсутствовали в инвентаре сессии — заменены на доступные
 (`opencode models`, 2026-12-16). Alternatives: второй пул для deepseek —
-`commandcode/deepseek-v4.1-flash` и `nano-gpt/deepseek/deepseek-v4.1-flash-1214`
-(владелец разрешил NanoGPT deepseek для агентов, 2026-12-16: `nano-gpt/deepseek/deepseek-v4.1-flash-1214`).
+`commandcode/deepseek-v4.1-flash`; NanoGPT-пул (`nano-gpt/deepseek/deepseek-v4.1-flash-1214`)
+был разрешён владельцем, но 2026-12-16 отключён («NanoGPT всё») и исключён.
 Ревью/аудит — всегда модель, отличная от проверяемых (`HYAI-MOD-20`).
 
 ## 5. Волны и распределение
@@ -194,6 +194,9 @@ G0 — утверждение плана владельцем → G1 — смы�
   commandcode); для вспомогательных ролей — бесплатные flash-модели там, где доступны
   (opencode/hy4-flash-free, opencode/mimo-v2.6-flash-free), при free-лимите —
   ближайшая доступная бесплатная модель другого пула.
+- 2026-12-16, владелец: NanoGPT недоступен («NanoGPT всё, меняй модели»). T12 (`exec-b3`)
+  переключён по HYAI-MOD-13 на `opencode-go/deepseek-v4.1-flash`; NanoGPT-пул из
+  приоритетов исключён, fallback — `commandcode/deepseek-v4.1-flash`.
 - 2026-12-16, T11 принят (`mesh_pipeline.py`, `pipeline.py`, `cli.py`,
   `test_climate_pipeline_mesh.py`, `511e00e`): все 9 стадий на Mesh, чекпоинты/резюм,
   `--climate-mesh polygon|grid`. Решение Q-T08-1: дефолт `refine_levels=0`
