@@ -210,9 +210,9 @@ G0 — утверждение плана владельцем → G1 — смы�
 - 2026-12-16, V03 завершён (`reviewer4`, `commandcode/flint-v1.1:free`):
   `docs/reviews/V03-integration-outputs-review.md` (`a467886`), вердикт **fail**,
   3 блокера: (R-1) `psi=phi` алиас/фейковые psi-поля и `zetaTau` ValueError вместо
-  null+provenance; `climate-points.json` записан mesh-формой вместо контрактной
-  grid-формы `planet.climate-points/1`; контракт v0.2 противоречив по psi/§8.
-  Неблокирующие — в F01. F01 запущен: `fixer1` (`task_mxprxe7o_000k_rnsco8`,
+  null+provenance (ошибочная реализация, исправлено F01/R-1: phi нативный, psi/zetaTau unavailable);
+  `climate-points.json` записан mesh-формой поверх контрактной grid-формы `planet.climate-points/1` (исправлено F01);
+  контракт v0.2 противоречив по psi/§8.
   `commandcode/glyph-cluster:free`, ≠ deepseek/ревьюеров), отчёт
   `docs/reviews/F01-fixes-report.md`; после F01 — повторная проверка блокеров
   (re-review, модель ≠ deepseek/фиксера) → A1 (аудит отдела) → A2 (АВУ).
@@ -223,8 +223,8 @@ G0 — утверждение плана владельцем → G1 — смы�
   контракт `climate-map-format.md` v0.2; тест `test_climate_outputs_mesh.py` на main
   47 с OK. Запущен V03 (`reviewer4`). Открытые вопросы: Q-T12-1 (climate-points mesh
   28.6 МБ при freq=64), Q-T12-2 (psi/phi), Q-T12-3 (растворение границ), Q-T12-4
-  (ключ mesh в кэше); R-1 — в T12 `psi=phi` как алиас, тогда как решение КВУ (d)
-  требует не подменять имя: phi — нативное, psi/zetaTau = null+provenance; исправить
+  (кэш mesh в РФП); R-1 — в T12 `psi=phi` как алиас было ошибочно (исправлено F01/R-1):
+  решение КВУ (d) реализовано: phi — нативный, psi/zetaTau = null+provenance/skip+reason; исправить
   в F01 по итогам V03.
 - 2026-12-16, T11 принят (`mesh_pipeline.py`, `pipeline.py`, `cli.py`,
   `test_climate_pipeline_mesh.py`, `511e00e`): все 9 стадий на Mesh, чекпоинты/резюм,

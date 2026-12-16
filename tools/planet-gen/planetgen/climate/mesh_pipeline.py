@@ -1089,11 +1089,12 @@ def mesh_map_report(mesh_out: dict, params=None) -> dict:
     Возврат — `{"report_view": dict, "mesh_view": dict}`:
 
     * `mesh_view` — **нативные** поля по ячейкам для слоёв контракта
-      `planet.climate-map/1` (`write_climate_polygons` → регионы Mesh,
-      `climate-points.json` в mesh-форме, `cell_index` в точке): `mesh_mode
-      == "polygon"`, `mesh` (объект `Mesh`), `classify` (`koppen`, `biome_id`,
-      `aridity` `(N,)`), `moisture` (`precip_mm_year` `(N,)`), `is_water`
-      `(N,)`, `surface` (`t_sfc`, `t_month`), `insolation`, `wind`,
+      `planet.climate-map/1` (`write_climate_polygons` → регионы Mesh;
+      `climate-points.json` — обязательная grid-форма `planet.climate-points/1`,
+      `climate-points-mesh.json` — опциональная mesh-форма с `cell_index`):
+      `mesh_mode == "polygon"`, `mesh` (объект `Mesh`), `classify` (`koppen`,
+      `biome_id`, `aridity` `(N,)`), `moisture` (`precip_mm_year` `(N,)`),
+      `is_water` `(N,)`, `surface` (`t_sfc`, `t_month`), `insolation`, `wind`,
       `point`: данные для mesh-таблицы точек;
     * `report_view` — срезы на **сетке источника** `nx×ny` (явная проекция
       nearest-center `weather.project_mesh_field_to_grid`): нужны
@@ -1104,11 +1105,12 @@ def mesh_map_report(mesh_out: dict, params=None) -> dict:
 
     Отличия от адаптера T11 (`mesh_grid_compat`, удалён):
     - нет `compat.placeholders`: `psi`/`zetaTau` не подменяются заглушками;
-      нативные `psi`/`phi` — это потенциал Гельмгольца (T12: `wind.py` и
-      `ocean.py` отдают `psi = phi`, помечено в `diagnostics.compat`);
-      `zeta_tau` на меше не вычисляется и в срезе отсутствует (потребитель
-      `field_export` проверяет наличие ключа до экспорта `currents.zetaTau_annual`);
-    - `diagnostics.compat` — `{"unsupported": [...], "helmholtzPhi": [...]}`;
+      нативный mesh-потенциал Гельмгольца — `phi` (solver=`helmholtz-phi`,
+      provenance в `diagnostics.compat.nativeProvenance`); `psi` и `zeta_tau`
+      на mesh-выходе не вычисляются и отсутствуют (R-1; `field_export`
+      пропускает `wind.psi_annual`/`currents.psi_annual`/`currents.zetaTau_annual`
+      по unavailable+reason до прямого чтения ключа);
+    - `diagnostics.compat` — `{"unsupported": [...], "native": [...], "nativeProvenance": {...}}`;
     - `nx/ny` — сетка источника `params.grid` (или `mesh_out["grid"]`).
 
     Геометрия меша и сам `mesh_out` не изменяются.
@@ -1151,8 +1153,8 @@ def mesh_map_report(mesh_out: dict, params=None) -> dict:
     surface_out = proj_map(mesh_out["surface"])
     moisture_out = proj_map(mesh_out["moisture"])
     wind_out = proj_map(mesh_out["wind"])
-    # T12: psi ветра — нативный потенциал Гельмгольца phi (см. wind.py);
-    # ключ `psi` приходит из mesh-выхода, отдельного моста тут нет.
+    # R-1: нативный потенциал Гельмгольца на mesh — `phi` (см. wind.py);
+    # `psi` на mesh-выходе отсутствует (не алиасится), export пропускает его.
     ocean_out = proj_map(mesh_out["ocean"])
     cls_out = proj_map(mesh_out["classify"])
     wind_month = mesh_out["wind_month"]

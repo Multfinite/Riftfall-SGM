@@ -13,10 +13,10 @@
      геометрия — MultiPolygon регионов ячеек одной полосы (только суша);
      свойства полосы — как у растрового слоя (`level`, `high`, `label`,
      `color`, `unit`);
-   * `climate-points.json` — таблица `planet.climate-points/1` в mesh-форме:
-     коды и признак воды по ячейкам (`(N,)`) + центры ячеек; запрос в точке
-     идёт через `Mesh.cell_index(lat, lon)` (принадлежность полигону,
-     контракт `planet.climate-mesh/1` §3.1), а не через таблицу сетки.
+   * `climate-points.json` — обязательная таблица `planet.climate-points/1`
+     в grid-форме (nearest-center проекция по сетке источника; канон точечного
+     запроса контракта). Mesh-форма с кодами по ячейкам и `cell_index` — только
+     в отдельном опциональном файле `climate-points-mesh.json`.
    * `layers.json` — записи слоёв для `maps/overlays.json` (те же id/order).
 
 2. **Растровая сетка (`grid`, совместимость и `--climate-mesh grid`):**
@@ -406,14 +406,15 @@ def mesh_regions_collection(mesh, codes: np.ndarray, *, labeler,
 
 
 def mesh_points_doc(mesh, climate: dict) -> dict:
-    """Таблица `planet.climate-points/1` в mesh-форме: коды по ячейкам `(N,)`.
+    """Опциональная mesh-таблица точек (отдельный файл `climate-points-mesh.json`).
 
+    Не заменяет обязательный `climate-points.json`, который в polygon-режиме
+    пишется в grid-форме `planet.climate-points/1` (`_mesh_points_grid_doc`).
     Поля: `schema`, `grid` — `{"mode": "mesh", "nCells", "nEdges", "schema":
     "planet.climate-mesh/1"}` (сетки nx/ny нет — запрос в точке идёт через
     `Mesh.cell_index(lat, lon)`), `centers` — `[lon, lat]` центров ячеек,
     `legend` (код Кёппена → строка), `koppen`, `biome_id`, `is_water` —
-    массивы длины `N` (индекс = `cell_id`). Растровая форма (§5 контракта,
-    сетка центров с `nx/ny/lonStep/latStep`) остаётся для grid-режима.
+    массивы длины `N` (индекс = `cell_id`).
     """
     cls = climate.get("classify") or {}
     koppen = cls.get("koppen")

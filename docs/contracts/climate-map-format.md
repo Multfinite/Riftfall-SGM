@@ -328,10 +328,12 @@ source: "tools/planet-gen/planetgen/climate/polygons.py; tools/planet-gen/planet
   с точными полигонами для `cell_index`). Нужен ли компактный вариант без
   `cells` (nearest-center; ≈1 МБ) или отдельный бинарный индекс — решает
   владелец/ПУО; текущий контракт допускает оба синтаксиса.
-- [?] Q-T12-2: семантика `psi` на меше (`psi = phi`) — устраивает ли как
-  постоянное имя для `planet.field/1` `wind.psi_annual`/`currents.psi_annual`
-  или потребуется `phi`-поле в реестре (изменение контракта field/1, вне
-  T12).
+- [x] Q-T12-2 (решено R-1, F01): `psi` на меше **не** равен `phi` и не алиасится.
+  Нативный потенциал mesh-решателя — `phi` (provenance `solver=helmholtz-phi`,
+  `field=phi` в `diagnostics.compat.nativeProvenance`). `wind.psi_annual` /
+  `currents.psi_annual` / `currents.zetaTau_annual` для mesh-источника отсутствуют
+  в `planet.field/1` (unavailable / null+provenance, skip+reason); прямое имя `psi`
+  в mesh-выходах не пишется. Grid-путь сохраняет прежнюю семантику `psi`.
 - [?] Q-T12-3: растворять ли внутренние границы ячеек в регионах (сейчас
   сохранены по решению T05; слои весят ~6,7 МБ на freq=64 на класс).
 - [?] Q-T12-4: ключ `mesh` в кэше 1° (`cache.pkl["climate"]["mesh"]`) —
@@ -343,8 +345,10 @@ source: "tools/planet-gen/planetgen/climate/polygons.py; tools/planet-gen/planet
   `write_climate_polygons_mesh`, `write_climate_points_mesh`,
   `mesh_points_doc`), `point.py` (`_MeshIndex`, `_CentersIndex`,
   `climate_at`), `mesh_pipeline.py` (`mesh_map_report`, `diagnostics.compat`),
-  `wind.py`/`ocean.py` (`psi = phi`), `field_export.py`
-  (`unavailable_fields`, `currents.zetaTau_annual`), `state_export.py`
+  `wind.py`/`ocean.py` (нативный потенциал Гельмгольца `phi`,
+  solver=`helmholtz-phi`; `psi`/`zetaTau` на mesh отсутствуют), `field_export.py`
+  (unavailable/skip+reason для `wind.psi_annual`/`currents.psi_annual`/
+  `currents.zetaTau_annual` на mesh), `state_export.py`
   (`grid.mesh`), `cli.py` (generate/export_only), `cache_store.py`.
 - Живые прогоны 2026-12-16: `test_climate_polygons.py`,
   `test_climate_pipeline_mesh.py`, `test_climate_outputs_mesh.py`,

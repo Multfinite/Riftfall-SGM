@@ -460,8 +460,10 @@ def _field_source(ctx: FieldContext, field_id: str) -> tuple[str, object]:
         return "vector", (np.asarray(climate["wind_month"][0][idx], dtype=float),
                           np.asarray(climate["wind_month"][1][idx], dtype=float))
     if field_id == "wind.psi_annual":
-        # T12: `psi` — нативный ключ выхода WIND (на меше = потенциал
-        # Гельмгольца `phi`, см. wind.py); отсутствие ключа — ошибка.
+        # Grid-режим: `psi` — нативный ключ выхода WIND. Для mesh-источника
+        # R-1: psi не вычисляется и не алиасится phi (нативный потенциал —
+        # `phi`), поэтому поле помечается unavailable и сюда не доходит;
+        # прямое обращение оставлено только для grid/совместимого выхода.
         wind = climate["wind"]
         if "psi" not in wind:
             raise ValueError(
@@ -483,17 +485,20 @@ def _field_source(ctx: FieldContext, field_id: str) -> tuple[str, object]:
         return "vector", (np.asarray(climate["ocean"]["u_th"], dtype=float),
                           np.asarray(climate["ocean"]["v_th"], dtype=float))
     if field_id == "currents.psi_annual":
-        # T12: `psi` — нативный ключ выхода OCEAN (на меше = потенциал
-        # Гельмгольца ветрового потока `phi`, см. ocean.py).
+        # Grid-режим: `psi` — нативный ключ выхода OCEAN. Для mesh-источника
+        # R-1: psi не вычисляется и не алиасится phi (нативный потенциал —
+        # `phi`), поэтому поле помечается unavailable и сюда не доходит;
+        # прямое обращение оставлено только для grid/совместимого выхода.
         ocean = climate["ocean"]
         if "psi" not in ocean:
             raise ValueError(
                 "field_export: currents.psi_annual отсутствует в выходе OCEAN")
         return "scalar", np.asarray(ocean["psi"], dtype=float)
     if field_id == "currents.zetaTau_annual":
-        # T12: на полигональном меше `zeta_tau` не вычисляется (ветровой
-        # поток уже спроецирован; T06 — потенциал Гельмгольца). Заглушка-ноль
-        # запрещена: экспорт поля — явная ошибка, пока источник не заявлен.
+        # R-1: на mesh `zeta_tau` не вычисляется и не подменяется; mesh-источник
+        # помечает поле unavailable и экспорт пропускает его до этого места.
+        # Прямое обращение остаётся для grid/совместимого выхода (ошибка, если
+        # источник действительно не заявил поле).
         source = climate.get("ocean") or {}
         if "zeta_tau" not in source:
             raise ValueError(
