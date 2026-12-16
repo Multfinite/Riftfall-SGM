@@ -97,7 +97,7 @@ source: "tools/planet-gen/planetgen/climate/* (pipeline.py, wind.py, moisture.py
 | `HYAI/Executor/Executor` | Исполнитель B (классификация/регионы/выходы) | `opencode-go/deepseek-v4.1-flash` (1214) | то же |
 | `HYAI/Executor/Executor` | Исполнитель C (решатель/ветер/океан) | `opencode-go/deepseek-v4.1-flash` (1214) | то же |
 | `HYAI/Executor/Executor` | Исполнитель D (влага/погода) | `opencode-go/deepseek-v4.1-flash` (1214) | то же |
-| `HYAI/Reviewer/Executor` | Ревьюер | `opencode/flint-v1.1-free` | бесплатная; ≠ модель исполнителей (deepseek) |
+| `HYAI/Reviewer/Executor` | Ревьюер | `commandcode/flint-v1.1:free` | бесплатная; ≠ модель исполнителей (deepseek) |
 | `HYAI/Fixer/Executor` | Фиксер | `opencode/iceman-free` | бесплатная; ≠ модель исполнителя |
 | `HYAI/Auditor/Department` | Аудитор отдела | `commandcode/glyph-cluster:free` | бесплатная; ≠ модель исполнителей |
 | `HYAI/Auditor/General` | АВУ | `opencode/mimo-v2.6-flash-free` | бесплатная; ≠ исполнителей и А1 |
