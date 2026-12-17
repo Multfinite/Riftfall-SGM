@@ -44,6 +44,8 @@ from __future__ import annotations
 
 import numpy as np
 
+from planetgen.orbit import OrbitConfig
+
 S0_DEFAULT = 1361.0  # Вт/м², солнечная постоянная Земли [А]
 MONTH_COUNT = 12
 SECTOR_DEG = 30.0  # ширина астрономического месяца по солнечной долготе [А]
@@ -258,3 +260,72 @@ def area_mean_grid(grid: np.ndarray, lat_deg: np.ndarray) -> float:
     if total <= 0.0:
         raise ValueError("сумма весов cos φ равна нулю: сетка широт вырождена")
     return float((grid2d * weights).sum() / total)
+
+
+def monthly_flux_cells_orbit(lat_deg, lon_deg, orbit: OrbitConfig, *,
+                             tidal_lock: bool = False,
+                             phi0_deg: float = 0.0, lam0_deg: float = 0.0,
+                             samples_per_month: int = 8) -> np.ndarray:
+    """Месячное среднее освещённости по ячейкам на орбитальной конфигурации, `(12, N)`.
+
+    Без приливного захвата — зональный расчёт по широте через
+    `orbit.monthly_mean_flux` (время-взвешенные месяцы, e/ε/ϖ). При
+    `tidal_lock=True` — `tidal_locked_cells` с `S0 = orbit.solar_constant_wm2`
+    во все 12 месяцев. Валидация длин/конечности как в `insolation_cells`.
+    """
+    lat, lon = _cell_lat_lon(lat_deg, lon_deg)
+    if tidal_lock:
+        annual = tidal_locked_cells(lat, lon, phi0_deg=phi0_deg, lam0_deg=lam0_deg,
+                                    s0=orbit.solar_constant_wm2)
+        return np.repeat(annual[None, :], MONTH_COUNT, axis=0)
+    return orbit.monthly_mean_flux(lat, samples_per_month=samples_per_month)
+
+
+def annual_flux_cells_orbit(lat_deg, lon_deg, orbit: OrbitConfig, *,
+                            tidal_lock: bool = False,
+                            phi0_deg: float = 0.0, lam0_deg: float = 0.0,
+                            samples_per_month: int = 8) -> np.ndarray:
+    """Годовое среднее освещённости по ячейкам на орбитальной конфигурации, `(N,)`."""
+    monthly = monthly_flux_cells_orbit(
+        lat_deg, lon_deg, orbit, tidal_lock=tidal_lock,
+        phi0_deg=phi0_deg, lam0_deg=lam0_deg,
+        samples_per_month=samples_per_month)
+    return monthly.mean(axis=0)
+
+
+def insolation_cells_orbit(lat_deg, lon_deg, orbit: OrbitConfig, *,
+                           tidal_lock: bool = False,
+                           phi0_deg: float = 0.0, lam0_deg: float = 0.0,
+                           samples_per_month: int = 8) -> dict:
+    """INSOLATION по ячейкам на орбитальной конфигурации.
+
+    Возвращает `{"annual", "monthly", "month_boundaries_days", "month_weights"}`:
+    `annual` — `(N,)`, `monthly` — `(12, N)`, границы/веса месяцев берутся из
+    `orbit` (`month_weights` — `(12,)`, `month_boundaries_days` — 13 значений).
+    """
+    monthly = monthly_flux_cells_orbit(
+        lat_deg, lon_deg, orbit, tidal_lock=tidal_lock,
+        phi0_deg=phi0_deg, lam0_deg=lam0_deg,
+        samples_per_month=samples_per_month)
+    return {
+        "annual": monthly.mean(axis=0),
+        "monthly": monthly,
+        "month_boundaries_days": orbit.month_boundaries_days(),
+        "month_weights": np.asarray(orbit.month_weights(), dtype=float),
+    }
+
+
+def insolation_mesh_orbit(mesh, orbit: OrbitConfig, *,
+                          tidal_lock: bool = False,
+                          phi0_deg: float = 0.0, lam0_deg: float = 0.0,
+                          samples_per_month: int = 8) -> dict:
+    """Mesh-режим INSOLATION на орбитальной конфигурации.
+
+    Читает широты/долготы центров ячеек через `sampling.mesh_center_latlon(mesh)`.
+    """
+    from .sampling import mesh_center_latlon
+    lat, lon = mesh_center_latlon(mesh)
+    return insolation_cells_orbit(
+        lat, lon, orbit, tidal_lock=tidal_lock,
+        phi0_deg=phi0_deg, lam0_deg=lam0_deg,
+        samples_per_month=samples_per_month)
