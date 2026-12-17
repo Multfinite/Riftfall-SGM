@@ -17,3 +17,4 @@ tools/planet-gen/native/bin/
 __pycache__/
 *.py[cod]
 *.pyd
+out/
