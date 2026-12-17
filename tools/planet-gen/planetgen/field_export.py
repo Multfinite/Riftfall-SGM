@@ -141,6 +141,15 @@ FIELD_REGISTRY: list[dict] = [
      "source": "OCEAN", "scope": "always"},
     {"fieldId": "currents.kind", "kind": "scalar", "units": "code",
      "source": "OCEAN", "scope": "always"},
+    {"fieldId": "ice.sea_ice_fraction", "kind": "scalar", "units": "1",
+     "source": "ICE", "scope": "always"},
+    {"fieldId": "ice.thickness_m", "kind": "scalar", "units": "m",
+     "source": "ICE", "scope": "always"},
+    {"fieldId": "ice.bridge_mask", "kind": "scalar", "units": "code",
+     "source": "ICE", "scope": "always"},
+    *_month_entries("ice.sea_ice_fraction.month", "scalar", "1", "ICE"),
+    *_month_entries("ice.thickness_m.month", "scalar", "m", "ICE"),
+    *_month_entries("ice.bridge_mask.month", "scalar", "code", "ICE"),
     {"fieldId": "classify.biome_id", "kind": "scalar", "units": "code",
      "source": "CLASSIFY", "scope": "always"},
     {"fieldId": "classify.koppen", "kind": "scalar", "units": "code",
@@ -514,6 +523,46 @@ def _field_source(ctx: FieldContext, field_id: str) -> tuple[str, object]:
         return "scalar", np.asarray(climate["ocean"]["salinity_ppt"], dtype=float)
     if field_id == "currents.kind":
         return "scalar", np.asarray(climate["ocean"]["current_kind"], dtype=float)
+    # ── ICE ─────────────────────────────────────────────────────────────────
+    if field_id == "ice.sea_ice_fraction":
+        ice = climate.get("ice") if isinstance(climate.get("ice"), dict) else None
+        if not ice or ice.get("ice_fraction_annual") is None:
+            raise ValueError("field_export: ice.sea_ice_fraction annual недоступен "
+                             "(climate['ice'] отсутствует или ice_fraction_annual is None)")
+        return "scalar", np.asarray(ice["ice_fraction_annual"], dtype=float)
+    if field_id == "ice.thickness_m":
+        ice = climate.get("ice") if isinstance(climate.get("ice"), dict) else None
+        if not ice or ice.get("ice_thickness_annual") is None:
+            raise ValueError("field_export: ice.thickness_m annual недоступен "
+                             "(climate['ice'] отсутствует или ice_thickness_annual is None)")
+        return "scalar", np.asarray(ice["ice_thickness_annual"], dtype=float)
+    if field_id == "ice.bridge_mask":
+        ice = climate.get("ice") if isinstance(climate.get("ice"), dict) else None
+        if not ice or ice.get("ice_bridge_mask_annual") is None:
+            raise ValueError("field_export: ice.bridge_mask annual недоступен "
+                             "(climate['ice'] отсутствует или ice_bridge_mask_annual is None)")
+        return "scalar", np.asarray(ice["ice_bridge_mask_annual"])
+    if field_id.startswith("ice.sea_ice_fraction.month."):
+        ice = climate.get("ice") if isinstance(climate.get("ice"), dict) else None
+        arr = ice.get("ice_fraction") if ice else None
+        if arr is None:
+            raise ValueError("field_export: ice.sea_ice_fraction monthly недоступен "
+                             "(climate['ice'] отсутствует или ice_fraction is None)")
+        return "scalar", np.asarray(arr[ctx._month_index(field_id)])
+    if field_id.startswith("ice.thickness_m.month."):
+        ice = climate.get("ice") if isinstance(climate.get("ice"), dict) else None
+        arr = ice.get("ice_thickness_m") if ice else None
+        if arr is None:
+            raise ValueError("field_export: ice.thickness_m monthly недоступен "
+                             "(climate['ice'] отсутствует или ice_thickness_m is None)")
+        return "scalar", np.asarray(arr[ctx._month_index(field_id)])
+    if field_id.startswith("ice.bridge_mask.month."):
+        ice = climate.get("ice") if isinstance(climate.get("ice"), dict) else None
+        arr = ice.get("ice_bridge_mask") if ice else None
+        if arr is None:
+            raise ValueError("field_export: ice.bridge_mask monthly недоступен "
+                             "(climate['ice'] отсутствует или ice_bridge_mask is None)")
+        return "scalar", np.asarray(arr[ctx._month_index(field_id)])
     if field_id == "classify.biome_id":
         return "scalar", np.asarray(climate["classify"]["biome_id"], dtype=float)
     if field_id == "classify.koppen":
@@ -806,6 +855,19 @@ def _field_is_ready(ctx: FieldContext, field_id: str) -> bool:
         return isinstance(c.get("surface"), dict) and c["surface"].get("f_c") is not None
     if field_id == "surface.distance_to_coast_km":
         return isinstance(c.get("surface"), dict) and c["surface"].get("d_coast_km") is not None
+    ice = c.get("ice") if isinstance(c.get("ice"), dict) else None
+    if field_id == "ice.sea_ice_fraction":
+        return ice is not None and ice.get("ice_fraction_annual") is not None
+    if field_id == "ice.thickness_m":
+        return ice is not None and ice.get("ice_thickness_annual") is not None
+    if field_id == "ice.bridge_mask":
+        return ice is not None and ice.get("ice_bridge_mask_annual") is not None
+    if field_id.startswith("ice.sea_ice_fraction.month."):
+        return ice is not None and ice.get("ice_fraction") is not None
+    if field_id.startswith("ice.thickness_m.month."):
+        return ice is not None and ice.get("ice_thickness_m") is not None
+    if field_id.startswith("ice.bridge_mask.month."):
+        return ice is not None and ice.get("ice_bridge_mask") is not None
     return False
 
 
@@ -832,6 +894,23 @@ def _is_unavailable(ctx: FieldContext, field_id: str) -> bool:
         return "zeta_tau" not in ocean
     if _is_mesh_source(ctx) and field_id in ("wind.psi_annual", "currents.psi_annual"):
         return True
+    # ICE fields: unavailable when climate['ice'] missing or corresponding value None.
+    ice_prefixes = ("ice.sea_ice_fraction", "ice.thickness_m", "ice.bridge_mask")
+    is_ice = field_id in ice_prefixes or any(
+        field_id.startswith(p + ".month.") for p in ice_prefixes
+    )
+    if is_ice:
+        climate = ctx.climate or {}
+        ice = climate.get("ice") if isinstance(climate.get("ice"), dict) else None
+        if not ice:
+            return True
+        if field_id == "ice.sea_ice_fraction" or field_id.startswith("ice.sea_ice_fraction.month."):
+            key = "ice_fraction_annual" if field_id == "ice.sea_ice_fraction" else "ice_fraction"
+        elif field_id == "ice.thickness_m" or field_id.startswith("ice.thickness_m.month."):
+            key = "ice_thickness_annual" if field_id == "ice.thickness_m" else "ice_thickness_m"
+        else:
+            key = "ice_bridge_mask_annual" if field_id == "ice.bridge_mask" else "ice_bridge_mask"
+        return ice.get(key) is None
     return False
 
 
