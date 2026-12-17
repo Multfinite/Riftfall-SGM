@@ -197,6 +197,19 @@ G0 — утверждение плана владельцем → G1 — смы�
 - 2026-12-16, владелец: NanoGPT недоступен («NanoGPT всё, меняй модели»). T12 (`exec-b3`)
   переключён по HYAI-MOD-13 на `opencode-go/deepseek-v4.1-flash`; NanoGPT-пул из
   приоритетов исключён, fallback — `commandcode/deepseek-v4.1-flash`.
+- 2026-12-17, T13/V04/F02/A3 — экспорт векторной карты течений (задача владельца):
+  T13 (`exec-e`, `9280d92`): `currents_lines.py`, `maps/currents-lines.geojson` (streamlines
+  из годовых `ocean.u/v` + `current_kind`), overlay `currents.lines` (group climate,
+  order 380, line), `report.currentsLines`, CLI generate/export-only grid+polygon,
+  контракт `climate-map-format.md` §10 (v0.3.0), `test_currents_lines.py`.
+  Цвета: warm `#d62728`, cold `#1f4fd8`, neutral `#111111`; kind 0/суша/|V|<0.02 — пропуск.
+  V04 (`reviewer8`, `2a11bd0`): pass-with-fixes, 5 minor P3; F02 (`fixer3`, `1960dcd`):
+  все 5 minor закрыты (shape guard, export-only recovery current_kind, битый manifest →
+  ValueError без перезаписи, kind=0 вне веса, тесты), `test_currents_lines.py` 29 ok на
+  main; A3 (`auditor3`, `74f53c8`): PASS (тест 31 ok/0 fail, 73.5 с). Реальный
+  `--export-only` на `Q:\Temp\Multfinite\riftfall_export_1440_polygon` (132,3 с, rc=0):
+  `maps/currents-lines.geojson` 796 линий (warm 317, cold 335, neutral 144), 1 019 805 Б,
+  слой `currents.lines` в `maps/overlays.json` (11 слоёв), `report.currentsLines` записан.
 - 2026-12-17, A2 завершён (`auditor2`, `commandcode/beam-contributor:free`):
   `docs/audits/A2-general-audit.md` (`c8b47fe`) — вердикт **PASS**: критерии плана §1
   7/7, ворота V01→V02→V03(fail)→F01→V03R→F01R→V03R2→cf0cfd1→V03R3(PASS)→A1
