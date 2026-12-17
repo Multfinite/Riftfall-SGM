@@ -321,6 +321,24 @@ def _sample_bilinear(field: np.ndarray, dj: np.ndarray,
     return _sample_bilinear_precomputed(field, sampler)
 
 
+def _resolve_ice_fraction(ice, shape, name="ice_fraction"):
+    """Валидация `ice` против `shape` (скаляр или массив формы
+    `shape`); возвращает массив формы `shape` (значения clip(0, 1)) или
+    None. Вход не мутируется."""
+    if ice is None:
+        return None
+    arr = np.asarray(ice, dtype=float)
+    if arr.ndim == 0:
+        arr = np.full(shape, float(arr))
+    elif arr.shape != shape:
+        raise ValueError(f"{name}: форма {arr.shape}, "
+                         f"ожидается {shape}")
+    if not np.all(np.isfinite(arr)):
+        raise ValueError(f"{name}: содержит NaN/inf")
+    arr = np.array(arr, dtype=float)
+    return np.clip(arr, 0.0, 1.0)
+
+
 def moisture_budget(u: np.ndarray,
                     v: np.ndarray,
                     t_sfc: np.ndarray,
@@ -337,7 +355,9 @@ def moisture_budget(u: np.ndarray,
                     checkpoint_every: int = 0,
                     step_callback=None,
                     start_step: int = 0,
-                    initial_state: dict | None = None) -> dict:
+                    initial_state: dict | None = None,
+                    *,
+                    ice_fraction: float | np.ndarray | None = None) -> dict:
     """Стадия MOISTURE (§7.6): влага, осадки и испарение.
 
     Входы:
@@ -353,6 +373,10 @@ def moisture_budget(u: np.ndarray,
     - `dt_seconds` — шаг, с (решение 1 [Г]);
     - `w_max_mm` — верхняя граница W (решение 2 [Г]);
     - `convergence_k` — вес k_w члена сходимости (решение 3 [Г]).
+    - `ice_fraction` — необязательная доля морского льда (keyword-only,
+      скаляр или (ny, nx)); значения clip(0, 1). В локальном испарении
+      поток умножается на (1 - ice): ice=1 → испарение 0 над водой,
+      ice=0 → как без льда.
 
     Выход — словарь:
     - `w` — осаждаемая вода в конце прогона, мм;
@@ -391,6 +415,7 @@ def moisture_budget(u: np.ndarray,
     if water.shape != (ny, nx):
         raise ValueError(f"is_water: форма {water.shape} не совпадает с "
                          f"сеткой ({ny}, {nx})")
+    ice = _resolve_ice_fraction(ice_fraction, (ny, nx))
     lat = np.asarray(lat_deg, dtype=float)
     if lat.shape != (ny,):
         raise ValueError(f"lat_deg: форма {lat.shape} не совпадает с высотой "
@@ -466,7 +491,7 @@ def moisture_budget(u: np.ndarray,
             raise
         _nk = None
 
-    if _nk is not None:
+    if _nk is not None and ice is None:
         # Chunk by checkpoint_every to preserve step_callback/progress.
         cb_every = checkpoint_every if (checkpoint_every > 0 and step_callback is not None) else 0
         step_from = start_step
@@ -493,6 +518,9 @@ def moisture_budget(u: np.ndarray,
                     step_callback(step_to, steps)
             step_from = step_to
     else:
+        # Python-цикл этого модуля. Если `ice` задан, нативный шаг не
+        # знает об льде, поэтому при ice_fraction != None используется
+        # именно этот цикл (та же семантика).
         # Original python loop (fallback when native_kernels import fails).
         # D3: ���� ����ﭥ� - �।���᫨�� �������/��� bilinear ���� ࠧ.
         adv_sampler = _make_bilinear_sampler(
@@ -515,6 +543,8 @@ def moisture_budget(u: np.ndarray,
             conv = np.maximum(0.0, -divergence(w * u_in, w * v_in, dx_m, dy_m))
             p_conv = p_conv_th + convergence_k * conv
             e_rate = evaporation_rate(w, w_sat, water)
+            if ice is not None:
+                e_rate = e_rate * (1.0 - ice)
             w = w_adv + dt_seconds * (e_rate - p_ls - p_conv - oro_rate)
             # ���������� ���筨���/�⮪�� (��).
             p_ls_total += dt_seconds * p_ls
@@ -695,7 +725,8 @@ def orographic_rate_cells(mesh, u: np.ndarray, v: np.ndarray,
 def _moisture_slice_mesh(mesh, u_in, v_in, t_in, height_m, water, lat, lon,
                          *, pressure_pa, gravity, steps, dt_seconds,
                          w_max_mm, convergence_k, cfl_limit,
-                         flux: np.ndarray | None = None) -> dict:
+                         flux: np.ndarray | None = None,
+                         ice: np.ndarray | None = None) -> dict:
     """Один срез (годовой или месяц) стадии MOISTURE на ячейках меша."""
     from . import solver
 
@@ -720,6 +751,8 @@ def _moisture_slice_mesh(mesh, u_in, v_in, t_in, height_m, water, lat, lon,
         is_water = np.full(n, bool(is_water), dtype=bool)
     if is_water.shape != (n,):
         raise ValueError(f"is_water: форма {is_water.shape}, ожидается ({n},)")
+    if ice is not None and ice.shape != (n,):
+        raise ValueError(f"ice: форма {ice.shape}, ожидается ({n},)")
 
     ops = solver.mesh_graph(mesh)
     if ops.n_cells != n:
@@ -819,6 +852,8 @@ def _moisture_slice_mesh(mesh, u_in, v_in, t_in, height_m, water, lat, lon,
         conv = np.maximum(0.0, -div0)
         p_conv = p_conv_th + convergence_k * conv
         e_rate = evaporation_rate(w_sh, w_sat, is_water)
+        if ice is not None:
+            e_rate = e_rate * (1.0 - ice)
         source = dt_seconds * (e_rate - p_ls - p_conv - oro_rate)
         w_raw = w_sh + source
         # Финальный зажим шага в [0, W_max]; изменение — явный сток/источник.
@@ -920,7 +955,8 @@ def moisture_budget_cells(mesh, u: np.ndarray, v: np.ndarray,
                           w_max_mm: float = W_MAX_MM,
                           convergence_k: float = CONVERGENCE_K,
                           cfl_limit: float = CFL_LIMIT,
-                          flux: np.ndarray | None = None) -> dict:
+                          flux: np.ndarray | None = None,
+                          ice_fraction: float | np.ndarray | None = None) -> dict:
     """Стадия MOISTURE на ячейках `Mesh` (T08), один срез.
 
     Входы:
@@ -939,6 +975,10 @@ def moisture_budget_cells(mesh, u: np.ndarray, v: np.ndarray,
       `wind.thermal_wind_mesh`). Если не задан — поток строится из `u`, `v`
       касательной скоростью центров (`wind.cells_velocity` +
       `solver.velocity_to_flux`).
+
+    - `ice_fraction` — необязательная доля морского льда (keyword-only,
+      скаляр или `(N,)`); значения clip(0, 1). В локальном испарении
+      поток умножается на (1 - ice): ice=1 → испарение 0 над водой.
 
     Выход — словарь как у `moisture_budget` по ячейкам `(N,)` плюс
     диагностика mesh-переноса: `cfl_limit`, `cfl_max` (фактическое
@@ -961,6 +1001,7 @@ def moisture_budget_cells(mesh, u: np.ndarray, v: np.ndarray,
         raise ValueError(f"cfl_limit {cfl_limit}: ожидается 0 < cfl <= 1")
     n, lat, lon, areas = _mesh_cell_geometry_moisture(
         mesh, lat_deg=lat_deg, lon_deg=lon_deg)
+    ice = _resolve_ice_fraction(ice_fraction, (n,))
     u_in = np.asarray(u, dtype=float)
     v_in = np.asarray(v, dtype=float)
     t_in = np.asarray(t_sfc, dtype=float)
@@ -976,7 +1017,7 @@ def moisture_budget_cells(mesh, u: np.ndarray, v: np.ndarray,
         pressure_pa=float(pressure_pa), gravity=float(gravity),
         steps=int(steps), dt_seconds=float(dt_seconds),
         w_max_mm=float(w_max_mm), convergence_k=float(convergence_k),
-        cfl_limit=float(cfl_limit), flux=flux)
+        cfl_limit=float(cfl_limit), flux=flux, ice=ice)
 
 
 def moisture_budget_mesh(mesh, u: np.ndarray, v: np.ndarray,
@@ -994,7 +1035,9 @@ def moisture_budget_mesh(mesh, u: np.ndarray, v: np.ndarray,
                          dt_seconds: float = DT_DEFAULT_S,
                          w_max_mm: float = W_MAX_MM,
                          convergence_k: float = CONVERGENCE_K,
-                         cfl_limit: float = CFL_LIMIT) -> dict:
+                         cfl_limit: float = CFL_LIMIT,
+                         ice_fraction: float | np.ndarray | None = None,
+                         ice_fraction_month: float | np.ndarray | None = None) -> dict:
     """Явный mesh-режим MOISTURE: годовой срез и (опционально) 12 месяцев.
 
     Широты/долготы центров читаются `sampling.mesh_center_latlon`, площади
@@ -1015,9 +1058,17 @@ def moisture_budget_mesh(mesh, u: np.ndarray, v: np.ndarray,
     `flux` (`(E,)`) и `flux_month` (`(12, E)`) — необязательные готовые
     потоки на рёбрах (например, из `wind.thermal_wind_mesh`), знак «a → b»;
     если не заданы, поток строится из `u`, `v`.
+    - `ice_fraction` — необязательная доля морского льда (keyword-only,
+      скаляр или `(N,)`); значения clip(0, 1); используется для годового
+      среза и как значение по умолчанию для месяцев.
+    - `ice_fraction_month` — доля морского льда для месяцев `(12, N)`;
+      для месяца `m` берётся `ice_fraction_month[m]` (если задан),
+      иначе `ice_fraction`.
     """
     if t_month is None and flux_month is not None:
         raise ValueError("flux_month задан без t_month")
+    if t_month is None and ice_fraction_month is not None:
+        raise ValueError("ice_fraction_month задан без t_month")
     for name, arr in (("u_month", u_month), ("v_month", v_month)):
         if t_month is not None and arr is None:
             raise ValueError(
@@ -1027,11 +1078,18 @@ def moisture_budget_mesh(mesh, u: np.ndarray, v: np.ndarray,
             raise ValueError(
                 f"{name} задан без t_month (нужны t_month, u_month, v_month)")
     n, lat, lon, _areas = _mesh_cell_geometry_moisture(mesh)
+    ice = _resolve_ice_fraction(ice_fraction, (n,))
+    ice_month = None
+    if ice_fraction_month is not None:
+        ice_month = _resolve_ice_fraction(ice_fraction_month,
+                                           (MESH_MONTHS, n),
+                                           name="ice_fraction_month")
     out = moisture_budget_cells(
         mesh, u, v, t_sfc, height_m, is_water, lat, lon,
         pressure_pa=pressure_pa, gravity=gravity, steps=steps,
         dt_seconds=dt_seconds, w_max_mm=w_max_mm,
-        convergence_k=convergence_k, cfl_limit=cfl_limit, flux=flux)
+        convergence_k=convergence_k, cfl_limit=cfl_limit, flux=flux,
+        ice_fraction=ice)
     if t_month is None:
         return out
 
@@ -1072,7 +1130,8 @@ def moisture_budget_mesh(mesh, u: np.ndarray, v: np.ndarray,
             steps=steps, dt_seconds=dt_seconds, w_max_mm=w_max_mm,
             convergence_k=convergence_k, cfl_limit=cfl_limit,
             flux=(None if flux_month is None
-                  else np.asarray(flux_month, dtype=float)[m]))
+                  else np.asarray(flux_month, dtype=float)[m]),
+            ice_fraction=(ice if ice_month is None else ice_month[m]))
         for k in keys_copy:
             months[k][m] = r[k]
         for k in scalars:
