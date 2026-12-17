@@ -60,6 +60,7 @@ INSOLATION → ALBEDO → ENERGY_BALANCE → SURFACE_CORRECTIONS → WIND
 from __future__ import annotations
 
 import os
+from typing import Any
 
 import numpy as np
 
@@ -68,6 +69,7 @@ from ..orbit import OrbitConfig
 from . import albedo as _albedo
 from . import classify as _classify
 from . import ebalance as _ebalance
+from . import ice as _ice
 from . import insolation as _insolation
 from . import moisture as _moisture
 from . import ocean as _ocean
@@ -615,6 +617,51 @@ def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
         _pfail("surface", _e)
         raise
 
+    # 4c. ICE feedback (R1b): sea ice fields + optional albedo/ocean passes.
+    ice_cfg = _ice.SeaIceConfig.from_params(params)
+    ice_fields = _ice.sea_ice_fields(
+        surf["t_month"], water, ice_cfg,
+        month_days=float(orbit.period_days) / 12.0)
+
+    _ice_albedo_passes = int(getattr(params, "ice_albedo_passes", 1))
+    if ice_cfg.enabled and _ice_albedo_passes > 1:
+        _lat_flat_ice = np.repeat(lat, nx)
+        for _ice_pass in range(_ice_albedo_passes - 1):
+            _cloudiness_ice = (cloudiness_default if chain is None
+                               else chain[2]["cloudiness"])
+            alpha_ice = _albedo.albedo_grid(
+                t_current, water, land_albedo=land_albedo,
+                cloudiness=_cloudiness_ice, smooth=True,
+                ocean_albedo=ocean_albedo, ice_albedo=ice_albedo,
+                ice_fraction=ice_fields["ice_fraction_annual"])
+            t_current = _ebalance.energy_balance(
+                insol["annual"], alpha_ice, water, lat, radius=radius_m,
+                greenhouse_forcing=greenhouse_forcing,
+                steps=STEPS_ENERGY_BALANCE,
+                transport_b_w_m2_k=transport_b,
+                transport_d_w_m2_k=transport_d)
+            _season_ice = _ebalance.seasonal_energy_balance_cells(
+                np.asarray(t_current, dtype=float).ravel(),
+                np.asarray(insol["monthly"], dtype=float).reshape(12, -1),
+                np.asarray(alpha_ice, dtype=float).ravel(),
+                water.ravel(), _lat_flat_ice,
+                c_ocean=float(params.heat_capacity_ocean_j_m2_k),
+                c_land=float(params.heat_capacity_land_j_m2_k),
+                transport_b_w_m2_k=transport_b,
+                month_days=float(orbit.period_days) / 12.0)
+            _mon_surf_ice = _surface.surface_corrections_monthly_cells(
+                np.asarray(t_current, dtype=float).ravel(),
+                _season_ice["t_month"], height.ravel())
+            _tm_ice = np.clip(np.asarray(_mon_surf_ice["t_month"], dtype=float),
+                              -200.0, 200.0)
+            surf["t_month"] = np.asarray(_tm_ice).reshape(12, ny, nx)
+            surf["t_sfc"] = np.asarray(_mon_surf_ice["t_sfc"]).reshape(ny, nx)
+            surf["a_season"] = (0.5 * (surf["t_month"].max(axis=0)
+                                       - surf["t_month"].min(axis=0))).reshape(ny, nx)
+            ice_fields = _ice.sea_ice_fields(
+                surf["t_month"], water, ice_cfg,
+                month_days=float(orbit.period_days) / 12.0)
+
     # 5. WIND: годовой ветер по T_sfc (§7.5); ретроградность — знак u/v [Г].
     _t = _pst("wind")
     try:
@@ -663,6 +710,9 @@ def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
                     reporter.stage_step("climate.moisture", step=_moist_start, steps=STEPS_MOISTURE)
                 except Exception:
                     pass
+            _moist_kw: dict[str, Any] = {}
+            if ice_cfg.enabled:
+                _moist_kw["ice_fraction"] = ice_fields["ice_fraction_annual"]
             moist = _moisture.moisture_budget(
                 wind_out["u"], wind_out["v"], surf["t_sfc"], height, water, lat,
                 pressure_pa=p0_pa, gravity=gravity, radius=radius_m,
@@ -670,7 +720,8 @@ def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
                 checkpoint_every=checkpoint_every,
                 step_callback=_step_cb("moisture") if checkpoint_every > 0 else None,
                 start_step=_moist_start,
-                initial_state=_moist_state)
+                initial_state=_moist_state,
+                **_moist_kw)
             _save_sub_result("moisture", {"moist": moist})
         _notify_layer_ready("moisture", {"nx": nx, "ny": ny, "height_m": height, "is_water": water, "lat": lat,
                                          "insolation": insol, "surface": surf, "temperature_c": t_current,
@@ -699,6 +750,9 @@ def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
                     reporter.stage_step("climate.ocean", step=_ocean_start, steps=STEPS_OCEAN)
                 except Exception:
                     pass
+            _ocean_kw: dict[str, Any] = {}
+            if ice_cfg.enabled:
+                _ocean_kw["flow_mask"] = ice_fields["flow_mask_annual"]
             ocean_out = _ocean.ocean_circulation(
                 wind_out["u"], wind_out["v"], surf["t_sfc"], water, lat,
                 height_m=height, radius=radius_m, steps=STEPS_OCEAN,
@@ -706,7 +760,8 @@ def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
                 checkpoint_every=checkpoint_every,
                 step_callback=_step_cb("ocean") if checkpoint_every > 0 else None,
                 start_step=_ocean_start,
-                initial_state=_ocean_state)
+                initial_state=_ocean_state,
+                **_ocean_kw)
             _save_sub_result("ocean", {"ocean_out": ocean_out})
         _notify_layer_ready("ocean", {"nx": nx, "ny": ny, "height_m": height, "is_water": water, "lat": lat,
                                       "insolation": insol, "surface": surf, "temperature_c": t_current,
@@ -716,6 +771,22 @@ def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
     except Exception as _e:
         _pfail("ocean", _e)
         raise
+
+    # 7b. ICE-OCEAN passes: refresh ice fields from ocean SST when available.
+    _ice_ocean_passes = max(1, int(getattr(params, "ice_ocean_passes", 1)))
+    if ice_cfg.enabled:
+        for _ice_oc in range(_ice_ocean_passes):
+            _ice_source_t = surf["t_month"]
+            _sst = ocean_out.get("sst_month") if isinstance(ocean_out, dict) else None
+            if isinstance(_sst, np.ndarray) and _sst.shape == (12, ny, nx):
+                _ice_source_t = _sst
+            ice_fields = _ice.sea_ice_fields(
+                _ice_source_t, water, ice_cfg,
+                month_days=float(orbit.period_days) / 12.0)
+    else:
+        ice_fields = _ice.sea_ice_fields(
+            surf["t_month"], water, ice_cfg,
+            month_days=float(orbit.period_days) / 12.0)
 
     # 8. CLASSIFY: Кёппен/биомы по месячным T и P (§7.8); месячный P —
     #    климатология по весам e_s(T_month), решение 2 [Г].
@@ -806,6 +877,15 @@ def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
         "ocean": {"currentKinds": {int(k): int(np.count_nonzero(
             ocean_out["current_kind"] == k))
             for k in np.unique(ocean_out["current_kind"])}},
+        "seaIce": {
+            "enabled": bool(ice_cfg.enabled),
+            "albedoPasses": int(_ice_albedo_passes),
+            "oceanPasses": int(_ice_ocean_passes),
+            "iceFractionAnnualMax": float(np.max(ice_fields["ice_fraction_annual"])) if ice_fields else 0.0,
+            "iceThicknessAnnualMaxM": float(np.max(ice_fields["ice_thickness_annual"])) if ice_fields else 0.0,
+            "bridgeMaskAnnualCount": int(np.count_nonzero(ice_fields["ice_bridge_mask_annual"])) if ice_fields else 0,
+            "flowMaskAnnualCount": int(np.count_nonzero(ice_fields["flow_mask_annual"])) if ice_fields else 0,
+        },
         "thermalEquatorLat": float(cls["thermal_equator_lat"]),
         "koppenGroups": groups,
         "biomes": {str(_classify.biome_name(int(biome_id))):
@@ -823,6 +903,8 @@ def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
         "surface": surf, "wind": wind_out, "wind_month": wind_month,
         "moisture": moist, "ocean": ocean_out, "classify": cls,
         "precip_month": precip_month, "weather_model": model,
+        "ice": ice_fields,
+        "climate": {"orbit": orbit_diag, "ice": ice_fields},
     }
 
 
