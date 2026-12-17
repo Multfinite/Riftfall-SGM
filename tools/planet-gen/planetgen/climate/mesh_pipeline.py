@@ -31,6 +31,7 @@ from typing import Any, Mapping
 import numpy as np
 
 from . import albedo as _albedo
+from ..orbit import OrbitConfig
 from . import classify as _classify
 from . import ebalance as _ebalance
 from . import insolation as _insolation
@@ -256,7 +257,7 @@ def _config_block(params, *, radius_m: float, tilt: float, period_s: float,
         "starDistanceAU": float(params.star_distance_au),
         "tiltDeg": tilt,
         "periodSeconds": period_s,
-        "eccentricity": float(_pipeline_const("ECCENTRICITY_DEFAULT")),
+        "eccentricity": float(params.orbit_eccentricity),
         "greenhouseForcingWm2": float(greenhouse_forcing),
         "pressurePa": float(p0_pa),
         "gravityMs2": float(gravity),
@@ -617,6 +618,7 @@ def run_pipeline_mesh(params, field, seed: int, rng_algorithm: str = "pcg32",
         steps_ocean=steps_ocean, steps_map=steps)
     eff_belts, belts_source = _effective_belts(lat)
 
+    orbit = OrbitConfig.from_params(params)
     radius_m = float(params.planet_radius_km) * 1000.0
     tilt = float(params.rotation_axis_tilt_deg)
     period_s = float(params.rotation_period_seconds)
@@ -642,8 +644,7 @@ def run_pipeline_mesh(params, field, seed: int, rng_algorithm: str = "pcg32",
     greenhouse_forcing = float(getattr(
         params, "greenhouse_forcing_w_m2", _pl.GREENHOUSE_DEFAULT_WM2))
     s0_scale = float(getattr(params, "s0_scale", 1.0))
-    s0_wm2 = (_pl.SOLAR_CONSTANT_WM2 * float(params.star_luminosity_lsun)
-              / (float(params.star_distance_au) ** 2) * s0_scale)
+    s0_wm2 = float(orbit.solar_constant_wm2)
     s0_source = ("solar_constant_wm2 * star_luminosity_lsun / "
                  "star_distance_au^2 * s0_scale")
     config = _config_block(
@@ -666,10 +667,12 @@ def run_pipeline_mesh(params, field, seed: int, rng_algorithm: str = "pcg32",
         if isinstance(_ins, dict) and "annual" in _ins and "monthly" in _ins:
             insol = _ins
         else:
-            insol = _insolation.insolation_mesh(
-                mesh_obj, tilt, s0=s0_wm2, ecc=_pl.ECCENTRICITY_DEFAULT,
+            insol = _insolation.insolation_mesh_orbit(
+                mesh_obj, orbit,
                 tidal_lock=bool(params.rotation_tidal_lock),
-                phi0_deg=_pl.TIDAL_PHI0_DEG, lam0_deg=_pl.TIDAL_LAM0_DEG)
+                phi0_deg=_pl.TIDAL_PHI0_DEG,
+                lam0_deg=_pl.TIDAL_LAM0_DEG,
+                samples_per_month=8)
             _save_sub_result("insolation", insol)
         _notify_layer_ready("insolation", {
             **base_partial, "insolation": insol})
@@ -777,6 +780,31 @@ def run_pipeline_mesh(params, field, seed: int, rng_algorithm: str = "pcg32",
     except Exception as _e:
         _pfail("surface", _e)
         raise
+
+    # 4b. Сезонный цикл (орбита) на Mesh: monthly EBM + сезонная поверхность.
+    _cloudiness = (cloudiness_default if chain is None
+                   else chain[2]["cloudiness"])
+    _alpha_season = _albedo.albedo_mesh(
+        mesh_obj, t_current, water, land_albedo=land_albedo,
+        cloudiness=_cloudiness, smooth=True, ocean_albedo=ocean_albedo,
+        ice_albedo=ice_albedo)
+    _season = _ebalance.seasonal_energy_balance_mesh(
+        mesh_obj, t_current, insol["monthly"], _alpha_season, water,
+        c_ocean=float(params.heat_capacity_ocean_j_m2_k),
+        c_land=float(params.heat_capacity_land_j_m2_k),
+        transport_b_w_m2_k=transport_b,
+        month_days=float(orbit.period_days) / 12.0)
+    _surf_monthly = _surface.surface_corrections_monthly_mesh(
+        mesh_obj, t_current, _season["t_month"], height_cells)
+    # Численная безопасность downstream (classify/moisture): насыщающий пар
+    # переполняется при T < ~-248 C; ограничиваем месячный ход по абсолютной
+    # величине, сохраняя сезонную амплитуду и детерминизм.
+    _tm = np.clip(np.asarray(_surf_monthly["t_month"], dtype=float),
+                  -200.0, 200.0)
+    surf["t_month"] = np.asarray(_tm, dtype=float)
+    surf["t_sfc"] = _surf_monthly["t_sfc"]
+    surf["a_season"] = (0.5 * (_tm.max(axis=0) - _tm.min(axis=0)))
+
 
     # 5. WIND (годовой + 12 месяцев; ретроградность — знак u/v/flux [Г]).
     _wd_done = _sub_done("wind")
@@ -1040,12 +1068,26 @@ def run_pipeline_mesh(params, field, seed: int, rng_algorithm: str = "pcg32",
         },
     }
 
+    orbit_payload = {
+        "eccentricity": float(orbit.eccentricity),
+        "obliquityDeg": float(orbit.obliquity_deg),
+        "perihelionLongitudeDeg": float(orbit.perihelion_longitude_deg),
+        "periodDays": float(orbit.period_days),
+        "months": 12,
+        "monthBoundariesDays": [float(x) for x in orbit.month_boundaries_days()],
+        "monthWeights": [float(x) for x in orbit.month_weights()],
+        "solarConstantWm2": float(orbit.solar_constant_wm2),
+        "timeWeighted": True,
+    }
+    diagnostics["orbit"] = orbit_payload
+
     out = {
         "version": MESH_PIPELINE_VERSION,
         "mesh_mode": POLYGON_MODE,
         "grid": [int(nx), int(ny)],
         "config": config,
         "diagnostics": diagnostics,
+        "climate": {"orbit": orbit_payload},
         "mesh": mesh_obj,
         "n_cells": n,
         "n_edges": int(mesh_obj.n_edges),
