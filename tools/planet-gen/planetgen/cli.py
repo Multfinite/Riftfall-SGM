@@ -1239,6 +1239,28 @@ def dump_params(params: PlanetParams) -> int:
     return 0
 
 
+def _apply_set_args(parser: argparse.ArgumentParser, params: PlanetParams,
+                     items: list[str]) -> None:
+    """Применяет `--set ИМЯ=ЗНАЧЕНИЕ` к `params` (повторять можно).
+
+    Неверный формат (`--set без '='`) и неизвестный/битый параметр дают
+    `parser.error` (как и раньше); `plugin.*` идут в `plugin_overrides`.
+    """
+    for item in items:
+        name, separator, raw = item.partition("=")
+        if not separator:
+            parser.error(f"--set: ожидается ИМЯ=ЗНАЧЕНИЕ, получено {item!r}")
+        if name.strip().startswith("plugin."):
+            # Параметры плагинов идут отдельным списком: их имена не поля
+            # PlanetParams, но они должны попасть в плагин.
+            params.plugin_overrides.append(item)
+            continue
+        try:
+            params.set_field(name.strip(), raw)
+        except ValueError as error:
+            parser.error(str(error))
+
+
 def export_only(out_dir: Path, *, source_dir: Path, export_fields: str,
                  field_format: str, export_on_ready: bool = False,
                  currents_seed_step: float | None = None) -> int:
@@ -1521,7 +1543,14 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.dump_params:
-        return dump_params(PlanetParams())
+        params = PlanetParams()
+        _apply_set_args(parser, params, args.set)
+        try:
+            params.validate()
+        except ValueError as error:
+            print(f"ошибка параметров: {error}")
+            return 2
+        return dump_params(params)
     if args.export_only or args.from_cache:
         if not args.out:
             parser.error("для --export-only/--from-cache нужен --out")
@@ -1565,19 +1594,7 @@ def main(argv: list[str] | None = None) -> int:
         band_step_m=args.band_step,
         plugin_dir=args.plugins,
     )
-    for item in args.set:
-        name, separator, raw = item.partition("=")
-        if not separator:
-            parser.error(f"--set: ожидается ИМЯ=ЗНАЧЕНИЕ, получено {item!r}")
-        if name.strip().startswith("plugin."):
-            # Параметры плагинов идут отдельным списком: их имена не поля
-            # PlanetParams, но они должны попасть в плагин.
-            params.plugin_overrides.append(item)
-            continue
-        try:
-            params.set_field(name.strip(), raw)
-        except ValueError as error:
-            parser.error(str(error))
+    _apply_set_args(parser, params, args.set)
     try:
         params.validate()
     except ValueError as error:
