@@ -210,6 +210,18 @@ G0 — утверждение плана владельцем → G1 — смы�
   `--export-only` на `Q:\Temp\Multfinite\riftfall_export_1440_polygon` (132,3 с, rc=0):
   `maps/currents-lines.geojson` 796 линий (warm 317, cold 335, neutral 144), 1 019 805 Б,
   слой `currents.lines` в `maps/overlays.json` (11 слоёв), `report.currentsLines` записан.
+- 2026-12-17, T14/V05/F03/A4 — опция шага затравок и дефолт 25° для карты течений:
+  T14 (`exec-e2`, `430b6ec`): `--currents-seed-step DEG` (float>0/finite, default 25°),
+  seed_lon_step=seed_lat_step, generate+export-only для grid/polygon,
+  `report.currentsLines.params.seedSpacingDeg`/`seedStepDeg`, контракт §10 v0.4.0,
+  docs/testing; 7.5°=796 линий → 25°=77 (32 warm / 32 cold / 13 neutral).
+  V05 (`reviewer9`, `aea7895`): pass-with-fixes, 3 minor; F03 (`fixer4`, `ec889c4`):
+  3 minor закрыты (`_positive_finite_float`/`validate_seed_step_deg` unit-тесты,
+  контракт §10.4 исторические числа 7.5° vs актуальные 25°, export-only не меняет
+  state/fields); A4 (`auditor4`, `50b3171`): PASS (test_currents_lines rc=0,
+  49 ok, 49.3 с). Реальный `--export-only` 1440 (100,7 с, rc=0): `currents-lines.geojson`
+  77 линий (32/32/13), 103 347 Б, seedStepDeg=25.0; SVG обновлён
+  (`maps/currents-lines.svg`, 471 КБ; копия `Q:\Temp\Multfinite\currents-lines-1440.svg`).
 - 2026-12-17, A2 завершён (`auditor2`, `commandcode/beam-contributor:free`):
   `docs/audits/A2-general-audit.md` (`c8b47fe`) — вердикт **PASS**: критерии плана §1
   7/7, ворота V01→V02→V03(fail)→F01→V03R→F01R→V03R2→cf0cfd1→V03R3(PASS)→A1
