@@ -63,6 +63,26 @@ class PlanetParams:
     rotation_retrograde: bool = False
     rotation_tidal_lock: bool = False
 
+    # Орбита и сезоны (docs/design/orbit-seasons-sea-ice/README.md §4.1).
+    orbit_eccentricity: float = 0.0
+    orbit_perihelion_longitude_deg: float = 0.0
+    orbit_period_days: float = 365.25
+    heat_capacity_ocean_j_m2_k: float = 2.0e8
+    heat_capacity_land_j_m2_k: float = 5.0e6
+
+    # Морской лёд и ледовые барьеры (docs/design/orbit-seasons-sea-ice/README.md §4.2).
+    sea_ice_enabled: bool = True
+    sea_ice_freeze_temp_c: float = -1.9
+    sea_ice_growth_m_per_day_k: float = 0.003
+    sea_ice_melt_m_per_day_k: float = 0.010
+    sea_ice_max_thickness_m: float = 3.0
+    sea_ice_full_fraction_thickness_m: float = 0.5
+    ice_bridge_enabled: bool = True
+    ice_bridge_fraction_threshold: float = 0.9
+    ice_bridge_thickness_threshold_m: float = 0.5
+    ice_albedo_passes: int = 2
+    ice_ocean_passes: int = 2
+
     # Звезда и орбита [Г] (SW-0034, 25-26.11.2026): явные параметры.
     # Проектные дефолты планеты (не Земля): L=40 Lsun, a=2.5 AU, s0Scale=1.
     # S0 = SOLAR_CONSTANT * L/a^2 * s0_scale = 1361 * 6.4 = 8710.4 W/m^2.
@@ -481,6 +501,36 @@ class PlanetParams:
         if self.rim_power <= 0 or self.shade_min < 0 or self.shade_gain < 0:
             raise ValueError("освещение: rim_power > 0, остальные — неотрицательные")
 
+        # Орбита/сезоны/лёд (docs/design/orbit-seasons-sea-ice/README.md §4.1-4.2).
+        if not math.isfinite(self.orbit_eccentricity) or not (0.0 <= self.orbit_eccentricity < 0.95):
+            raise ValueError("orbit_eccentricity задаётся в [0, 0.95) конечным числом")
+        if not math.isfinite(self.orbit_perihelion_longitude_deg) or not (0.0 <= self.orbit_perihelion_longitude_deg < 360.0):
+            raise ValueError("orbit_perihelion_longitude_deg задаётся в [0, 360) конечным числом")
+        if not math.isfinite(self.orbit_period_days) or not (self.orbit_period_days > 0.0):
+            raise ValueError("orbit_period_days должен быть > 0 конечным числом")
+        if not math.isfinite(self.heat_capacity_ocean_j_m2_k) or not (self.heat_capacity_ocean_j_m2_k > 0.0):
+            raise ValueError("heat_capacity_ocean_j_m2_k должен быть > 0 конечным числом")
+        if not math.isfinite(self.heat_capacity_land_j_m2_k) or not (self.heat_capacity_land_j_m2_k > 0.0):
+            raise ValueError("heat_capacity_land_j_m2_k должен быть > 0 конечным числом")
+        if not math.isfinite(self.sea_ice_freeze_temp_c) or not (self.sea_ice_freeze_temp_c < 0.0):
+            raise ValueError("sea_ice_freeze_temp_c должен быть < 0 конечным числом")
+        if not math.isfinite(self.sea_ice_growth_m_per_day_k) or not (self.sea_ice_growth_m_per_day_k > 0.0):
+            raise ValueError("sea_ice_growth_m_per_day_k должен быть > 0 конечным числом")
+        if not math.isfinite(self.sea_ice_melt_m_per_day_k) or not (self.sea_ice_melt_m_per_day_k >= 0.0):
+            raise ValueError("sea_ice_melt_m_per_day_k должен быть >= 0 конечным числом")
+        if not math.isfinite(self.sea_ice_max_thickness_m) or not (self.sea_ice_max_thickness_m > 0.0):
+            raise ValueError("sea_ice_max_thickness_m должен быть > 0 конечным числом")
+        if not math.isfinite(self.sea_ice_full_fraction_thickness_m) or not (self.sea_ice_full_fraction_thickness_m > 0.0):
+            raise ValueError("sea_ice_full_fraction_thickness_m должен быть > 0 конечным числом")
+        if not math.isfinite(self.ice_bridge_fraction_threshold) or not (0.0 <= self.ice_bridge_fraction_threshold <= 1.0):
+            raise ValueError("ice_bridge_fraction_threshold задаётся в [0, 1] конечным числом")
+        if not math.isfinite(self.ice_bridge_thickness_threshold_m) or not (self.ice_bridge_thickness_threshold_m > 0.0):
+            raise ValueError("ice_bridge_thickness_threshold_m должен быть > 0 конечным числом")
+        if (not isinstance(self.ice_albedo_passes, int) or isinstance(self.ice_albedo_passes, bool)) or self.ice_albedo_passes < 1:
+            raise ValueError("ice_albedo_passes должен быть целым >= 1")
+        if (not isinstance(self.ice_ocean_passes, int) or isinstance(self.ice_ocean_passes, bool)) or self.ice_ocean_passes < 1:
+            raise ValueError("ice_ocean_passes должен быть целым >= 1")
+
     def omegas(self) -> list[float]:
         """Скорости в °/Myr по модулю; знак назначается генератором."""
         if self.omega_explicit:
@@ -567,6 +617,9 @@ class PlanetParams:
                 "axisAzimuthDeg": self.rotation_axis_azimuth_deg,
                 "retrograde": self.rotation_retrograde,
                 "tidalLock": self.rotation_tidal_lock,
+                "orbitEccentricity": self.orbit_eccentricity,
+                "orbitPerihelionLongitudeDeg": self.orbit_perihelion_longitude_deg,
+                "orbitPeriodDays": self.orbit_period_days,
             },
             "star": {
                 "distanceAU": self.star_distance_au,
@@ -586,6 +639,19 @@ class PlanetParams:
                 "transportBWm2K": self.transport_b_w_m2_k,
                 "p0HPa": self.p0_hpa,
                 "greenhouseForcingWm2": self.greenhouse_forcing_w_m2,
+                "heatCapacityOceanJM2K": self.heat_capacity_ocean_j_m2_k,
+                "heatCapacityLandJM2K": self.heat_capacity_land_j_m2_k,
+                "seaIceEnabled": self.sea_ice_enabled,
+                "seaIceFreezeTempC": self.sea_ice_freeze_temp_c,
+                "seaIceGrowthMPerDayK": self.sea_ice_growth_m_per_day_k,
+                "seaIceMeltMPerDayK": self.sea_ice_melt_m_per_day_k,
+                "seaIceMaxThicknessM": self.sea_ice_max_thickness_m,
+                "seaIceFullFractionThicknessM": self.sea_ice_full_fraction_thickness_m,
+                "iceBridgeEnabled": self.ice_bridge_enabled,
+                "iceBridgeFractionThreshold": self.ice_bridge_fraction_threshold,
+                "iceBridgeThicknessThresholdM": self.ice_bridge_thickness_threshold_m,
+                "iceAlbedoPasses": self.ice_albedo_passes,
+                "iceOceanPasses": self.ice_ocean_passes,
             },
             "shelfWidthDeg": self.shelf_width_deg,
             "crustBlendDeg": self.crust_blend_deg,
