@@ -541,3 +541,179 @@ def energy_balance_mesh(mesh, annual_flux, alpha, is_water, *,
         transport_d_w_m2_k=transport_d_w_m2_k,
         checkpoint_every=checkpoint_every, step_callback=step_callback,
         start_step=start_step, initial_state=initial_state)
+
+
+# ── сезонная линейная надстройка EBM (P8, §5.2 дизайна) ─────────────────────
+
+
+def _seasonal_vector(value, n: int, name: str) -> np.ndarray:
+    """Скаляр или поле `(N,)` → `float64 (N,)` с проверкой конечности."""
+    arr = np.asarray(value, dtype=float)
+    if arr.ndim == 0:
+        arr = np.full(n, float(arr), dtype=float)
+    if arr.shape != (n,):
+        raise ValueError(f"{name}: ожидается форма ({n},) или скаляр, "
+                         f"получено {arr.shape}")
+    if not np.all(np.isfinite(arr)):
+        raise ValueError(f"{name}: содержит NaN/inf")
+    return arr
+
+
+def _seasonal_bool(value, n: int, name: str) -> np.ndarray:
+    """Скаляр или поле `(N,)` → `bool (N,)`."""
+    arr = np.asarray(value, dtype=bool)
+    if arr.ndim == 0:
+        arr = np.full(n, bool(arr), dtype=bool)
+    if arr.shape != (n,):
+        raise ValueError(f"{name}: ожидается форма ({n},) или скаляр, "
+                         f"получено {arr.shape}")
+    return arr
+
+
+def _seasonal_alpha(value, n: int) -> np.ndarray:
+    """Альбедо: скаляр, `(N,)` или `(12, N)` → `float64 (12, N)`."""
+    arr = np.asarray(value, dtype=float)
+    if arr.ndim == 0:
+        arr = np.full((12, n), float(arr), dtype=float)
+    elif arr.shape == (n,):
+        arr = np.broadcast_to(arr[None, :], (12, n)).copy()
+    elif arr.shape == (12, n):
+        arr = np.array(arr, dtype=float)
+    else:
+        raise ValueError(
+            f"alpha_month: ожидается скаляр, ({n},) или (12, {n}), "
+            f"получено {arr.shape}")
+    if not np.all(np.isfinite(arr)):
+        raise ValueError("alpha_month: содержит NaN/inf")
+    return arr
+
+
+def seasonal_energy_balance_cells(t_annual, flux_month, alpha_month, is_water,
+                                  lat_deg, *, c_ocean, c_land,
+                                  transport_b_w_m2_k,
+                                  month_days=365.25 / 12.0,
+                                  cycles: int = 2) -> dict:
+    """Сезонная линейная надстройка EBM по ячейкам `(N,)`.
+
+    Входы:
+    - `t_annual` — годовая температура, °C, `(N,)`;
+    - `flux_month` — месячный форсинг инсоляции, Вт/м², `(12, N)`;
+    - `alpha_month` — альбедо: скаляр, `(N,)` или `(12, N)`, 0…1;
+    - `is_water` — маска воды, bool, скаляр или `(N,)`;
+    - `lat_deg` — широты центров ячеек, градусы `(N,)`, `[-90, 90]`;
+    - `c_ocean`, `c_land` — теплоёмкости, Дж/(м²·К), > 0;
+    - `transport_b_w_m2_k` — чувствительность OLR/релаксации, Вт/(м²·К), > 0;
+    - `month_days` — длина месяца в сутках, > 0;
+    - `cycles` — число годовых циклов релаксации, целое >= 1.
+
+    Расчёт (детерминированный, линейная аномалия от годового среднего):
+    `F_abs = max(0, flux_month * (1 - clip(alpha_month,0,1)))`,
+    `dF = F_abs - mean(F_abs, axis=0)`,
+    `C = where(is_water, c_ocean, c_land)`,
+    неявный Эйлер `T_new = (C/dt * T_prev + dF[m]) / (C/dt + B)` с
+    `dt = month_days*86400`, повтор `cycles` циклов (старт с 0),
+    берутся последние 12 месяцев.
+
+    Возврат dict: `t_month` (12,N), `t_anomaly_month` (12,N), `a_season` (N,).
+    Входы не мутируются.
+    """
+    lat = np.asarray(lat_deg, dtype=float)
+    if lat.ndim != 1 or lat.size == 0:
+        raise ValueError(f"lat_deg: ожидается непустой одномерный массив (N,), "
+                         f"получено {lat.shape}")
+    if not np.all(np.isfinite(lat)):
+        raise ValueError("lat_deg: содержит NaN/inf")
+    if float(lat.min()) < -90.0 or float(lat.max()) > 90.0:
+        raise ValueError(f"lat_deg: широты вне [-90, 90]: "
+                         f"[{float(lat.min())}, {float(lat.max())}]")
+    n = int(lat.size)
+
+    t_ann = _seasonal_vector(t_annual, n, "t_annual")
+    flux = np.asarray(flux_month, dtype=float)
+    if flux.shape != (12, n):
+        raise ValueError(f"flux_month: ожидается форма (12, {n}), получено {flux.shape}")
+    if not np.all(np.isfinite(flux)):
+        raise ValueError("flux_month: содержит NaN/inf")
+
+    alpha = _seasonal_alpha(alpha_month, n)
+    water = _seasonal_bool(is_water, n, "is_water")
+
+    for name, val in (("c_ocean", c_ocean), ("c_land", c_land),
+                      ("transport_b_w_m2_k", transport_b_w_m2_k),
+                      ("month_days", month_days)):
+        if not (np.isfinite(val) and float(val) > 0.0):
+            raise ValueError(f"{name}: ожидается конечное > 0, получено {val!r}")
+    c_ocean = float(c_ocean)
+    c_land = float(c_land)
+    b_coeff = float(transport_b_w_m2_k)
+    month_days = float(month_days)
+
+    try:
+        cycles_i = int(cycles)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"cycles: ожидается целое >= 1, получено {cycles!r}") from exc
+    if cycles_i != cycles or isinstance(cycles, bool) or cycles_i < 1:
+        raise ValueError(f"cycles: ожидается целое >= 1, получено {cycles!r}")
+
+    # Форсинг: поглощённый поток, неотрицательный.
+    alpha_clipped = np.clip(alpha, 0.0, 1.0)
+    f_abs = np.maximum(0.0, flux * (1.0 - alpha_clipped))
+    f_mean = np.mean(f_abs, axis=0)
+    d_f = f_abs - f_mean[None, :]
+
+    c = np.where(water, c_ocean, c_land).astype(float)
+    dt_s = month_days * 86400.0
+    c_over_dt = c / dt_s
+    denom = c_over_dt + b_coeff
+
+    t_prev = np.zeros(n, dtype=float)
+    t_anom = np.zeros((12, n), dtype=float)
+    for _cycle in range(cycles_i):
+        for m in range(12):
+            t_prev = (c_over_dt * t_prev + d_f[m]) / denom
+            if _cycle == cycles_i - 1:
+                t_anom[m] = t_prev
+
+    t_month = t_ann[None, :] + t_anom
+    a_season = 0.5 * (np.max(t_month, axis=0) - np.min(t_month, axis=0))
+    return {
+        "t_month": np.asarray(t_month, dtype=float),
+        "t_anomaly_month": np.asarray(t_anom, dtype=float),
+        "a_season": np.asarray(a_season, dtype=float),
+    }
+
+
+def seasonal_energy_balance_mesh(mesh, t_annual, flux_month, alpha_month,
+                                 is_water, *, c_ocean, c_land,
+                                 transport_b_w_m2_k,
+                                 month_days=365.25 / 12.0,
+                                 cycles: int = 2) -> dict:
+    """Mesh-обёртка сезонной линейной надстройки EBM.
+
+    Широты центров читаются `sampling.mesh_center_latlon(mesh)`. Проверяет
+    соответствие числа ячеек `N` и форм входов; возвращает тот же dict, что
+    `seasonal_energy_balance_cells`.
+    """
+    from .sampling import mesh_center_latlon
+    cells = getattr(mesh, "cells", None)
+    if cells is None:
+        raise ValueError("mesh: отсутствует атрибут cells")
+    n = len(cells)
+    if n == 0:
+        raise ValueError("mesh: список ячеек пуст")
+    lat, _lon = mesh_center_latlon(mesh)
+    lat = np.asarray(lat, dtype=float)
+    if lat.shape != (n,):
+        raise ValueError(f"mesh: широты центров имеют форму {lat.shape}, ожидается ({n},)")
+    # Базовая проверка форм входов относительно N меша (до вызова cells).
+    t_arr = np.asarray(t_annual, dtype=float)
+    if t_arr.shape != (n,):
+        raise ValueError(f"t_annual: ожидается форма ({n},), получено {t_arr.shape}")
+    flux = np.asarray(flux_month, dtype=float)
+    if flux.shape != (12, n):
+        raise ValueError(f"flux_month: ожидается форма (12, {n}), получено {flux.shape}")
+    return seasonal_energy_balance_cells(
+        t_annual, flux_month, alpha_month, is_water, lat,
+        c_ocean=c_ocean, c_land=c_land,
+        transport_b_w_m2_k=transport_b_w_m2_k,
+        month_days=month_days, cycles=cycles)
