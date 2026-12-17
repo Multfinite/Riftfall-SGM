@@ -441,6 +441,32 @@ def test_seed_step_option() -> None:
     check("(б/T14) currents_lines_collection отклоняет шаг затравок "
           "0/отр./NaN/inf", bad_coll)
 
+    # прямые unit-проверки валидаторов (V05/F03): конечность и > 0.
+    # Отдельно от argparse: argparse не передаёт "-inf" в тип (считает
+    # отсутствующим значением опции), поэтому валидатор проверяем напрямую.
+    bad_direct = True
+    for bad in (0, -5, float("nan"), float("inf"), float("-inf"), "abc"):
+        try:
+            _cli._positive_finite_float(bad)
+        except (SystemExit, Exception) as err:
+            # argparse.ArgumentTypeError наследуется от Exception (не ValueError)
+            if not isinstance(err, (_cli.argparse.ArgumentTypeError, ValueError)):
+                bad_direct = False
+        else:
+            bad_direct = False
+    check("(б/T14,F03) _positive_finite_float отклоняет 0/-5/nan/inf/-inf/abc",
+          bad_direct)
+    bad_direct_v = True
+    for bad in (0, -5, float("nan"), float("inf"), float("-inf"), "abc", "-inf"):
+        try:
+            cl.validate_seed_step_deg(bad)
+        except ValueError:
+            pass
+        else:
+            bad_direct_v = False
+    check("(б/T14,F03) validate_seed_step_deg отклоняет 0/-5/nan/inf/-inf/abc/'-inf'",
+          bad_direct_v)
+
     # программные входы generate/export_only: ValueError до тяжёлой работы
     bad_gen = True
     bad_exp = True
@@ -469,7 +495,10 @@ def test_seed_step_option() -> None:
     check("(в/T14) export_only отклоняет невалидный currents_seed_step "
           "(ValueError до чтения кэша)", bad_exp)
 
-    # CLI argparse: невалидные значения → rc 2 с понятным текстом
+    # CLI argparse: невалидные значения → rc 2 с понятным текстом.
+    # Примечание: "-inf" argparse трактует как отсутствующее значение опции
+    # (rc 2, "expected one argument"), а не как значение для валидатора;
+    # прямой вызов валидатора на "-inf" покрыт выше.
     import contextlib
     import io
     bad_arg = True
@@ -484,12 +513,29 @@ def test_seed_step_option() -> None:
                                "--currents-seed-step", raw])
             except SystemExit as exc:
                 code = exc.code
-            if code != 2 or "--currents-seed-step" not in err.getvalue():
+            msg = err.getvalue()
+            if code != 2 or "--currents-seed-step" not in msg:
                 bad_arg = False
-                details.append(f"{raw}: code={code} "
-                               f"err={err.getvalue()[:80]!r}")
-    check("(в/T14) CLI --currents-seed-step: 0/-/NaN/inf/нечисло → "
-          "ошибка argparse (rc 2)", bad_arg, "; ".join(details))
+                details.append(f"{raw}: code={code} err={msg[:120]!r}")
+            # Для "-inf" argparse режет раньше валидатора (expected one argument).
+            # Для нечисла валидатор сообщает "ожидается число..."; для числовых
+            # невалидных — "конечное число > 0". Прямой вызов валидатора на
+            # "-inf"/"abc" покрыт выше.
+            if raw == "-inf":
+                if "expected one argument" not in msg:
+                    bad_arg = False
+                    details.append(f"{raw}: ожидался argparse expected one argument: {msg[:120]!r}")
+            elif raw == "abc":
+                if "ожидается число" not in msg:
+                    bad_arg = False
+                    details.append(f"{raw}: нет сообщения валидатора: {msg[:120]!r}")
+            else:
+                if "конечное число > 0" not in msg:
+                    bad_arg = False
+                    details.append(f"{raw}: нет сообщения валидатора: {msg[:120]!r}")
+    check("(в/T14) CLI --currents-seed-step: 0/-/NaN/inf/нечисло → rc 2 "
+          "(валидатор; -inf — argparse expected one argument)", bad_arg,
+          "; ".join(details))
 
     # CLI main пробрасывает опцию в generate (подменяем generate-заглушкой)
     class _Stop(Exception):
@@ -633,6 +679,38 @@ def test_cli_polygon_and_export() -> None:
           and block30.get("features", 0) < block.get("features", 0)
           and target30.read_bytes() != target.read_bytes(),
           f"30={block30.get('features')} 25={block.get('features')}")
+    # V05/F03: export-only со сменой шага меняет только currents-lines/overlays;
+    # state/fields не затрагиваются (контракт §10.3).
+    state15 = (out15 / "state.t000000.json").read_bytes()
+    state30 = (out30 / "state.t000000.json").read_bytes()
+    ov15 = json.loads((out15 / "maps" / "overlays.json")
+                      .read_text(encoding="utf-8"))
+    ov30 = json.loads((out30 / "maps" / "overlays.json")
+                      .read_text(encoding="utf-8"))
+    def _ov_non_currents(manifest):
+        return [item for item in manifest.get("layers", [])
+                if item.get("id") != "currents.lines"]
+    check("(в/T14,F03) export-only step=15/30: state.t000000.json "
+          "побайтово одинаков (физика/state не меняются)",
+          rc15 == 0 and rc30 == 0 and bool(state15) and state15 == state30)
+    check("(в/T14,F03) export-only step=15/30: fields/fieldsSkipped "
+          "одинаковы и пусты (--export-fields none, state не меняется)",
+          rep15.get("fields") == rep30.get("fields") == []
+          and (rep15.get("fieldsSkipped") or []) == (rep30.get("fieldsSkipped") or []) == [])
+    check("(в/T14,F03) export-only step=15/30: run-manifest fields/state "
+          "совпадают (карта течений не трогает экспорт полей/state)",
+          json.loads((out15 / "run-manifest.json").read_text(encoding="utf-8")).get("fields")
+          == json.loads((out30 / "run-manifest.json").read_text(encoding="utf-8")).get("fields")
+          == []
+          and json.loads((out15 / "run-manifest.json").read_text(encoding="utf-8")).get("state")
+          == json.loads((out30 / "run-manifest.json").read_text(encoding="utf-8")).get("state"))
+    check("(в/T14,F03) export-only step=15/30: overlays отличаются только "
+          "записью currents.lines (прочие слои не меняются)",
+          _ov_non_currents(ov15) == _ov_non_currents(ov30)
+          and (out15 / "maps" / "overlays.json").read_bytes()
+          != (out30 / "maps" / "overlays.json").read_bytes(),
+          f"non-currents-15={len(_ov_non_currents(ov15))} "
+          f"non-currents-30={len(_ov_non_currents(ov30))}")
     out15b = Path(tempfile.mkdtemp(prefix="t13-currents-exp15b-")) / "planet"
     rc15b = _cli.export_only(out15b, source_dir=tmp, export_fields="none",
                              field_format="json", currents_seed_step=15.0)
