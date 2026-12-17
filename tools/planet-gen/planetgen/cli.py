@@ -372,6 +372,117 @@ def climate_months_block() -> dict:
     """Месяцы климата [А] (SW-0034): астрономические секторы + календарь."""
     return {"months": dict(CLIMATE_MONTHS)}
 
+
+# ── отчёт орбиты и морского льда (контракты planet.orbit/1, planet.sea-ice/1) ─
+
+SEA_ICE_REPORT_SCHEMA = "planet.sea-ice/1"
+SEA_ICE_REPORT_MONTHS = 12
+_ORBIT_REPORT_FIELDS = (
+    "eccentricity", "obliquityDeg", "perihelionLongitudeDeg", "periodDays",
+    "months", "monthBoundariesDays", "monthWeights", "solarConstantWm2",
+    "timeWeighted",
+)
+_SEA_ICE_REPORT_PARAMS = (
+    "sea_ice_enabled", "sea_ice_freeze_temp_c", "sea_ice_growth_m_per_day_k",
+    "sea_ice_melt_m_per_day_k", "sea_ice_max_thickness_m",
+    "sea_ice_full_fraction_thickness_m", "ice_bridge_enabled",
+    "ice_bridge_fraction_threshold", "ice_bridge_thickness_threshold_m",
+    "ice_albedo_passes", "ice_ocean_passes", "ice_albedo",
+)
+ORBIT_REPORT_MISSING_REASON = (
+    "climate.orbit отсутствует (старый кэш/артефакт или --export-only без "
+    "орбитальных полей)")
+SEA_ICE_REPORT_MISSING_REASON = (
+    "climate.ice отсутствует (старый кэш/артефакт или --export-only без "
+    "полей морского льда)")
+
+
+def _report_json_native(value):
+    """numpy-значения → встроенные типы JSON (рекурсивно по контейнерам)."""
+    import numpy as np
+
+    if isinstance(value, np.ndarray):
+        return [_report_json_native(item) for item in value.tolist()]
+    if isinstance(value, np.generic):
+        return value.item()
+    if isinstance(value, dict):
+        return {str(key): _report_json_native(item)
+                for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_report_json_native(item) for item in value]
+    return value
+
+
+def _ice_field_summary(value) -> dict:
+    """Краткая сводка поля льда для report.seaIce.fields: форма/тип/счётчики."""
+    import numpy as np
+
+    arr = np.asarray(value)
+    summary: dict = {
+        "shape": [int(size) for size in arr.shape],
+        "dtype": str(arr.dtype),
+        "size": int(arr.size),
+    }
+    if arr.size and arr.dtype.kind in "biuf":
+        summary["min"] = float(arr.min())
+        summary["max"] = float(arr.max())
+        summary["nonzero"] = int(np.count_nonzero(arr))
+    return summary
+
+
+def orbit_ice_report_blocks(climate, params) -> tuple[dict | None, dict | None]:
+    """report.orbit (planet.orbit/1) и report.seaIce (planet.sea-ice/1).
+
+    Берёт готовые `climate["orbit"]`/`climate["ice"]` (R1a/R1b/R2a/R2b) без
+    пересчёта. Если их нет (старый кэш, --export-only без льда) — `None`:
+    фальшивые поля не выдумываются.
+    """
+    source = climate if isinstance(climate, dict) else {}
+    orbit = source.get("orbit")
+    orbit_block = None
+    if isinstance(orbit, dict) and orbit:
+        native = _report_json_native(orbit)
+        orbit_block = {key: native[key] for key in _ORBIT_REPORT_FIELDS
+                       if key in native}
+        # Будущие поля контракта сохраняются как есть, а не отбрасываются.
+        for key, value in native.items():
+            orbit_block.setdefault(key, value)
+    ice = source.get("ice")
+    sea_ice_block = None
+    if isinstance(ice, dict) and ice:
+        sea_ice_block = {
+            "schema": SEA_ICE_REPORT_SCHEMA,
+            "months": SEA_ICE_REPORT_MONTHS,
+            "fields": {str(name): _ice_field_summary(value)
+                       for name, value in ice.items()},
+            "params": {
+                name: _report_json_native(getattr(params, name))
+                for name in _SEA_ICE_REPORT_PARAMS if hasattr(params, name)
+            },
+        }
+    return orbit_block, sea_ice_block
+
+
+def fill_orbit_ice_report(report: dict, climate, params) -> None:
+    """Добавляет report.orbit/report.seaIce; при отсутствии источника — null+причина.
+
+    Существующие блоки report (например, перенесённые из исходного
+    report.json при --export-only) не затираются пустотой.
+    """
+    orbit_block, sea_ice_block = orbit_ice_report_blocks(climate, params)
+    if orbit_block is not None:
+        report["orbit"] = orbit_block
+        report.pop("orbitUnavailableReason", None)
+    elif "orbit" not in report:
+        report["orbit"] = None
+        report["orbitUnavailableReason"] = ORBIT_REPORT_MISSING_REASON
+    if sea_ice_block is not None:
+        report["seaIce"] = sea_ice_block
+        report.pop("seaIceUnavailableReason", None)
+    elif "seaIce" not in report:
+        report["seaIce"] = None
+        report["seaIceUnavailableReason"] = SEA_ICE_REPORT_MISSING_REASON
+
 def _pipeline_stage_weights() -> dict[str, float]:
     # Coarse weights; used only for percent display.
     return {"source": 8.0, "relief": 16.0, "climate": 60.0, "artifacts": 10.0, "finalize": 6.0}
@@ -1029,6 +1140,9 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
         report["temperatureField"] = temp_block
         report["climate"] = climate_months_block()
         report["climatePipeline"] = climate["diagnostics"]
+        # R3: planet.orbit/1 и planet.sea-ice/1 в report.json из готовых
+        # climate["orbit"]/climate["ice"] (без пересчёта; старые кэши — null+причина).
+        fill_orbit_ice_report(report, climate_outputs, params)
         if climate.get("mesh_mode") == "polygon":
             _md = climate["diagnostics"].get("mesh", {})
             report["climateMesh"] = {
@@ -1313,9 +1427,13 @@ def export_only(out_dir: Path, *, source_dir: Path, export_fields: str,
     src_report = src.get("report")
     if isinstance(src_report, dict):
         for key in ("climate", "climatePipeline", "grid", "width", "height",
-                    "landFraction", "coverage", "relief", "water"):
+                    "landFraction", "coverage", "relief", "water",
+                    "orbit", "seaIce"):
             if key in src_report and key not in report:
                 report[key] = src_report[key]
+    # R3: блоки отчёта из загруженного climate (если он их несёт); иначе
+    # сохраняется перенесённый блок или пишется null+причина, но не падение.
+    fill_orbit_ice_report(report, climate, params)
 
     # GEN-0 / C0: state t=0 + budget report можно собрать из cache без пересчёта.
     # Строим state ДО экспорта срезов и передаём его в FieldContext (W2-GEN).

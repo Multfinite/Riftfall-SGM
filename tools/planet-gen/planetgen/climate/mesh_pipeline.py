@@ -1285,6 +1285,27 @@ def mesh_map_report(mesh_out: dict, params=None) -> dict:
     wind_month = mesh_out["wind_month"]
     precip_month = proj(mesh_out["precip_month"])
     diagnostics = mesh_out["diagnostics"]
+    # R3: проброс report-полей орбиты и морского льда в скомпилированный
+    # report_view (его получают state_export/field_export/export-only).
+    # Поля проецируются nearest-center на сетку источника и переформовываются
+    # в grid-форму контрактов planet.sea-ice/1: (12, ny, nx)/(ny, nx).
+    _climate_raw = (mesh_out.get("climate")
+                    if isinstance(mesh_out.get("climate"), dict) else {})
+    _orbit_view = _climate_raw.get("orbit")
+    _ice_view = _climate_raw.get("ice")
+    _ice_grid: dict[str, Any] | None = None
+    if isinstance(_ice_view, dict) and _ice_view:
+        _ice_grid = {}
+        for _key, _value in _ice_view.items():
+            if isinstance(_value, np.ndarray):
+                if _value.ndim == 1 and _value.shape[0] == n:
+                    _ice_grid[_key] = proj(_value).reshape(ny, nx)
+                elif _value.ndim == 2 and _value.shape[1] == n:
+                    _ice_grid[_key] = proj(_value).reshape(_value.shape[0], ny, nx)
+                else:
+                    _ice_grid[_key] = _value
+            else:
+                _ice_grid[_key] = _value
     report_view = {
         "version": mesh_out.get("version", 1),
         "mesh_mode": POLYGON_MODE,
@@ -1304,6 +1325,8 @@ def mesh_map_report(mesh_out: dict, params=None) -> dict:
         },
         "config": dict(mesh_out["config"]),
         "diagnostics": diagnostics,
+        **({"orbit": _orbit_view} if isinstance(_orbit_view, dict) else {}),
+        **({"ice": _ice_grid} if _ice_grid else {}),
         "grid": [int(nx), int(ny)],
         "lat": lat_c,
         "lon": lon_c,
