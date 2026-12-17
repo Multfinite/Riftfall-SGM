@@ -1244,6 +1244,53 @@ def _prepare_mesh_ocean_context(mesh, is_water, lat_deg=None,
     return _MeshOceanContext(mesh, lat, lon, areas, water)
 
 
+def _normalize_flow_mask(flow_mask, n: int) -> np.ndarray | None:
+    """Годовая маска проходимости течений → новый bool-массив `(N,)` или None.
+
+    Принимает bool/uint8/числовой массив `(N,)` или скаляр (broadcast);
+    ``None`` возвращается как ``None`` (прежнее поведение). Вход не
+    изменяется. NaN/inf и неверные формы → ``ValueError``.
+    """
+    if flow_mask is None:
+        return None
+    arr = np.asarray(flow_mask)
+    if arr.dtype.kind not in "biuf":
+        raise ValueError(
+            f"flow_mask: ожидается bool/uint8 (N,) или скаляр, "
+            f"получен dtype {arr.dtype}")
+    if arr.ndim == 0:
+        arr = np.full(n, arr.item())
+    if arr.shape != (n,):
+        raise ValueError(
+            f"flow_mask: форма {arr.shape}, ожидается ({n},) или скаляр")
+    if arr.dtype.kind == "f" and not np.all(np.isfinite(arr)):
+        raise ValueError("flow_mask: содержит NaN/inf")
+    return arr != 0
+
+
+def _normalize_flow_mask_month(flow_mask_month,
+                               n: int) -> np.ndarray | None:
+    """Месячная маска проходимости → новый bool-массив `(12, N)` или None.
+
+    ``None`` возвращается как ``None``; вход не изменяется. Неверная форма
+    (не ``(12, N)``), нечисловой dtype или NaN/inf → ``ValueError``.
+    """
+    if flow_mask_month is None:
+        return None
+    arr = np.asarray(flow_mask_month)
+    if arr.dtype.kind not in "biuf":
+        raise ValueError(
+            f"flow_mask_month: ожидается bool/uint8 (12, N), "
+            f"получен dtype {arr.dtype}")
+    if arr.shape != (MESH_MONTHS, n):
+        raise ValueError(
+            f"flow_mask_month: форма {arr.shape}, ожидается "
+            f"({MESH_MONTHS}, {n})")
+    if arr.dtype.kind == "f" and not np.all(np.isfinite(arr)):
+        raise ValueError("flow_mask_month: содержит NaN/inf")
+    return arr != 0
+
+
 def _mesh_ocean_core(ctx: _MeshOceanContext, u_wind: np.ndarray,
                      v_wind: np.ndarray, t_sfc: np.ndarray, *,
                      height_m=0.0, radius: float, steps: int,
@@ -1402,6 +1449,7 @@ def ocean_circulation_cells(mesh, u_wind: np.ndarray, v_wind: np.ndarray,
                             is_water: np.ndarray,
                             lat_deg: np.ndarray | None = None,
                             lon_deg: np.ndarray | None = None, *,
+                            flow_mask: np.ndarray | bool | int | None = None,
                             height_m: float | np.ndarray = 0.0,
                             radius: float | None = None,
                             steps: int = STEPS_DEFAULT,
@@ -1424,6 +1472,11 @@ def ocean_circulation_cells(mesh, u_wind: np.ndarray, v_wind: np.ndarray,
     - `u_wind`, `v_wind` — атмосферный ветер стадии WIND, м/с, `(N,)`;
     - `t_sfc` — температура поверхности (SURFACE_CORRECTIONS), °C, `(N,)`;
     - `is_water` — маска воды, bool, скаляр или `(N,)`;
+    - `flow_mask` — необязательная маска проходимости для течений
+      (bool/uint8 `(N,)` или скаляр): эффективная вода =
+      `is_water & (flow_mask != 0)`; заблокированные ячейки обрабатываются
+      как суша (вне компонент воды, нулевые течения, `current_kind = 0`),
+      `None` — прежнее поведение;
     - `lat_deg`, `lon_deg` — необязательные широта/долгота центров `(N,)`
       (по умолчанию из `sampling.mesh_center_latlon(mesh)`);
     - `height_m` — рельеф, м (совместимость с растровым API; в формулы
@@ -1467,6 +1520,9 @@ def ocean_circulation_cells(mesh, u_wind: np.ndarray, v_wind: np.ndarray,
     if water.shape != (n,):
         raise ValueError(
             f"is_water: форма {water.shape}, не совпадает с сеткой ({n},)")
+    flow = _normalize_flow_mask(flow_mask, n)
+    if flow is not None:
+        water = water & flow
     ctx = _MeshOceanContext(mesh, lat, lon, areas, water)
     return _mesh_ocean_core_checked(
         ctx, u_wind, v_wind, t_sfc, height_m=height_m,
@@ -1482,6 +1538,8 @@ def ocean_circulation_cells(mesh, u_wind: np.ndarray, v_wind: np.ndarray,
 def ocean_circulation_mesh(mesh, u_wind: np.ndarray, v_wind: np.ndarray,
                            t_sfc: np.ndarray,
                            is_water: np.ndarray, *,
+                           flow_mask: np.ndarray | bool | int | None = None,
+                           flow_mask_month: np.ndarray | None = None,
                            u_month: np.ndarray | None = None,
                            v_month: np.ndarray | None = None,
                            t_month: np.ndarray | None = None,
@@ -1518,6 +1576,21 @@ def ocean_circulation_mesh(mesh, u_wind: np.ndarray, v_wind: np.ndarray,
     `solver_rel_residual_month`, `solver_div_before_max_month`,
     `solver_div_after_max_month`.
     `e_minus_p_month` — необязательное `(12, N)` поле E−P по месяцам.
+
+    Необязательные маски проходимости (например, `flow_mask_annual`/
+    `flow_mask_month` из ледовой стадии):
+    - `flow_mask` — bool/uint8 `(N,)` или скаляр: эффективная вода годового
+      среза = `is_water & (flow_mask != 0)`; `None` — прежнее поведение;
+    - `flow_mask_month` — `(12, N)` bool/uint8: для месяца `m` эффективная
+      вода = `is_water & (flow_mask_month[m] != 0)`; если маска не задана,
+      месяцы используют эффективную воду годового среза. Требует задания
+      `u_month`/`v_month`/`t_month`.
+
+    Заблокированные маской ячейки обрабатываются как суша: не входят в
+    компоненты воды, их скорости/аномалии/`current_kind` нулевые,
+    `t_ocean = t_sfc`, рёбра вода–барьер не проводят поток. Входы-маски не
+    изменяются. При `flow_mask=None` и `flow_mask_month=None` результат
+    побитово совпадает с прежним поведением.
     """
     n, lat, lon, areas = _mesh_cell_geometry(mesh)
     water = np.asarray(is_water, dtype=bool)
@@ -1526,7 +1599,10 @@ def ocean_circulation_mesh(mesh, u_wind: np.ndarray, v_wind: np.ndarray,
     if water.shape != (n,):
         raise ValueError(
             f"is_water: форма {water.shape}, не совпадает с сеткой ({n},)")
-    ctx = _MeshOceanContext(mesh, lat, lon, areas, water)
+    flow = _normalize_flow_mask(flow_mask, n)
+    flow_months = _normalize_flow_mask_month(flow_mask_month, n)
+    water_eff = water if flow is None else (water & flow)
+    ctx = _MeshOceanContext(mesh, lat, lon, areas, water_eff)
     kw = dict(
         height_m=height_m, radius=radius, steps=steps,
         dt_seconds=dt_seconds, relax_seconds=relax_seconds,
@@ -1541,6 +1617,9 @@ def ocean_circulation_mesh(mesh, u_wind: np.ndarray, v_wind: np.ndarray,
         if e_minus_p_month is not None:
             raise ValueError(
                 "e_minus_p_month задан без u_month/v_month/t_month")
+        if flow_mask_month is not None:
+            raise ValueError(
+                "flow_mask_month задан без u_month/v_month/t_month")
         return out
     if u_month is None or v_month is None or t_month is None:
         raise ValueError(
@@ -1587,8 +1666,15 @@ def ocean_circulation_mesh(mesh, u_wind: np.ndarray, v_wind: np.ndarray,
     for k in range(MESH_MONTHS):
         emp_k = (emp_months[k] if emp_months is not None
                  else e_minus_p_kgm2)
+        if flow_months is None:
+            ctx_k = ctx
+        else:
+            water_k = water & flow_months[k]
+            # Переиспользуем годовой контекст, если маска месяца совпала.
+            ctx_k = (ctx if np.array_equal(water_k, ctx.water)
+                     else _MeshOceanContext(mesh, lat, lon, areas, water_k))
         r = _mesh_ocean_core_checked(
-            ctx, um[k], vm[k], tm[k], e_minus_p_kgm2=emp_k, **kw)
+            ctx_k, um[k], vm[k], tm[k], e_minus_p_kgm2=emp_k, **kw)
         u_m[k] = r["u"]
         v_m[k] = r["v"]
         uw_m[k] = r["u_wind"]
