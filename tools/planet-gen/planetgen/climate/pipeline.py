@@ -15,16 +15,18 @@ INSOLATION → ALBEDO → ENERGY_BALANCE → SURFACE_CORRECTIONS → WIND
 прохода. Итераций «до сходимости» нет (§8.4): число проходов и шагов
 фиксировано.
 
-## Параметры без источника в `params` — земные дефолты [Г]
+## Параметры орбиты и сезонов
 
-`PlanetParams` не содержит `stellarConstantWm2`, орбитальный эксцентриситет,
-парниковый форсинг, давление, гравитацию и солёность — конвейер берёт земные
-дефолты, зафиксированные ниже. Светимость/удалённость звезды
-(`star_luminosity_lsun`, `star_distance_au`) в конвейер не входят: это
-калибровка MVP-справочника `temperature.py`, а масштаб `S0 = 6,4·S⊕` с
-поверхностным альбедо §7.2 (≈0,3 против Бонда 0,85) вывел бы климат за
-границу T ∈ [−120, +120 °C] (§10 п.7). Наклон, период, радиус, приливный
-захват и ретроградность берутся из `params`.
+Орбита берётся только из `params` через `OrbitConfig.from_params`
+(`orbit_eccentricity`, `orbit_perihelion_longitude_deg`, `orbit_period_days`,
+`rotation_axis_tilt_deg`, звёздные `star_luminosity_lsun`/`star_distance_au`/
+`s0_scale`); скрытых орбитальных констант в расчётном пути нет. Месячная
+температура выводится из месячного форсинга и теплоёмкостей
+(`heat_capacity_ocean_j_m2_k`, `heat_capacity_land_j_m2_k`,
+`transport_b_w_m2_k`) сезонной надстройкой EBM; `a_season` — только
+диагностика. Земные дефолты [Г] остаются для величин, которых нет в
+`PlanetParams` (парниковый форсинг, давление, гравитация, солёность), они
+зафиксированы ниже.
 
 ## Решения интеграции [Г]
 
@@ -62,6 +64,7 @@ import os
 import numpy as np
 
 from .. import hydro
+from ..orbit import OrbitConfig
 from . import albedo as _albedo
 from . import classify as _classify
 from . import ebalance as _ebalance
@@ -92,6 +95,8 @@ STEPS_OCEAN = _ocean.STEPS_DEFAULT                  # 300 (§4)
 # SOLAR_CONSTANT_WM2 — солнечная постоянная на 1 AU (физическая константа источника),
 # не "жёсткий S0 модели": реальный S0 вычисляется из luminosity/distance/s0Scale (D0-2).
 SOLAR_CONSTANT_WM2 = 1361.0
+# Оставлено для mesh-пути (mesh_pipeline читает константу до его перевода на
+# OrbitConfig); растровый путь конвейера орбиту берёт из OrbitConfig.
 ECCENTRICITY_DEFAULT = 0.0
 GREENHOUSE_DEFAULT_WM2 = 0.0
 PRESSURE_DEFAULT_PA = _moisture.PRESSURE_DEFAULT   # 101325 Pa (fallback)
@@ -159,20 +164,43 @@ def water_mask(field, nx: int, ny: int, lakes=None) -> np.ndarray:
     return ocean
 
 
-def _insolation_fields(lat: np.ndarray, lon: np.ndarray, tilt: float,
-                       tidal_lock: bool, s0: float) -> dict:
-    """Стадия INSOLATION: средний S̄ (годовой или приливный) + месяцы."""
+def _insolation_fields_orbit(lat: np.ndarray, lon: np.ndarray,
+                             orbit: OrbitConfig, tidal_lock: bool) -> dict:
+    """Стадия INSOLATION на орбитальной конфигурации: годовой + месячный S̄.
+
+    Без приливного захвата месяцы время-взвешенные (`OrbitConfig.monthly_mean_flux`,
+    e/ε/ϖ и Кеплер), зональный расчёт `(12, ny)` транслируется по долготе;
+    при `tidal_lock` — прежняя семантика `tidal_locked_grid` (12 одинаковых
+    срезов) с `S0 = orbit.solar_constant_wm2`. Возврат — `{"annual", "monthly"}`
+    с формами `(ny, nx)` и `(12, ny, nx)`.
+    """
     if tidal_lock:
         annual = _insolation.tidal_locked_grid(
-            lat, lon, TIDAL_PHI0_DEG, TIDAL_LAM0_DEG, s0=s0)
+            lat, lon, TIDAL_PHI0_DEG, TIDAL_LAM0_DEG,
+            s0=orbit.solar_constant_wm2)
         monthly = np.repeat(annual[None, :, :], 12, axis=0)  # [Г]: нет по сезонам
     else:
-        annual = _insolation.annual_mean_flux(
-            lat, tilt, s0=s0, ecc=ECCENTRICITY_DEFAULT)
-        monthly = _insolation.monthly_grid(
-            lat, lon, tilt, s0=s0, ecc=ECCENTRICITY_DEFAULT)
+        zonal = orbit.monthly_mean_flux(lat, samples_per_month=8)  # (12, ny)
+        monthly = np.broadcast_to(
+            zonal[:, :, None], (12, lat.size, lon.size)).copy()
+        annual = monthly.mean(axis=0)
     return {"annual": np.asarray(annual, dtype=float),
             "monthly": np.asarray(monthly, dtype=float)}
+
+
+def _orbit_diagnostics(orbit: OrbitConfig) -> dict:
+    """Поля контракта `planet.orbit/1` (JSON-совместимый словарь)."""
+    return {
+        "eccentricity": float(orbit.eccentricity),
+        "obliquityDeg": float(orbit.obliquity_deg),
+        "perihelionLongitudeDeg": float(orbit.perihelion_longitude_deg),
+        "periodDays": float(orbit.period_days),
+        "months": 12,
+        "monthBoundariesDays": [float(d) for d in orbit.month_boundaries_days()],
+        "monthWeights": [float(w) for w in orbit.month_weights()],
+        "solarConstantWm2": float(orbit.solar_constant_wm2),
+        "timeWeighted": True,
+    }
 
 
 def _chain_to_cloudiness(temperature_c: np.ndarray, height_m: np.ndarray,
@@ -424,6 +452,7 @@ def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
     water = water_mask(field, nx, ny, lakes)
     radius_m = params.planet_radius_km * 1000.0
     tilt = float(params.rotation_axis_tilt_deg)
+    orbit = OrbitConfig.from_params(params)
     period_s = float(params.rotation_period_seconds)
     gravity = float(getattr(params, 'gravity_m_s2', GRAVITY_DEFAULT_MS2))
     p0_pa = float(getattr(params, 'p0_hpa', PRESSURE_DEFAULT_PA / 100.0)) * 100.0
@@ -438,7 +467,7 @@ def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
     transport_b = float(getattr(params, 'transport_b_w_m2_k', _ebalance.B_CONSTANT))
     greenhouse_forcing = float(getattr(params, 'greenhouse_forcing_w_m2', GREENHOUSE_DEFAULT_WM2))
     s0_scale = float(getattr(params, 's0_scale', 1.0))
-    s0_wm2 = SOLAR_CONSTANT_WM2 * float(params.star_luminosity_lsun) / (float(params.star_distance_au) ** 2) * s0_scale
+    s0_wm2 = float(orbit.solar_constant_wm2)
     s0_source = "solar_constant_wm2 * star_luminosity_lsun / star_distance_au^2 * s0_scale"
 
     # 1. INSOLATION: годовое + 12 месячных S̄ (§7.1).
@@ -448,7 +477,8 @@ def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
         if isinstance(_ins, dict) and "annual" in _ins:
             insol = _ins
         else:
-            insol = _insolation_fields(lat, lon, tilt, bool(params.rotation_tidal_lock), s0_wm2)
+            insol = _insolation_fields_orbit(
+                lat, lon, orbit, bool(params.rotation_tidal_lock))
             _save_sub_result("insolation", insol)
         _notify_layer_ready("insolation", {"nx": nx, "ny": ny, "height_m": height, "is_water": water, "lat": lat,
                                            "insolation": insol})
@@ -531,6 +561,15 @@ def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
                         _pfail("moisture_prepass", _e)
                         raise
             _save_sub_result("albedo_ebalance", {"t_current": t_current, "chain": chain})
+        # Альбедо итогового прохода (тот же вход, что у последнего energy_balance):
+        # нужен сезонному EBM как alpha_month; пересчёт детерминирован и не
+        # зависит от того, пришли t_current/chain из кэша или из цикла.
+        _cloudiness_final = (cloudiness_default if chain is None
+                             else chain[2]["cloudiness"])
+        alpha_annual = _albedo.albedo_grid(
+            t_current, water, land_albedo=land_albedo,
+            cloudiness=_cloudiness_final, smooth=True,
+            ocean_albedo=ocean_albedo, ice_albedo=ice_albedo)
         _notify_layer_ready("albedo_ebalance", {"nx": nx, "ny": ny, "height_m": height, "is_water": water, "lat": lat,
                                                 "insolation": insol, "temperature_c": t_current})
         _pok("albedo_ebalance", _t)
@@ -538,7 +577,9 @@ def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
         _pfail("albedo_ebalance", _e)
         raise
 
-    # 4. SURFACE_CORRECTIONS от итоговой T (§7.4).
+    # 4. SURFACE_CORRECTIONS от итоговой T (§7.4) + сезонная надстройка:
+    #    месячная T выводится из орбитального форсинга и теплоёмкости
+    #    (seasonal EBM), a_season остаётся диагностикой, а не входом.
     _t = _pst("surface")
     try:
         _sv = _load_sub_result("surface") if _sub_done("surface") else None
@@ -547,6 +588,25 @@ def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
         else:
             surf = _surface.surface_corrections(t_current, height, water, lat,
                                                 radius=radius_m)
+            # Плоские поля (ny*nx): lat по строкам, повторённый по nx.
+            _lat_flat = np.repeat(lat, nx)
+            _season = _ebalance.seasonal_energy_balance_cells(
+                np.asarray(t_current, dtype=float).ravel(),
+                np.asarray(insol["monthly"], dtype=float).reshape(12, -1),
+                np.asarray(alpha_annual, dtype=float).ravel(),
+                water.ravel(), _lat_flat,
+                c_ocean=float(params.heat_capacity_ocean_j_m2_k),
+                c_land=float(params.heat_capacity_land_j_m2_k),
+                transport_b_w_m2_k=transport_b,
+                month_days=float(orbit.period_days) / 12.0)
+            _mon_surf = _surface.surface_corrections_monthly_cells(
+                np.asarray(t_current, dtype=float).ravel(),
+                _season["t_month"], height.ravel())
+            # Остальные ключи surf (f_c, d_coast_km) сохраняются: они нужны
+            # downstream-стадиям и кэшу климата.
+            surf["t_sfc"] = _mon_surf["t_sfc"].reshape(ny, nx)
+            surf["t_month"] = _mon_surf["t_month"].reshape(12, ny, nx)
+            surf["a_season"] = _mon_surf["a_season"].reshape(ny, nx)
             _save_sub_result("surface", surf)
         _notify_layer_ready("surface", {"nx": nx, "ny": ny, "height_m": height, "is_water": water, "lat": lat,
                                         "insolation": insol, "surface": surf, "temperature_c": t_current})
@@ -703,9 +763,11 @@ def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
     speed = np.hypot(wind_out["u"], wind_out["v"])
     groups = {letter: int(np.count_nonzero(cls["koppen"] >> 5 == code))
               for letter, code in _classify.KOPPEN_GROUPS.items()}
+    orbit_diag = _orbit_diagnostics(orbit)
     diagnostics = {
         "grid": [nx, ny],
         "albedoPasses": ALBEDO_PASSES,
+        "orbit": orbit_diag,
         "steps": {"energyBalance": STEPS_ENERGY_BALANCE,
                   "moisture": STEPS_MOISTURE,
                   "moistureDtS": MOISTURE_DT_S,
@@ -718,7 +780,9 @@ def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
             "starDistanceAU": float(params.star_distance_au),
             "tiltDeg": tilt,
             "periodSeconds": period_s,
-            "eccentricity": ECCENTRICITY_DEFAULT,
+            "eccentricity": float(orbit.eccentricity),
+            "orbitPeriodDays": float(orbit.period_days),
+            "perihelionLongitudeDeg": float(orbit.perihelion_longitude_deg),
             "greenhouseForcingWm2": float(greenhouse_forcing),
             "pressurePa": float(p0_pa),
             "gravityMs2": float(gravity),
@@ -755,6 +819,7 @@ def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
         "lat": lat, "lon": lon, "ny": ny, "nx": nx,
         "height_m": height, "is_water": water,
         "insolation": insol, "temperature_c": t_current,
+        "orbit": orbit_diag,
         "surface": surf, "wind": wind_out, "wind_month": wind_month,
         "moisture": moist, "ocean": ocean_out, "classify": cls,
         "precip_month": precip_month, "weather_model": model,
