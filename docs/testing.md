@@ -59,6 +59,14 @@ pwsh -File scripts/export_maps.ps1            # 1440x720, все срезы и �
 модели; на карту поля кладутся изополями (isobands), см.
 `planetgen/climate/polygons.py`.
 
+Векторная карта океанских течений — `maps/currents-lines.geojson` (линии токов
+из годовых `ocean.u/v` с цветом по `ocean.current_kind`: 1 тёплое — красный,
+2 холодное — синий, 3 нейтральное — чёрный) и слой `currents.lines` в
+`maps/overlays.json`; пишется в `generate` и `--export-only` для grid и
+polygon (в т.ч. при `--export-fields none`), контракт —
+`docs/contracts/climate-map-format.md` §10, тест —
+`tools/planet-gen/tests/test_currents_lines.py`.
+
 Небольшой просмотрщик (для быстрого обзора полей) — на сетке ~64×32:
 
 ```powershell

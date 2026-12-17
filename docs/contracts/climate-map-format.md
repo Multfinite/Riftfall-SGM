@@ -4,11 +4,11 @@ title: "Контракт: полигональные карты климата (
 type: contract
 status: draft
 visibility: internal
-version: "0.2.0"
-updated: "2026-12-16"
-question: "В каком формате генератор отдаёт карты климата просмотрщику: полигоны Кёппена, биомов, осадков и температуры, их свойства, таблица точек и запись в overlays — на растровой сетке и на полигональном меше?"
-reader: "Разработчики planet-gen и просмотрщика карт; владелец; исполнители T12, ревьюер V03, аудитор A1"
-source: "tools/planet-gen/planetgen/climate/polygons.py; tools/planet-gen/planetgen/climate/regions.py; tools/planet-gen/planetgen/climate/mesh_pipeline.py (mesh_map_report); tools/planet-gen/planetgen/climate/point.py; tools/planet-gen/planetgen/climate/artifacts.py; tools/planet-gen/planetgen/cli.py; tools/planet-gen/planetgen/state_export.py; tools/planet-gen/planetgen/field_export.py; tools/planet-gen/planetgen/overlays.py; docs/contracts/climate-mesh-contract.md; живой прогон polygon generate --grid 24 12 --mesh-freq 4 и замер частоты 64 (N=40962) 2026-12-16"
+version: "0.3.0"
+updated: "2026-12-17"
+question: "В каком формате генератор отдаёт карты климата просмотрщику: полигоны Кёппена, биомов, осадков и температуры, векторная карта течений (линии токов), их свойства, таблица точек и запись в overlays — на растровой сетке и на полигональном меше?"
+reader: "Разработчики planet-gen и просмотрщика карт; владелец; исполнители T12/T13, ревьюер V04, аудитор A3"
+source: "tools/planet-gen/planetgen/climate/polygons.py; tools/planet-gen/planetgen/climate/regions.py; tools/planet-gen/planetgen/climate/mesh_pipeline.py (mesh_map_report); tools/planet-gen/planetgen/climate/point.py; tools/planet-gen/planetgen/climate/artifacts.py; tools/planet-gen/planetgen/climate/currents_lines.py (T13); tools/planet-gen/planetgen/climate/ocean.py; tools/planet-gen/planetgen/cli.py; tools/planet-gen/planetgen/state_export.py; tools/planet-gen/planetgen/field_export.py; tools/planet-gen/planetgen/overlays.py; docs/contracts/climate-mesh-contract.md; tools/planet-gen/tests/test_currents_lines.py; живые прогоны polygon generate --grid 24 12 --mesh-freq 4 / 16 8 и синтетика 1440×720 2026-12-17"
 ---
 
 # Контракт `planet.climate-map/1`
@@ -50,11 +50,15 @@ source: "tools/planet-gen/planetgen/climate/polygons.py; tools/planet-gen/planet
 | `climate-points.json` | — (таблица, не слой) | Климат по координатам, включая океан/моря | таблица `planet.climate-points/1` |
 | `layers.json` | — (сводка, polygon) | Список id/order/файл слоёв набора (polygon) | `planet.climate-layers/1` |
 
+Отдельный файл вне `maps/climate/` — `maps/currents-lines.geojson` (векторная
+карта течений, overlay `currents.lines`, T13, §10).
+
 Порядок слоёв в overlays (оба носителя): `temperature.annual` — 310,
 `climate.koppen` — 311, `climate.biomes` — 312, `climate.precipitation` — 313;
-ветер — 370/371 (§4). Включён по умолчанию только `temperature.annual`
-(`button.default: true`); климатические слои — `button.default: false`.
-Других новых id не добавляется.
+ветер — 370/371 (§4); течения — `currents.lines` — 380 (§10). Включён по
+умолчанию только `temperature.annual` (`button.default: true`); климатические
+слои и течения — `button.default: false`. Новых id сверх перечисленных (включая
+`currents.lines`, §10) не добавляется.
 
 ## 2. Геометрия
 
@@ -257,7 +261,12 @@ source: "tools/planet-gen/planetgen/climate/polygons.py; tools/planet-gen/planet
   `climateMesh`.
 - `report.json` → `windField` / `temperatureField` — прежний канон 72×37
   (`planet.wind/1`, `planet.temperature/1`), источник — срезы
-  `mesh_map_report`.
+  `mesh_map_report`;
+- `report.json` → `currentsLines` — блок векторной карты течений T13 (§10):
+  `file`, `features`, `bytes`, `counts {warm, cold, neutral}`, `annual`,
+  `overlay` (`currents.lines` или `null` при пустой карте), `params`;
+  `report.overlays.currentsLines` дублирует id слоя (или `null`), а сам слой
+  входит в `maps/overlays.json` (и в счётчик `report.overlays.layers`).
 - Тесты: `tools/planet-gen/tests/test_climate_polygons.py` (grid-путь,
   прежние проверки), `test_climate_outputs_mesh.py` (T12: регионы Mesh →
   GeoJSON, полосы осадков, таблица точек и `cell_index`, overlays, state/
@@ -314,6 +323,8 @@ source: "tools/planet-gen/planetgen/climate/polygons.py; tools/planet-gen/planet
 
 - Месячные климатические карты (12 температур/осадков) полигонами пока не
   выводятся — только годовые (`temperature-annual`, `precipitation-annual`).
+- Векторная карта течений (`currents-lines.geojson`) — только годовая
+  (`ocean.u/v` + `ocean.current_kind`), без названий конкретных течений; см. §10.
 - Источник — поля годового климата конвейера; прокси-флаг в свойства фич не
   пишется (это карта-производная, а не поле состояния).
 - Изменение набора слоёв — запись в §1 и проверка валидатором оверлеев;
@@ -341,8 +352,120 @@ source: "tools/planet-gen/planetgen/climate/polygons.py; tools/planet-gen/planet
 - [?] Q-T12-4: ключ `mesh` в кэше 1° (`cache.pkl["climate"]["mesh"]`) —
   оставлен как опциональный по T09, контракт не менялся.
 
+## 10. Векторная карта течений `maps/currents-lines.geojson` (T13)
+
+Отдельный векторный слой поверх климатической карты: линии токов (streamlines)
+годовых поверхностных течений с цветом по классу `ocean.current_kind`.
+Источник — `ocean.u`, `ocean.v` (м/с) и `ocean.current_kind` (uint8) стадии
+OCEAN (`ocean.classify_current_kind`, §7.7.7): `grid` — нативные срезы
+конвейера, `polygon` — `mesh_map_report.report_view` (nearest-center на сетке
+источника `nx×ny`). Месячные срезы не используются (только годовой).
+
+### 10.1 Файл, слой и свойства
+
+- Файл: `maps/currents-lines.geojson` (`FeatureCollection`, фичи `LineString`,
+  компактный JSON, UTF-8, `\n`); путь в overlay — `currents-lines.geojson`.
+- Слой: `id: "currents.lines"`, `group: "climate"`, `order: 380`,
+  `label: "Течения (тёплые/холодные/нейтральные)"`;
+  `style: {"type": "line", "colorProperty": "color", "width": 1.6, "opacity": 0.9}`;
+  `properties: {"color": "color", "level": "level", "kind": "kind"}`;
+  `button: {"kind": "toggle", "default": false}`;
+  `producer: {"stage": "OCEAN", "inputsDigest": "sha256:<файл>", "epoch": 0}`;
+  `legend: {"kind": "categories", "items": [...]}` — только фактически
+  присутствующие в файле цвета (валидатор оверлеев требует, чтобы цвет
+  легенды встречался среди цветов фич).
+- Свойства фичи:
+
+| Поле | Тип | Смысл |
+| --- | --- | --- |
+| `kind` | string | `warm` (код 1) / `cold` (код 2) / `neutral` (код 3) |
+| `code` | int | 1 тёплое, 2 холодное, 3 смешанное/нейтральное |
+| `color` | string `#rrggbb` | 1 → `#d62728` (красный), 2 → `#1f4fd8` (синий), 3 → `#111111` (чёрный) |
+| `level` | int | = `code` (ключ сортировки) |
+| `speed_ms` | number | характерная скорость линии, м/с (среднее по длине сегментов, 3 знака) |
+| `length_deg` | number | длина куска в градусах дуги (с учётом `cos(lat)`), 3 знака |
+
+Названий конкретных течений в свойствах нет — планета произвольная.
+
+### 10.2 Алгоритм (`planetgen/climate/currents_lines.py`)
+
+Чистая детерминированная функция `currents_lines_collection(u, v, kind)`:
+срезы `(ny, nx)` — центры ячеек, строка 0 — север (`lat = 90° − (j+0.5)·180°/ny`),
+столбец 0 — запад (`lon = −180° + (i+0.5)·360°/nx`), долгота замкнута (тор).
+
+1. **Затравки** — фиксированная решётка `7.5° × 7.5°` (нечётные ряды сдвинуты
+   на полшага), `|lat| ≤ 75°`; затравка берётся, только если `kind ∈ {1,2,3}` и
+   `|V| ≥ 0.02 м/с`.
+2. **Интегрирование** — RK4 по нормированному направлению потока с учётом
+   `cos(lat)`: `dlon/ds = u/(|V|·cos lat)`, `dlat/ds = v/|V|`; шаг
+   `stepDeg = 0.75°` дуги; выборка `u/v` билинейная (тор по долготе, зажим по
+   широте), `kind` — ближайшая ячейка. Интегрирование вперёд и назад от
+   затравки; если одно направление замкнулось в петлю, второе не строится
+   (петля не дублируется).
+3. **Остановка**: `kind == 0` (суша или слабый поток), `|V| < 0.02 м/с`,
+   полюс `|lat| > 85°`, обнаруженная петля (повтор ячейки `1°` через ≥ 8 шагов
+   и в пределах `1.5°`), либо лимит `maxStepsPerDirection = 60` шагов на
+   направление (до 45° в каждую сторону).
+4. **Шов ±180°**: линия режется на куски; точка пересечения шва доводится до
+   `lon = ±180°` линейной интерполяцией по широте. Скачок долготы > 180° между
+   соседними вершинами запрещён (проверка валидатора оверлеев); все координаты в
+   `[−180,180] × [−90,90]`, округление до 3 знаков.
+5. **Цвет линии**: доминирующий ненулевой `kind` вдоль сегментов куска,
+   взвешенно по длине сегмента (середина сегмента → ближайшая ячейка); ничья —
+   меньший код. Сегменты с `kind == 0` в веса не входят; кусок без ненулевых
+   сегментов или короче `minLengthDeg = 0.75°` отбрасывается. Коды 1/2/3 →
+   цвета из §10.1; `kind == 0` не рисуется.
+6. **Пустой результат** (вся планета — суша/слабое): файл пишется как валидный
+   `FeatureCollection` с пустым `features`; слой `currents.lines` в
+   `overlays.json` не добавляется (валидатор запрещает пустые `features`),
+   `report.currentsLines.overlay = null`.
+
+### 10.3 CLI, отчёт и `--export-only`
+
+- `cli.generate` (grid и polygon): после полигонов климата вызывается
+  `write_currents_lines(maps, params, climate_outputs)`; при непустой карте
+  запись слоя добавляется в `extra` для `write_overlays`; в отчёт пишутся
+  `currentsLines` и `report.overlays.currentsLines`.
+- `--export-only` (grid и polygon, из `climate_full`/`report_view`):
+  `write_currents_lines` + `write_currents_overlay`: в свежем каталоге
+  манифест создаётся с одним слоем `currents.lines`; если `overlays.json` уже
+  есть, запись `currents.lines` заменяется/добавляется без дублей и без
+  потери остальных слоёв. `--export-fields none` не отменяет карту течений
+  (экспортируются только карты, поля `planet.field/1` — нет).
+- Детерминизм: те же входные срезы (generate или повторный export-only) дают
+  побайтово одинаковые `currents-lines.geojson` и (в свежем каталоге)
+  `overlays.json`.
+- Растровый grid-путь, `state_export` и `field_export` не меняются.
+
+### 10.4 Производительность и размер (замеры 2026-12-17)
+
+- Синтетика 1440×720 (зональный поток + волны + два материка, 1204 линии):
+  построение ≈ 1,1 с, ≈ 93 тыс. вершин, файл ≈ 1,8 МБ.
+- Живой `generate` polygon 16×8 (`mesh_freq=4`, шаги 2/2/2): 821 линия,
+  файл 1 188 167 Б (≈1,2 МБ); grid 16×8: 872 линии, 1 265 223 Б (≈1,3 МБ);
+  `validate_manifest` без ошибок; export-only даёт те же байты.
+- Параметры по умолчанию зафиксированы константами модуля:
+  `STEP_DEG=0.75`, `MAX_STEPS_PER_DIR=60`, `SEED_LON_STEP=SEED_LAT_STEP=7.5`,
+  `SEED_LAT_MAX=75`, `LAT_LIMIT_DEG=85`, `MIN_LINE_LENGTH_DEG=0.75`,
+  `SPEED_NONE_MS=0.02`.
+- Тесты: `tools/planet-gen/tests/test_currents_lines.py` (чистая функция,
+  цвета/коды, суша/слабое, шов, детерминизм, writer/overlay/`--export-only`,
+  CLI grid+polygon).
+
 ## Проверено
 
+- Сверено с кодом: `currents_lines.py` (T13: `currents_lines_collection`,
+  `write_currents_lines`, `currents_layer_entry`, `write_currents_overlay`),
+  `cli.py` (вызов в `generate` и `export_only`, `--export-fields none`),
+  `ocean.py` (`classify_current_kind`), `overlays.py` (`validate_manifest`).
+- Живые прогоны T13 2026-12-17: `test_currents_lines.py` — 25 проверок,
+  все зелёные (`python tools/run_tests.py --include planet-gen --only
+  currents_lines`: OK, 52,9 с), синтетика 1440×720 (1,1 с, ≈1,8 МБ),
+  polygon/grid 16×8 generate + export-only (`validate_manifest` без ошибок).
+- Регресс (rc=0): `test_climate_outputs_mesh.py` (48,3 с),
+  `test_climate_integration.py` (90,7 с), `test_field_export.py` (195,5 с),
+  `test_state_export.py`, `test_geojson.py`, `test_fullsphere.py`,
+  `test_climate_polygons.py`, `test_climate_ocean.py`.
 - Сверено с кодом: `polygons.py` (`mesh_regions_collection`,
   `write_climate_polygons_mesh`, `write_climate_points_mesh`,
   `mesh_points_doc`), `point.py` (`_MeshIndex`, `_CentersIndex`,

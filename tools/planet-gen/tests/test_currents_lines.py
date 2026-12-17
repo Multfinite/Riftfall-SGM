@@ -1,0 +1,475 @@
+#!/usr/bin/env python3
+"""Тесты векторной карты течений T13 (`maps/currents-lines.geojson`).
+
+Проверяется:
+(а) чистая функция `currents_lines_collection` на синтетических срезах:
+    прямой зональный поток → линии LineString; коды 1/2/3 дают цвета
+    `#d62728`/`#1f4fd8`/`#111111`; суша/`kind == 0` и слабый поток
+    (`|V| < 0.02 м/с`) исключены; координаты в [−180,180]×[−90,90], нет
+    скачка долготы > 180° через шов ±180° (куски режутся по шву);
+    ограничение длины; детерминизм байтов; пустой/всесуша сценарий →
+    пустая FeatureCollection без исключения;
+(б) писатель `write_currents_lines`: файл `maps/currents-lines.geojson`,
+    блок `currentsLines` (file/features/bytes/counts/params), запись слоя
+    `currents.lines` (id/group/order/style/properties/button/legend/
+    producer.inputsDigest) и `overlays.validate_manifest` без ошибок;
+    `write_currents_overlay` (export-only) создаёт/обновляет манифест без
+    дублей id;
+(в) CLI: малый `generate` в grid и polygon (polygon — срезы nearest-center
+    report_view, grid — native), `--export-fields none` не отменяет карту,
+    `--export-only` даёт те же байты файла и валидный манифест.
+
+Запуск standalone (cwd `tools/planet-gen`):
+    python tests/test_currents_lines.py
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+import numpy as np
+
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from planetgen import cli as _cli  # noqa: E402
+from planetgen import overlays  # noqa: E402
+from planetgen.climate import currents_lines as cl  # noqa: E402
+from planetgen.params import PlanetParams  # noqa: E402
+
+FAILURES = 0
+SEED = 0x5EED
+
+
+def check(name: str, ok: bool, detail: str = "") -> None:
+    global FAILURES
+    print(f"[{'ok  ' if ok else 'FAIL'}] {name}" +
+          ("" if ok else f" — {detail}"))
+    if not ok:
+        FAILURES += 1
+
+
+def _zonal_field(nx: int = 72, ny: int = 36, *, code: int = 1,
+                 u_val: float = 1.0, v_val: float = 0.0):
+    u = np.full((ny, nx), float(u_val))
+    v = np.full((ny, nx), float(v_val))
+    kind = np.full((ny, nx), int(code), dtype=np.uint8)
+    return u, v, kind
+
+
+def _cell_of(lon: float, lat: float, nx: int, ny: int) -> tuple[int, int]:
+    """Индекс ячейки центров сетки (строка 0 — север) для точки."""
+    j = int(np.floor((90.0 - lat) * ny / 180.0))
+    i = int(np.floor((lon + 180.0) * nx / 360.0)) % nx
+    return min(max(j, 0), ny - 1), i
+
+
+# ── (а) чистая функция: линии, цвета, ограничения ───────────────────────────
+
+
+def test_geometry_and_limits() -> None:
+    nx, ny = 72, 36
+    u, v, kind = _zonal_field(nx, ny, code=1, u_val=1.0)
+    t0 = time.perf_counter()
+    coll = cl.currents_lines_collection(u, v, kind)
+    elapsed = time.perf_counter() - t0
+    features = coll.get("features", [])
+    check("(а) прямой зональный поток → непустая FeatureCollection линий",
+          coll.get("type") == "FeatureCollection"
+          and 100 <= len(features) <= 3000,
+          f"features={len(features)}")
+    props_ok = True
+    coords_ok = True
+    jump_ok = True
+    direction_ok = True
+    seam_point = False
+    max_length = 0.0
+    expected_keys = {"kind", "code", "color", "level", "speed_ms",
+                     "length_deg"}
+    for f in features:
+        geo = f.get("geometry") or {}
+        if geo.get("type") != "LineString" or len(geo.get("coordinates", [])) < 2:
+            coords_ok = False
+            break
+        props = f.get("properties") or {}
+        if (set(props) != expected_keys
+                or props["kind"] != "warm" or props["code"] != 1
+                or props["color"] != "#d62728" or props["level"] != 1
+                or abs(float(props["speed_ms"]) - 1.0) > 0.05
+                or float(props["length_deg"]) <= 0.0):
+            props_ok = False
+        max_length = max(max_length, float(props.get("length_deg", 0.0)))
+        pts = geo["coordinates"]
+        for lon, lat in pts:
+            if not (-180.0 <= lon <= 180.0 and -90.0 <= lat <= 90.0):
+                coords_ok = False
+            if abs(lon) == 180.0:
+                seam_point = True
+        for a, b in zip(pts, pts[1:]):
+            if abs(b[0] - a[0]) > 180.0:
+                jump_ok = False
+        # поток на восток: внутри куска долгота растёт (кусок не пересекает шов)
+        if len(pts) >= 3 and pts[-1][0] - pts[0][0] <= 0.0:
+            direction_ok = False
+    check("(а) свойства фич: kind/code/color/level/speed_ms/length_deg",
+          props_ok)
+    check("(а) геометрия: LineString ≥2 вершин, координаты в пределах "
+          "[-180,180]×[-90,90]", coords_ok)
+    check("(а) шов ±180°: нет скачка долготы > 180°, куски доходят до ±180°",
+          jump_ok and seam_point)
+    check("(а) направление линии совпадает с потоком (восток)", direction_ok)
+    check("(а) лимит длины соблюдён",
+          max_length <= 2.0 * cl.MAX_STEPS_PER_DIR * cl.STEP_DEG + 1.5,
+          f"maxLength={max_length:.2f}")
+    print(f"  (а) синтетика 72×36: features={len(features)}, "
+          f"time={elapsed:.2f} с")
+
+
+def test_kind_colors() -> None:
+    expected = {
+        1: ("warm", "#d62728", 1),
+        2: ("cold", "#1f4fd8", 2),
+        3: ("neutral", "#111111", 3),
+    }
+    ok_all = True
+    details = []
+    for code, (name, color, level) in expected.items():
+        u, v, kind = _zonal_field(36, 18, code=code)
+        coll = cl.currents_lines_collection(
+            u, v, kind, seed_lon_step=45.0, seed_lat_step=30.0,
+            seed_lat_max=60.0, max_steps_per_dir=8, step_deg=0.75)
+        feats = coll["features"]
+        if not feats:
+            ok_all = False
+            details.append(f"code={code}: пусто")
+            continue
+        if not all(
+                f["properties"]["kind"] == name
+                and f["properties"]["code"] == code
+                and f["properties"]["color"] == color
+                and f["properties"]["level"] == level
+                for f in feats):
+            ok_all = False
+            details.append(f"code={code}: неверные свойства")
+    check("(а) классификация цвета: 1 warm #d62728, 2 cold #1f4fd8, "
+          "3 neutral #111111", ok_all, "; ".join(details))
+
+
+def test_land_and_weak_excluded() -> None:
+    nx, ny = 36, 18
+    lats = 90.0 - (np.arange(ny, dtype=float) + 0.5) * 180.0 / ny
+    u = np.full((ny, nx), 1.0)
+    v = np.zeros((ny, nx))
+    kind = np.full((ny, nx), 2, dtype=np.uint8)
+    land = lats > 0.0
+    kind[land, :] = 0          # суша с сильным полем скорости
+    coll = cl.currents_lines_collection(
+        u, v, kind, seed_lon_step=45.0, seed_lat_step=15.0,
+        seed_lat_max=60.0, max_steps_per_dir=12)
+    feats = coll["features"]
+    no_land_points = bool(feats)
+    for f in feats:
+        for lon, lat in f["geometry"]["coordinates"]:
+            j, i = _cell_of(lon, lat, nx, ny)
+            if kind[j][i] == 0:
+                no_land_points = False
+                break
+        if not no_land_points:
+            break
+    check("(а) суша (kind == 0) не рисуется: нет точек в ячейках суши",
+          no_land_points and bool(feats), f"features={len(feats)}")
+
+    # Слабое течение |V| < 0.02 м/с: kind ещё ненулевой, но линий нет.
+    uw, vw, kw = _zonal_field(36, 18, code=1, u_val=0.01)
+    weak = cl.currents_lines_collection(uw, vw, kw)
+    check("(а) слабый поток |V| < 0.02 м/с исключён",
+          weak == {"type": "FeatureCollection", "features": []},
+          str(len(weak["features"])))
+
+    # Вся планета — суша/пусто: пустая FeatureCollection без исключения.
+    uz = np.zeros((18, 36))
+    vz = np.zeros((18, 36))
+    kz = np.zeros((18, 36), dtype=np.uint8)
+    empty = cl.currents_lines_collection(uz, vz, kz)
+    check("(а) пустое/всесуша поле → пустая FeatureCollection",
+          empty.get("type") == "FeatureCollection"
+          and empty.get("features") == [])
+
+
+def test_determinism_and_errors() -> None:
+    nx, ny = 36, 18
+    u, v, kind = _zonal_field(nx, ny, code=3, u_val=0.7, v_val=0.2)
+    first = cl.currents_lines_collection(
+        u, v, kind, seed_lon_step=45.0, seed_lat_step=30.0,
+        seed_lat_max=60.0, max_steps_per_dir=10)
+    second = cl.currents_lines_collection(
+        u, v, kind, seed_lon_step=45.0, seed_lat_step=30.0,
+        seed_lat_max=60.0, max_steps_per_dir=10)
+    b1 = json.dumps(first, ensure_ascii=False, separators=(",", ":"))
+    b2 = json.dumps(second, ensure_ascii=False, separators=(",", ":"))
+    check("(а) детерминизм: два вызова дают одинаковые байты JSON",
+          b1 == b2 and bool(first["features"]))
+    bad = False
+    try:
+        cl.currents_lines_collection(u, v[:2], kind)
+    except ValueError:
+        bad = True
+    check("(а) несовпадение форм u/v/kind → ValueError", bad)
+
+
+# ── (б) писатель, блок отчёта и overlay ─────────────────────────────────────
+
+
+def _synthetic_climate(nx: int = 36, ny: int = 18) -> dict:
+    lats = 90.0 - (np.arange(ny, dtype=float) + 0.5) * 180.0 / ny
+    u = np.full((ny, nx), 0.8)
+    v = np.zeros((ny, nx))
+    kind = np.empty((ny, nx), dtype=np.uint8)
+    kind[lats > 20.0, :] = 1
+    kind[lats < -20.0, :] = 2
+    kind[(lats >= -20.0) & (lats <= 20.0), :] = 3
+    return {"nx": nx, "ny": ny,
+            "ocean": {"u": u, "v": v, "current_kind": kind}}
+
+
+def test_writer_and_overlay() -> None:
+    params = PlanetParams(grid=(36, 18))
+    climate = _synthetic_climate()
+    with tempfile.TemporaryDirectory() as td:
+        maps = Path(td)
+        block, layer = cl.write_currents_lines(maps, params, climate)
+        target = maps / "currents-lines.geojson"
+        raw = target.read_bytes()
+        coll = json.loads(raw.decode("utf-8"))
+        counts = block.get("counts", {})
+        check("(б) файл maps/currents-lines.geojson записан, валидный GeoJSON",
+              target.is_file()
+              and coll.get("type") == "FeatureCollection"
+              and coll.get("features")
+              and block.get("file") == "maps/currents-lines.geojson"
+              and block.get("features") == len(coll["features"])
+              and block.get("bytes") == len(raw))
+        check("(б) report-блок currentsLines: counts/params/annual",
+              set(counts) == {"warm", "cold", "neutral"}
+              and sum(counts.values()) == len(coll["features"])
+              and counts["warm"] > 0 and counts["cold"] > 0
+              and counts["neutral"] > 0
+              and block.get("annual") is True
+              and block.get("params", {}).get("stepDeg") == cl.STEP_DEG
+              and block.get("params", {}).get("colorByKind", {}).get("1", {}).get("color")
+              == "#d62728")
+        check("(б) слой currents.lines: id/group/order/style/properties/"
+              "button/producer/legend",
+              isinstance(layer, dict)
+              and layer.get("id") == "currents.lines"
+              and layer.get("group") == "climate"
+              and layer.get("order") == 380
+              and layer.get("file") == "currents-lines.geojson"
+              and layer.get("style", {}).get("type") == "line"
+              and layer.get("style", {}).get("colorProperty") == "color"
+              and layer.get("button") == {"kind": "toggle", "default": False}
+              and layer.get("properties", {}).get("kind") == "kind"
+              and layer.get("properties", {}).get("color") == "color"
+              and layer.get("properties", {}).get("level") == "level"
+              and layer.get("producer", {}).get("stage") == "OCEAN"
+              and layer.get("producer", {}).get("inputsDigest")
+              == "sha256:" + hashlib.sha256(raw).hexdigest()
+              and bool(layer.get("legend", {}).get("items")))
+        manifest = {
+            "schema": overlays.SCHEMA,
+            "planet": {"seed": "0x5eed", "rng": "pcg32", "revision": 1},
+            "layers": [layer],
+        }
+        errs = overlays.validate_manifest(manifest, maps)
+        check("(б) validate_manifest синтетического манифеста без ошибок",
+              not errs, "; ".join(errs[:5]))
+        # повторная запись — те же байты
+        block2, _layer2 = cl.write_currents_lines(maps, params, climate)
+        check("(б) детерминизм writer: повторные байты совпадают",
+              target.read_bytes() == raw and block2 == block)
+
+    # export-only манифест: создание, затем обновление без дублей id
+    with tempfile.TemporaryDirectory() as td:
+        maps = Path(td)
+        _block, layer = cl.write_currents_lines(maps, params, climate)
+        ov1 = cl.write_currents_overlay(maps, layer, seed="0x5eed",
+                                        rng="pcg32")
+        manifest = json.loads((maps / "overlays.json").read_text(encoding="utf-8"))
+        errs = overlays.validate_manifest(manifest, maps)
+        ids1 = [item["id"] for item in manifest["layers"]]
+        ov2 = cl.write_currents_overlay(maps, layer, seed="0x5eed",
+                                        rng="pcg32")
+        manifest2 = json.loads((maps / "overlays.json").read_text(encoding="utf-8"))
+        ids2 = [item["id"] for item in manifest2["layers"]]
+        check("(б) write_currents_overlay: манифест создаётся/обновляется, "
+              "без дублей, валиден",
+              ids1 == ["currents.lines"] and ids2 == ["currents.lines"]
+              and not errs and ov1.get("layers") == 1
+              and ov2.get("layers") == 1)
+
+    # всесуша: файл пустой, слой не объявляется
+    with tempfile.TemporaryDirectory() as td:
+        maps = Path(td)
+        empty_climate = {"ocean": {
+            "u": np.zeros((18, 36)), "v": np.zeros((18, 36)),
+            "current_kind": np.zeros((18, 36), dtype=np.uint8)}}
+        block, layer = cl.write_currents_lines(maps, params, empty_climate)
+        doc = json.loads((maps / "currents-lines.geojson")
+                         .read_text(encoding="utf-8"))
+        ov = cl.write_currents_overlay(maps, layer, seed="0x5eed",
+                                       rng="pcg32")
+        check("(б) всесуша: пустой GeoJSON, layer=None, манифест не пишется",
+              block.get("features") == 0 and block.get("overlay") is None
+              and block.get("counts") == {"warm": 0, "cold": 0,
+                                          "neutral": 0}
+              and layer is None and doc == {"type": "FeatureCollection",
+                                            "features": []}
+              and ov.get("file") is None
+              and not (maps / "overlays.json").exists())
+
+
+# ── (в) CLI: generate (polygon/grid) + export-only, --export-fields none ────
+
+
+def _small_params(grid=(16, 8)) -> PlanetParams:
+    # Текстуры-превью уменьшены (проверяются карты/оверлеи, не PNG);
+    # конвейер, сетка и океан — штатные для малого прогона.
+    return PlanetParams(
+        grid=grid, plates_min=2, plates_max=2, plate_points_min=3,
+        plate_points_max=3, plate_area_spread_min=1.0,
+        plate_area_spread_max=1.0, omega_min=0.1, omega_max=0.1,
+        relief_texture=(64, 32), plate_texture=(32, 16),
+        pole_cap_texture=32)
+
+
+def test_cli_polygon_and_export() -> None:
+    t0 = time.perf_counter()
+    tmp = Path(tempfile.mkdtemp(prefix="t13-currents-poly-")) / "planet"
+    report = _cli.generate(
+        SEED, tmp, _small_params(), width=360.0, height=180.0,
+        export_fields="none", mesh_mode="polygon", mesh_freq=4,
+        mesh_steps_moisture=2, mesh_steps_ebalance=2, mesh_steps_ocean=2)
+    elapsed = time.perf_counter() - t0
+    maps = tmp / "maps"
+    target = maps / "currents-lines.geojson"
+    coll = json.loads(target.read_text(encoding="utf-8"))
+    block = report.get("currentsLines") or {}
+    ov = json.loads((maps / "overlays.json").read_text(encoding="utf-8"))
+    errs = overlays.validate_manifest(ov, maps)
+    layer = next((item for item in ov["layers"]
+                  if item.get("id") == "currents.lines"), None)
+    check("(в) polygon generate: файл currents-lines.geojson, блок "
+          "currentsLines, --export-fields none карту не отменяет",
+          target.is_file() and bool(coll.get("features"))
+          and report.get("fields") == []
+          and block.get("file") == "maps/currents-lines.geojson"
+          and block.get("features") == len(coll["features"])
+          and block.get("bytes") == target.stat().st_size
+          and block.get("overlay") == "currents.lines",
+          f"block={block} cols={len(coll.get('features', []))}")
+    check("(в) polygon generate: слой currents.lines в overlays, "
+          "validate_manifest без ошибок",
+          layer is not None and not errs
+          and layer.get("group") == "climate"
+          and layer.get("order") == 380
+          and report.get("overlays", {}).get("currentsLines")
+          == "currents.lines",
+          str(errs[:5]))
+    # export-only из polygon-кэша в свежий каталог (и --export-fields none)
+    out2 = Path(tempfile.mkdtemp(prefix="t13-currents-exp-")) / "planet"
+    rc = _cli.export_only(out2, source_dir=tmp, export_fields="none",
+                          field_format="json")
+    rep2 = json.loads((out2 / "report.json").read_text(encoding="utf-8"))
+    target2 = out2 / "maps" / "currents-lines.geojson"
+    ov2 = json.loads((out2 / "maps" / "overlays.json")
+                     .read_text(encoding="utf-8"))
+    errs2 = overlays.validate_manifest(ov2, out2 / "maps")
+    check("(в) export-only (polygon, none): rc=0, те же байты карты, "
+          "манифест валиден",
+          rc == 0 and target2.is_file()
+          and target2.read_bytes() == target.read_bytes()
+          and rep2.get("fields") == []
+          and rep2.get("currentsLines") == block
+          and [item["id"] for item in ov2["layers"]]
+          == ["currents.lines"] and not errs2,
+          f"rc={rc} errs={errs2[:3]}")
+    out3 = Path(tempfile.mkdtemp(prefix="t13-currents-exp2-")) / "planet"
+    rc3 = _cli.export_only(out3, source_dir=tmp, export_fields="none",
+                           field_format="json")
+    check("(в) повторный export-only: байты карты и манифеста совпадают",
+          rc3 == 0
+          and (out3 / "maps" / "currents-lines.geojson").read_bytes()
+          == target2.read_bytes()
+          and (out3 / "maps" / "overlays.json").read_bytes()
+          == (out2 / "maps" / "overlays.json").read_bytes())
+    print(f"  (в) polygon generate (16×8, freq=4): {elapsed:.2f} с, "
+          f"features={len(coll.get('features', []))}")
+
+
+def test_cli_grid_and_export() -> None:
+    t0 = time.perf_counter()
+    tmp = Path(tempfile.mkdtemp(prefix="t13-currents-grid-")) / "planet"
+    report = _cli.generate(
+        SEED, tmp, _small_params(), width=360.0, height=180.0,
+        export_fields="none", mesh_mode="grid")
+    elapsed = time.perf_counter() - t0
+    maps = tmp / "maps"
+    target = maps / "currents-lines.geojson"
+    coll = json.loads(target.read_text(encoding="utf-8"))
+    block = report.get("currentsLines") or {}
+    ov = json.loads((maps / "overlays.json").read_text(encoding="utf-8"))
+    errs = overlays.validate_manifest(ov, maps)
+    layer = next((item for item in ov["layers"]
+                  if item.get("id") == "currents.lines"), None)
+    check("(в) grid generate: карта течений, блок и слой записаны, "
+          "validate_manifest без ошибок",
+          target.is_file() and bool(coll.get("features"))
+          and report.get("fields") == []
+          and block.get("file") == "maps/currents-lines.geojson"
+          and block.get("features") == len(coll["features"])
+          and block.get("bytes") == target.stat().st_size
+          and layer is not None and not errs,
+          f"block={block} errs={errs[:3]}")
+    out2 = Path(tempfile.mkdtemp(prefix="t13-currents-gexp-")) / "planet"
+    rc = _cli.export_only(out2, source_dir=tmp, export_fields="none",
+                          field_format="json")
+    target2 = out2 / "maps" / "currents-lines.geojson"
+    ov2 = json.loads((out2 / "maps" / "overlays.json")
+                     .read_text(encoding="utf-8"))
+    errs2 = overlays.validate_manifest(ov2, out2 / "maps")
+    check("(в) export-only (grid, none): rc=0, те же байты, манифест валиден",
+          rc == 0 and target2.is_file()
+          and target2.read_bytes() == target.read_bytes()
+          and [item["id"] for item in ov2["layers"]] == ["currents.lines"]
+          and not errs2, f"rc={rc} errs={errs2[:3]}")
+    print(f"  (в) grid generate (16×8): {elapsed:.2f} с, "
+          f"features={len(coll.get('features', []))}")
+
+
+def main() -> int:
+    t0 = time.perf_counter()
+    print("== (а) чистая функция: поток, цвета, суша/слабое, шов, детерминизм ==")
+    test_geometry_and_limits()
+    test_kind_colors()
+    test_land_and_weak_excluded()
+    test_determinism_and_errors()
+    print("== (б) писатель, report-блок и overlay ==")
+    test_writer_and_overlay()
+    print("== (в) CLI: generate polygon/grid + export-only ==")
+    test_cli_polygon_and_export()
+    test_cli_grid_and_export()
+    elapsed = time.perf_counter() - t0
+    print(f"\nИтог: {'все прошло' if FAILURES == 0 else f'провалов {FAILURES}'}"
+          f" ({elapsed:.2f} с)")
+    return 0 if FAILURES == 0 else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

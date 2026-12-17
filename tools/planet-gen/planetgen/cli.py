@@ -43,6 +43,8 @@ from .climate.mesh_pipeline import mesh_map_report
 from .climate.pipeline import (cache_climate_fields, cache_pipeline_fields,
                                run_pipeline)
 from .climate.artifacts import write_pipeline_artifacts
+from .climate.currents_lines import (write_currents_lines,
+                                     write_currents_overlay)
 from .climate.polygons import write_climate_polygons as write_climate_polygon_layers
 from . import field_export
 from .overlays import write_overlays
@@ -989,6 +991,14 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
         climate_polygons, climate_polygon_layers = write_climate_polygon_layers(
             maps, params, climate_layers)
         climate_layers_list = climate_layers_list + climate_polygon_layers
+        # T13: векторная карта течений — линии токов из годовых ocean.u/v и
+        # ocean.current_kind (grid — native срезы, polygon — report_view
+        # nearest-center nx×ny). Пишется и при --export-fields none.
+        currents_block, currents_layer = write_currents_lines(
+            maps, params, climate_outputs)
+        if currents_layer is not None:
+            climate_layers_list = climate_layers_list + [currents_layer]
+        report["currentsLines"] = currents_block
         report["climatePolygons"] = climate_polygons
         report["windField"] = wind_block
         report["temperatureField"] = temp_block
@@ -1012,6 +1022,7 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
         report["overlays"] = write_overlays(maps, report.get("seed", "?"),
                                             report.get("rng", "?"),
                                             extra=climate_layers_list)
+        report["overlays"]["currentsLines"] = currents_block.get("overlay")
         # GEN-0 / C0: стартовое состояние мира (t=0) + бюджетный отчёт.
         # Строим state ДО экспорта срезов: geo/water-поля planet.field/1 читают
         # реальные значения из t0_state через FieldContext.state (W2-GEN).
@@ -1216,9 +1227,10 @@ def export_only(out_dir: Path, *, source_dir: Path, export_fields: str,
         print(f"ошибка export-only: {err}")
         return 2
 
-    if not export_fields or export_fields == "none":
-        print("ошибка export-only: --export-fields=none, нечего экспортировать")
-        return 2
+    # T13: при --export-fields none карты (линии течений + манифест слоёв)
+    # всё равно пишутся; поля planet.field/1 не экспортируются.
+    if not export_fields:
+        export_fields = "none"
 
     maps = out_dir / "maps"
     maps.mkdir(parents=True, exist_ok=True)
@@ -1292,13 +1304,23 @@ def export_only(out_dir: Path, *, source_dir: Path, export_fields: str,
     ctx = field_export.FieldContext(climate, params, field, seed,
                                     rng_algorithm=rng_algorithm, state=t0_state)
     written: list[dict] = []
-    for field_id, doc in field_export.export_field_documents(ctx, export_fields):
-        filename = field_export.field_filename(field_id, ctx.epoch, field_format)
-        entry = field_export.write_field_document(
-            maps / field_export.FIELD_DIRECTORY / filename, doc, field_format)
-        written.append(entry)
+    if export_fields and export_fields != "none":
+        for field_id, doc in field_export.export_field_documents(ctx, export_fields):
+            filename = field_export.field_filename(field_id, ctx.epoch, field_format)
+            entry = field_export.write_field_document(
+                maps / field_export.FIELD_DIRECTORY / filename, doc, field_format)
+            written.append(entry)
     fields_block = field_export.build_fields_block(written)
     report["fields"] = fields_block
+
+    # T13: векторная карта течений и запись слоя currents.lines в манифесте
+    # (экспорт из кэша даёт те же байты, что generate; --export-fields none
+    # не отменяет карту).
+    currents_block, currents_layer = write_currents_lines(
+        maps, params, climate)
+    report["currentsLines"] = currents_block
+    report["overlays"] = write_currents_overlay(
+        maps, currents_layer, seed=f"{seed:#x}", rng=rng_algorithm)
 
     # Полный манифест данных запуска (все данные запуска + перечень экспортированных слоёв).
     run_manifest = {
