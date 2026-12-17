@@ -507,3 +507,103 @@ def surface_corrections_mesh(mesh, temperature_c: np.ndarray,
     return surface_corrections_cells(
         temperature_c, height_m, is_water, lat, edges_ab=ab,
         edge_length_m=lens, max_km=max_km)
+
+
+# ── сезонная поверхность без эвристики f_c/m0 (P7) ────────────────────────
+# T_month приходит из EBM/орбиты; здесь только поправка на высоту и
+# диагностика a_season = (max_m T_month − min_m T_month)/2.
+def surface_corrections_monthly_cells(t_annual, t_month, height_m, *,
+                                     lapse_k_per_km: float = 6.5) -> dict:
+    """Поправка сезонной поверхности по ячейкам `(N,)`.
+
+    Входы:
+    - `t_annual` — годовая температура, °C, форма `(N,)`;
+    - `t_month` — месячные температуры из EBM, °C, форма `(12, N)`;
+    - `height_m` — высота, м, скаляр или `(N,)`;
+    - `lapse_k_per_km` — градиент, K/км (по умолчанию 6,5).
+
+    Сезонный ход (фаза/амплитуда) определяется входом `t_month` (EBM/орбита);
+    здесь только высотная поправка `Γ·max(0, h)` применяется к `t_annual` и
+    ко всем 12 месяцам одинаково. `a_season` — диагностика, не вход.
+
+    Выход: `{"t_sfc": (N,), "t_month": (12, N), "a_season": (N,)}` float64.
+    """
+    try:
+        lapse = float(lapse_k_per_km)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"lapse_k_per_km: ожидается число, "
+                         f"получено {lapse_k_per_km!r}") from exc
+    if not np.isfinite(lapse) or lapse <= 0.0:
+        raise ValueError(f"lapse_k_per_km {lapse_k_per_km} должно быть "
+                         f"конечным > 0")
+
+    t = np.asarray(t_annual, dtype=float)
+    if t.ndim != 1 or t.size == 0:
+        raise ValueError(f"t_annual: ожидается поле (N,), получено {t.shape}")
+    if not np.all(np.isfinite(t)):
+        raise ValueError("t_annual: содержит NaN/inf")
+    n = int(t.size)
+
+    tm = np.asarray(t_month, dtype=float)
+    if tm.ndim != 2 or tm.shape != (12, n):
+        raise ValueError(f"t_month: ожидается форма (12, {n}), "
+                         f"получено {tm.shape}")
+    if not np.all(np.isfinite(tm)):
+        raise ValueError("t_month: содержит NaN/inf")
+
+    h = np.asarray(height_m, dtype=float)
+    if h.ndim == 0:
+        h = np.full(n, float(h), dtype=float)
+    if h.shape != (n,):
+        raise ValueError(f"height_m: ожидается форма ({n},) или скаляр, "
+                         f"получено {h.shape}")
+    if not np.all(np.isfinite(h)):
+        raise ValueError("height_m: содержит NaN/inf")
+
+    corr = (lapse * 1.0e-3) * np.maximum(h, 0.0)  # (N,)
+    t_sfc = t - corr
+    t_month_out = tm - corr[None, :]
+    a_season = 0.5 * (t_month_out.max(axis=0) - t_month_out.min(axis=0))
+
+    return {
+        "t_sfc": np.asarray(t_sfc, dtype=np.float64),
+        "t_month": np.asarray(t_month_out, dtype=np.float64),
+        "a_season": np.asarray(a_season, dtype=np.float64),
+    }
+
+
+def surface_corrections_monthly_mesh(mesh, t_annual, t_month, height_m, *,
+                                     lapse_k_per_km: float = 6.5) -> dict:
+    """Mesh-обёртка: проверяет размеры по `mesh`, делегирует cells-версии."""
+    n_cells = getattr(mesh, "n_cells", None)
+    if n_cells is None:
+        cells = getattr(mesh, "cells", None)
+        if cells is None:
+            raise ValueError("mesh: отсутствует атрибут n_cells/cells")
+        try:
+            n_cells = len(cells)
+        except TypeError as exc:
+            raise ValueError("mesh: некорректный атрибут cells") from exc
+    try:
+        n = int(n_cells)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"mesh: n_cells должно быть целым, "
+                         f"получено {n_cells!r}") from exc
+    if n <= 0:
+        raise ValueError(f"mesh: n_cells {n} <= 0")
+
+    try:
+        la = len(t_annual)
+    except TypeError as exc:
+        raise ValueError("t_annual: ожидается последовательность (N,)") from exc
+    if la != n:
+        raise ValueError(f"t_annual: len={la} != mesh.n_cells={n}")
+
+    tm = np.asarray(t_month)
+    if tm.shape != (12, n):
+        raise ValueError(f"t_month: ожидается форма (12, {n}), "
+                         f"получено {tm.shape}")
+
+    return surface_corrections_monthly_cells(
+        t_annual, t_month, height_m, lapse_k_per_km=lapse_k_per_km)
+
