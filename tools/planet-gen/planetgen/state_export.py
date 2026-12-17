@@ -768,12 +768,56 @@ def build_t0_state(*, seed: int, epoch: str, params: Any, field: list[list[float
     wind = climate.get("wind") if isinstance(climate.get("wind"), dict) else {}
     wind_u = wind.get("u")
     wind_v = wind.get("v")
+
+    def _ice_grid(value: Any, *, dtype: Any, name: str) -> np.ndarray:
+        arr = np.asarray(value)
+        if arr.ndim == 1:
+            # Mesh/flat form (N,): accept as-is; reshape to (ny,nx) when it matches the grid.
+            if ny > 0 and nx > 0 and arr.size == ny * nx:
+                arr = arr.reshape(ny, nx)
+            else:
+                arr = arr.astype(dtype)
+                if not np.all(np.isfinite(arr.astype(float))):
+                    raise ValueError(f"state_export: {name} содержит NaN/inf")
+                return arr
+        if arr.ndim != 2:
+            raise ValueError(f"state_export: {name} должна быть 2D или 1D, получено {arr.shape}")
+        if ny > 0 and nx > 0 and arr.shape != (ny, nx):
+            raise ValueError(f"state_export: {name} имеет форму {arr.shape}, ожидается ({ny}, {nx}) или ({ny * nx},)")
+        arr = arr.astype(dtype)
+        if not np.all(np.isfinite(arr.astype(float))):
+            raise ValueError(f"state_export: {name} содержит NaN/inf")
+        return arr
+
+    def _ice_data(arr: np.ndarray) -> list:
+        if arr.ndim == 1:
+            if np.issubdtype(arr.dtype, np.integer):
+                return [int(x) for x in arr]
+            return [float(x) for x in arr.astype(np.float32)]
+        if np.issubdtype(arr.dtype, np.integer):
+            return _u8_grid(arr)
+        return _f32_grid(arr)
+
     sea_ice = None
+    sea_ice_proxy = True
+    ice_bridge_mask = None
+    ice_source = climate.get("ice") if isinstance(climate.get("ice"), dict) else None
+    if ice_source is not None and _nonempty(ice_source.get("ice_fraction_annual")) is not None:
+        ice_frac = _ice_grid(ice_source.get("ice_fraction_annual"), dtype=np.float32, name="ice.ice_fraction_annual")
+        ice_frac = np.clip(ice_frac.astype(np.float32), 0.0, 1.0)
+        sea_ice = ice_frac
+        sea_ice_proxy = False
+        if _nonempty(ice_source.get("ice_bridge_mask_annual")) is not None:
+            ice_bridge = _ice_grid(ice_source.get("ice_bridge_mask_annual"), dtype=np.uint8, name="ice.ice_bridge_mask_annual")
+            ice_bridge_mask = (np.asarray(ice_bridge) > 0).astype(np.uint8)
+
     snow_swe = None
     # MVP proxies (explicitly marked as proxy in metadata): derive from annual T.
     if t_annual is not None:
         t = np.asarray(t_annual, dtype=np.float32)
-        sea_ice = np.where(np.asarray(water) > 0, np.clip((-2.0 - t) / 10.0, 0.0, 1.0), 0.0).astype(np.float32)
+        if sea_ice is None:
+            sea_ice = np.where(np.asarray(water) > 0, np.clip((-2.0 - t) / 10.0, 0.0, 1.0), 0.0).astype(np.float32)
+            sea_ice_proxy = True
         snow_swe = np.where(np.asarray(water) > 0, 0.0, np.clip((-t) / 20.0, 0.0, 1.0) * 0.05).astype(np.float32)
     soil = None
     if p_ann is not None and e_ann is not None:
@@ -834,7 +878,10 @@ def build_t0_state(*, seed: int, epoch: str, params: Any, field: list[list[float
                 "atmosphere.wind_v_ms": {"kind": "scalar", "units": "m/s", "data": _f32_grid(wind_v) if wind_v is not None else [], "proxy": False},
                 "ocean.sst_c": {"kind": "scalar", "units": "C", "data": _f32_grid(sst) if sst is not None else []},
                 "ocean.salinity_psu": {"kind": "scalar", "units": "psu", "data": _f32_grid(sal) if sal is not None else []},
-                "cryosphere.sea_ice_fraction": {"kind": "scalar", "units": "1", "data": _f32_grid(sea_ice) if sea_ice is not None else [], "proxy": True},
+                "cryosphere.sea_ice_fraction": {"kind": "scalar", "units": "1", "data": _ice_data(sea_ice) if sea_ice is not None else [], "proxy": bool(sea_ice_proxy)},
+                **({
+                    "cryosphere.ice_bridge_mask": {"kind": "mask", "units": "1", "data": _ice_data(ice_bridge_mask), "proxy": False, "source": "generated"}
+                } if ice_bridge_mask is not None else {}),
                 "cryosphere.snow_swe_m": {"kind": "scalar", "units": "m", "data": _f32_grid(snow_swe) if snow_swe is not None else [], "proxy": True},
                 "hydrology.soil_moisture_m": {"kind": "scalar", "units": "m", "data": _f32_grid(soil) if soil is not None else [], "proxy": True},
             },
