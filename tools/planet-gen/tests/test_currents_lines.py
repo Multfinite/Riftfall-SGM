@@ -223,6 +223,19 @@ def test_determinism_and_errors() -> None:
         bad = True
     check("(а) несовпадение форм u/v/kind → ValueError", bad)
 
+    # shape guard в writer (V04-1): сетка не совпадает с params.grid
+    params = PlanetParams(grid=(36, 18))
+    bad_shape = False
+    try:
+        cl.write_currents_lines(Path(tempfile.mkdtemp()), params,
+                                {"ocean": {"u": np.zeros((4, 4)),
+                                           "v": np.zeros((4, 4)),
+                                           "current_kind": np.zeros((4, 4), dtype=np.uint8)}})
+    except ValueError as err:
+        bad_shape = "params.grid" in str(err)
+    check("(а/V04-1) write_currents_lines: рассинхрон формы с params.grid → понятный ValueError",
+          bad_shape)
+
 
 # ── (б) писатель, блок отчёта и overlay ─────────────────────────────────────
 
@@ -313,6 +326,30 @@ def test_writer_and_overlay() -> None:
               ids1 == ["currents.lines"] and ids2 == ["currents.lines"]
               and not errs and ov1.get("layers") == 1
               and ov2.get("layers") == 1)
+
+    # V04-3: битый/чужой существующий манифест — не молча заменять, а ошибка
+    with tempfile.TemporaryDirectory() as td:
+        maps = Path(td)
+        bad = maps / "overlays.json"
+        bad.write_text("{not-json", encoding="utf-8")
+        raised = None
+        try:
+            cl.write_currents_overlay(maps, layer, seed="0x5eed", rng="pcg32")
+        except ValueError as err:
+            raised = str(err)
+        check("(б/V04-3) битый overlays.json → ValueError, файл не перезаписан",
+              raised is not None and "не читается" in raised
+              and bad.read_text(encoding="utf-8") == "{not-json",
+              str(raised))
+        bad.write_text(json.dumps({"schema": "other/1", "layers": []}),
+                       encoding="utf-8")
+        raised2 = None
+        try:
+            cl.write_currents_overlay(maps, layer, seed="0x5eed", rng="pcg32")
+        except ValueError as err:
+            raised2 = str(err)
+        check("(б/V04-3) чужая схема overlays.json → ValueError",
+              raised2 is not None and "чужую схему" in raised2, str(raised2))
 
     # всесуша: файл пустой, слой не объявляется
     with tempfile.TemporaryDirectory() as td:
@@ -449,8 +486,97 @@ def test_cli_grid_and_export() -> None:
           and target2.read_bytes() == target.read_bytes()
           and [item["id"] for item in ov2["layers"]] == ["currents.lines"]
           and not errs2, f"rc={rc} errs={errs2[:3]}")
+
+    # V04-5: export-only в каталог с полным манифестом (merge) + state в export-only
+    out_merge = Path(tempfile.mkdtemp(prefix="t13-currents-merge-")) / "planet"
+    maps_merge = out_merge / "maps"
+    maps_merge.mkdir(parents=True, exist_ok=True)
+    # кладём манифест с чужим слоем (без файла — валидатор не проверяет file I/O
+    # сам по себе, но нам нужен валидный кейс: используем только manifest merge
+    # через write_currents_overlay напрямую и проверяем сохранность).
+    existing = {
+        "schema": overlays.SCHEMA,
+        "planet": {"seed": "0x5eed", "rng": "pcg32", "revision": 1},
+        "layers": [
+            {"id": "climate.koppen", "label": "K", "group": "climate",
+             "order": 311, "file": "climate/koppen.geojson",
+             "style": {"type": "fill", "colorProperty": "color",
+                       "sortBy": "level", "opacity": 0.45, "outlineColor": "#0d141c"},
+             "properties": {"color": "color", "level": "level"},
+             "button": {"kind": "toggle", "default": False},
+             "legend": {"kind": "bands", "items": [{"label": "A", "color": "#cc3333"}]},
+             "producer": {"stage": "CLASSIFY", "inputsDigest": "sha256:x", "epoch": 0}}
+        ],
+    }
+    (maps_merge / "overlays.json").write_text(
+        json.dumps(existing, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    # Подкладываем файл слоя, чтобы validate_manifest не ругался на отсутствующий.
+    (maps_merge / "climate").mkdir(parents=True, exist_ok=True)
+    (maps_merge / "climate" / "koppen.geojson").write_text(
+        '{"type":"FeatureCollection","features":[{"type":"Feature","geometry":{"type":"MultiPolygon","coordinates":[[[[-1,0],[1,0],[1,1],[-1,1],[-1,0]]]]},"properties":{"code":1,"label":"A","color":"#cc3333","level":1}}]}',
+        encoding="utf-8")
+    _b, layer_cur = cl.write_currents_lines(maps_merge, _small_params((16, 8)),
+                                            _cli_generate_climate_stub())
+    ovm = cl.write_currents_overlay(maps_merge, layer_cur, seed="0x5eed", rng="pcg32")
+    manifest_m = json.loads((maps_merge / "overlays.json").read_text(encoding="utf-8"))
+    ids_m = [item["id"] for item in manifest_m["layers"]]
+    check("(в/V04-5) merge в существующий манифест: чужой слой сохранён, currents.lines добавлен",
+          ids_m == ["climate.koppen", "currents.lines"] and ovm.get("layers") == 2,
+          str(ids_m))
+
+    # V04-5: export-only из generate создаёт state.t000000.json
+    out_state = Path(tempfile.mkdtemp(prefix="t13-currents-state-")) / "planet"
+    rc_state = _cli.export_only(out_state, source_dir=tmp, export_fields="none",
+                                field_format="json")
+    state_ok = (out_state / "state.t000000.json").is_file()
+    report_state = json.loads((out_state / "report.json").read_text(encoding="utf-8"))
+    check("(в/V04-5) export-only пишет state.t000000.json и state в report",
+          rc_state == 0 and state_ok
+          and isinstance(report_state.get("state"), dict)
+          and report_state["state"].get("file") == "state.t000000.json",
+          f"rc={rc_state} state={state_ok}")
+
+    # V04-2: export-only не падает трейсбеком, если в кэше нет ocean.current_kind
+    import pickle
+    cache_path = tmp / "cache.pkl"
+    cache = pickle.loads(cache_path.read_bytes())
+    # портим кэш: убираем current_kind из climate_full/ocean и climate
+    for key in ("climate_full", "climate"):
+        c = cache.get(key)
+        if isinstance(c, dict) and isinstance(c.get("ocean"), dict):
+            c = dict(c)
+            o = dict(c["ocean"])
+            o.pop("current_kind", None)
+            c["ocean"] = o
+            cache[key] = c
+    broken = Path(tempfile.mkdtemp(prefix="t13-currents-broken-")) / "planet"
+    broken.mkdir(parents=True, exist_ok=True)
+    broken.joinpath("cache.pkl").write_bytes(pickle.dumps(cache, protocol=4))
+    # копируем report.json, если нужен export_only для source metadata
+    if (tmp / "report.json").exists():
+        broken.joinpath("report.json").write_bytes((tmp / "report.json").read_bytes())
+    rc_broken = _cli.export_only(broken, source_dir=broken, export_fields="none",
+                                 field_format="json")
+    rep_broken = None
+    if (broken / "report.json").exists():
+        rep_broken = json.loads((broken / "report.json").read_text(encoding="utf-8"))
+    check("(в/V04-2) export-only без current_kind в кэше: rc=0, current_kind восстановлен",
+          rc_broken == 0 and isinstance(rep_broken, dict)
+          and rep_broken.get("currentsLinesRecovered") == "current_kind"
+          and (broken / "maps" / "currents-lines.geojson").is_file(),
+          f"rc={rc_broken} recovered={None if rep_broken is None else rep_broken.get('currentsLinesRecovered')}")
+
     print(f"  (в) grid generate (16×8): {elapsed:.2f} с, "
           f"features={len(coll.get('features', []))}")
+
+
+def _cli_generate_climate_stub():
+    """Минимальный climate для merge-теста (без полного generate)."""
+    nx, ny = 16, 8
+    u = np.full((ny, nx), 0.2)
+    v = np.zeros((ny, nx))
+    kind = np.full((ny, nx), 3, dtype=np.uint8)
+    return {"ocean": {"u": u, "v": v, "current_kind": kind}}
 
 
 def main() -> int:

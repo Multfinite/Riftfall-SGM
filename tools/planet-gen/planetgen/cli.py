@@ -1316,6 +1316,26 @@ def export_only(out_dir: Path, *, source_dir: Path, export_fields: str,
     # T13: векторная карта течений и запись слоя currents.lines в манифесте
     # (экспорт из кэша даёт те же байты, что generate; --export-fields none
     # не отменяет карту).
+    ocean = (climate or {}).get("ocean") or {}
+    if ("current_kind" not in ocean and "u" in ocean and "v" in ocean
+            and "t_anomaly" in ocean):
+        # Старые кэши могут не содержать current_kind (export-only трейсбекал
+        # ValueError). Восстанавливаем по тому же правилу, что в ocean.py.
+        import numpy as _np
+        ocean = dict(ocean)
+        _is_water = climate.get("is_water")
+        if _is_water is None:
+            _is_water = _np.ones(_np.asarray(ocean["u"]).shape, dtype=bool)
+        else:
+            _is_water = _np.asarray(_is_water, dtype=bool)
+        from .climate.ocean import classify_current_kind as _classify_kind
+        _speed = _np.hypot(_np.asarray(ocean["u"], dtype=float),
+                           _np.asarray(ocean["v"], dtype=float))
+        ocean["current_kind"] = _classify_kind(
+            _speed, _np.asarray(ocean["t_anomaly"], dtype=float), _is_water)
+        climate = dict(climate)
+        climate["ocean"] = ocean
+        report["currentsLinesRecovered"] = "current_kind"
     currents_block, currents_layer = write_currents_lines(
         maps, params, climate)
     report["currentsLines"] = currents_block

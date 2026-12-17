@@ -325,7 +325,12 @@ def currents_lines_collection(
         return pieces
 
     def classify_piece(piece: list[tuple[float, float]]):
-        """Доминирующий kind (взвешенно по длине), средняя скорость, длина."""
+        """Доминирующий kind (взвешенно по длине), средняя скорость, длина.
+
+        В длину/веса входят только ненулевые сегменты (`kind in {1,2,3}`):
+        суша/`kind == 0` не влияет на выбор цвета и не засчитывается в порог
+        `minLengthDeg` (см. контракт §10.2 п.5).
+        """
         weights = {KIND_WARM: 0.0, KIND_COLD: 0.0, KIND_NEUTRAL: 0.0}
         speed_sum = 0.0
         total_len = 0.0
@@ -335,10 +340,11 @@ def currents_lines_collection(
                 continue
             mid_lon = _wrap_lon(0.5 * (lon1 + lon2))
             mid_lat = 0.5 * (lat1 + lat2)
-            total_len += seg
             code = kind_at(mid_lon, mid_lat)
-            if code in weights:
-                weights[code] += seg
+            if code not in weights:
+                continue
+            total_len += seg
+            weights[code] += seg
             uu, vv = sample_uv(mid_lon, mid_lat)
             speed_sum += math.hypot(uu, vv) * seg
         if total_len < min_length_deg or total_len <= 0.0:
@@ -469,6 +475,11 @@ def write_currents_lines(maps, params, climate: dict, **kwargs) -> tuple[dict, d
     (в пустом случае — валидный `FeatureCollection` с пустым `features`).
     """
     maps = Path(maps)
+    grid = getattr(params, "grid", None)
+    if grid is not None and len(grid) == 2:
+        nx_expected, ny_expected = int(grid[0]), int(grid[1])
+    else:
+        nx_expected = ny_expected = None
     ocean = (climate or {}).get("ocean") or {}
     u = ocean.get("u")
     v = ocean.get("v")
@@ -476,6 +487,24 @@ def write_currents_lines(maps, params, climate: dict, **kwargs) -> tuple[dict, d
     if u is None or v is None or kind is None:
         raise ValueError(
             "write_currents_lines: в climate.ocean нужны u, v, current_kind")
+    u_arr = np.asarray(u)
+    v_arr = np.asarray(v)
+    k_arr = np.asarray(kind)
+    if u_arr.ndim != 2:
+        raise ValueError(
+            "write_currents_lines: ocean.u ожидается (ny, nx), "
+            f"получено {u_arr.shape}")
+    if v_arr.shape != u_arr.shape or k_arr.shape != u_arr.shape:
+        raise ValueError(
+            "write_currents_lines: формы ocean.u/v/current_kind не совпадают: "
+            f"u={u_arr.shape}, v={v_arr.shape}, current_kind={k_arr.shape}")
+    if (nx_expected is not None
+            and u_arr.shape != (ny_expected, nx_expected)):
+        raise ValueError(
+            "write_currents_lines: форма ocean.u/v/current_kind "
+            f"{u_arr.shape} не совпадает с params.grid "
+            f"(nx={nx_expected}, ny={ny_expected}) -> ожидалось "
+            f"({ny_expected}, {nx_expected})")
     collection = currents_lines_collection(u, v, kind, **kwargs)
     features = collection["features"]
     counts = _kind_counts(features)
@@ -530,27 +559,45 @@ def write_currents_overlay(maps, layer: dict | None, *, seed: str,
     уже есть (например, экспорт в тот же каталог `--out`), он сохраняется:
     запись `currents.lines` заменяется/добавляется, остальные слои не
     трогаются. Манифест проверяется `validate_manifest` до записи.
+
+    При битом/нечитаемом существующем манифесте (не JSON, чужая схема,
+    `layers` не список) функция падает с понятной `ValueError` и не
+    перезаписывает файл — чтобы не потерять чужие слои молча.
     """
     maps = Path(maps)
     target = maps / "overlays.json"
     manifest = None
     if target.is_file():
+        raw = target.read_text(encoding="utf-8")
         try:
-            loaded = json.loads(target.read_text(encoding="utf-8"))
-            if (isinstance(loaded, dict)
-                    and loaded.get("schema") == OVERLAYS_SCHEMA
-                    and isinstance(loaded.get("layers"), list)):
-                manifest = loaded
-        except ValueError:
-            manifest = None
+            loaded = json.loads(raw)
+        except ValueError as err:
+            raise ValueError(
+                f"write_currents_overlay: существующий {target.name} не читается "
+                f"как JSON: {err}") from err
+        if not isinstance(loaded, dict):
+            raise ValueError(
+                "write_currents_overlay: существующий overlays.json должен быть "
+                f"JSON-объектом, получен {type(loaded).__name__}")
+        if loaded.get("schema") != OVERLAYS_SCHEMA:
+            raise ValueError(
+                "write_currents_overlay: существующий overlays.json имеет чужую "
+                f"схему {loaded.get('schema')!r}, ожидалась {OVERLAYS_SCHEMA!r}")
+        if not isinstance(loaded.get("layers"), list):
+            raise ValueError(
+                "write_currents_overlay: существующий overlays.json.layers должен "
+                f"быть списком, получен {type(loaded.get('layers')).__name__}")
+        manifest = loaded
     if manifest is None:
         manifest = {
             "schema": OVERLAYS_SCHEMA,
             "planet": {"seed": seed, "rng": rng, "revision": 1},
             "layers": [],
         }
-    layers = [item for item in manifest.get("layers", [])
-              if item.get("id") != CURRENTS_LAYER_ID]
+    existing_layers = manifest.get("layers", [])
+    layers = [item for item in existing_layers
+              if not (isinstance(item, dict)
+                      and item.get("id") == CURRENTS_LAYER_ID)]
     if layer is not None:
         layers.append(layer)
     manifest["layers"] = layers
