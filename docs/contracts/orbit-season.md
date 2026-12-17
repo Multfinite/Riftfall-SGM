@@ -54,7 +54,7 @@ source: "docs/design/orbit-seasons-sea-ice/README.md §4.1, §5.1, §5.4; tools/
 
 | Параметр | Тип | Дефолт | Валидация | Смысл |
 | --- | --- | --- | --- | --- |
-| `rotation_axis_tilt_deg` (ε) | float | `0.0` | `params`: `[0, 180]`; `OrbitConfig`: `[0, 90]` — расхождение, Q-ORBIT-02 | наклон оси к нормали орбиты (обликвити) |
+| `rotation_axis_tilt_deg` (obliquity) | float | `0.0` | `[0, 90]` в `PlanetParams.validate()` и `OrbitConfig` (V06/M5; Q-ORBIT-02 закрыт) | Наклон оси к нормали орбиты (обликвити) |
 | `orbit_eccentricity` (e) | float | `0.0` | конечное, `0 ≤ e < 0.95` | эксцентриситет орбитального эллипса |
 | `orbit_perihelion_longitude_deg` (ϖ) | float | `0.0` | конечное, `[0, 360)` | долгота перигелия от точки равноденствия |
 | `orbit_period_days` (P) | float | `365.25` | конечное, `> 0` | период обращения (год); длина месяца `P/12` |
@@ -241,15 +241,15 @@ python tests/test_climate_insolation.py
 
 - `Q-ORBIT-01` (из дизайна §8): землеподобный пресет `ε=23.44°`, `e=0.0167`,
   `ϖ≈283°`, `P=365.2422` остаётся примером конфигурации, не дефолтом.
-- `Q-ORBIT-02`: расхождение диапазона наклона оси: `PlanetParams` принимает
+- `Q-ORBIT-02` (закрыт, V06/M5): obliquity/tilt ограничен `[0,90]` в `PlanetParams.validate()` и в `OrbitConfig` (единый контракт).
   `[0, 180]`, `OrbitConfig` требует `[0, 90]`, дизайн §4.1 задаёт `0…90`.
   Нужно решение, нормализуется ли `ε > 90°` или отклоняется.
-- `Q-ORBIT-03`: `planet.orbit/1` нигде не эмитится; не зафиксированы ключ-обёртка
+- `Q-ORBIT-03` (открыт, отложен): отдельный артефакт `planet.orbit/1` не публикуется; orbit доступен как диагностика `climate["orbit"]`, в `report.orbit` и в `state.meta.orbit` (V06/m6).
   (например, `schema`), точное место в `report`/`diagnostics`/`state.meta`.
-- `Q-ORBIT-04`: `insolation.py` не использует `OrbitConfig` (нет `ϖ`, месяцы —
+- `Q-ORBIT-04` (закрыт, V06/m1): `climate/insolation.py` использует `OrbitConfig`/mean-anomaly quadrature; старый 30°-секторный путь заменён.
   равные 30°-сектора солнечной долготы, сигнатуры не принимают `P`/`ϖ`);
   `tests/test_climate_insolation_orbit.py` отсутствует. REQ-O2 не выполнен.
-- `Q-ORBIT-05`: `samples_per_month` (по умолчанию 8) — аргумент метода, а не
+- `Q-ORBIT-05` (открыт, низкий приоритет): `samples_per_month` остаётся аргументом OrbitConfig (default 8), не полем `PlanetParams`.
   поле `PlanetParams`; нужно подтвердить, что это постоянная численного
   качества, а не вводный параметр.
 

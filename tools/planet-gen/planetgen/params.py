@@ -371,8 +371,9 @@ class PlanetParams:
             raise ValueError("доля суши должна быть между 0 и 1")
         if self.rotation_period_seconds <= 0:
             raise ValueError("период вращения должен быть положительным")
-        if not 0.0 <= self.rotation_axis_tilt_deg <= 180.0:
-            raise ValueError("наклон оси задаётся в [0, 180] градусах")
+        # V06/M5: OrbitConfig/seasonal design use obliquity in [0,90].
+        if not 0.0 <= self.rotation_axis_tilt_deg <= 90.0:
+            raise ValueError("наклон оси задаётся в [0, 90] градусах")
         if not 0.0 <= self.rotation_axis_azimuth_deg <= 360.0:
             raise ValueError("азимут оси задаётся в [0, 360] градусах")
         if not self.star_distance_au > 0.0:

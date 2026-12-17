@@ -171,6 +171,10 @@ def main() -> int:
     expect_valueerror(lambda: invalid(ice_bridge_thickness_threshold_m=0), "bridge thick<=0 raises")
     expect_valueerror(lambda: invalid(ice_albedo_passes=0), "albedo passes<1 raises")
     expect_valueerror(lambda: invalid(ice_ocean_passes=0), "ocean passes<1 raises")
+    # V06/M5: obliquity/tilt must be [0,90] (OrbitConfig/design contract)
+    expect_valueerror(lambda: invalid(rotation_axis_tilt_deg=90.1), "tilt>90 raises")
+    expect_valueerror(lambda: invalid(rotation_axis_tilt_deg=-1.0), "tilt<0 raises")
+    p90 = PlanetParams(rotation_axis_tilt_deg=90.0); p90.validate(); check("tilt=90 valid", True)
     # sea_ice_freeze_temp_c must be <0
     expect_valueerror(lambda: invalid(sea_ice_freeze_temp_c=0), "freeze>=0 raises")
     try:

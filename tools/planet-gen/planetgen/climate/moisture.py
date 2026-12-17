@@ -156,11 +156,21 @@ def saturation_vapor_pressure(t_c: float | np.ndarray) -> float | np.ndarray:
 
     Коэффициенты Alduchov & Eskridge 1996 над водой; ошибка < 0,4 % при
     −40…+50 °C. Чистая функция от T, °C.
+
+    При T < −240 °C формула вне области применимости и знаменатель
+    (243,04 + T) меняет знак, что даёт переполнение exp (V06/M4). Давление
+    насыщения физически пренебрежимо мало — возвращаем 0.
     """
     t = np.asarray(t_c, dtype=float)
     if not np.all(np.isfinite(t)):
         raise ValueError("t_c: содержит NaN/inf")
-    return MAGNUS_A_PA * np.exp(MAGNUS_B * t / (MAGNUS_C_DEG + t))
+    # Защита от overflow при очень низких T (M4): clamp аргумента + ноль.
+    t_safe = np.where(t < -240.0, -240.0, t)
+    denom = MAGNUS_C_DEG + t_safe
+    denom = np.where(denom <= 0.0, 1.0, denom)
+    e_s = MAGNUS_A_PA * np.exp(MAGNUS_B * t_safe / denom)
+    e_s = np.where(t < -240.0, 0.0, e_s)
+    return e_s
 
 
 def saturation_mixing_ratio(e_s_pa: float | np.ndarray,
@@ -491,7 +501,11 @@ def moisture_budget(u: np.ndarray,
             raise
         _nk = None
 
-    if _nk is not None and ice is None:
+    # M6: нативный путь не знает об ice, но при нулевом/отсутствующем льде
+    # результат идентичен python-ветке. Разрешаем native, когда ice нет или
+    # нулевой; ненулевой ice остаётся на python-ветке (семантика ice сохранена).
+    _ice_active = ice is not None and bool(np.any(np.asarray(ice) != 0.0))
+    if _nk is not None and not _ice_active:
         # Chunk by checkpoint_every to preserve step_callback/progress.
         cb_every = checkpoint_every if (checkpoint_every > 0 and step_callback is not None) else 0
         step_from = start_step

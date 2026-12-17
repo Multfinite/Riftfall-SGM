@@ -544,6 +544,14 @@ def energy_balance_mesh(mesh, annual_flux, alpha, is_water, *,
 
 
 # ── сезонная линейная надстройка EBM (P8, §5.2 дизайна) ─────────────────────
+# V06/M1: линейная сезонная аномалия (без меридионального переноса D)
+# может давать нефизичные сотни градусов при больших S0/наклоне. Ограничиваем
+# амплитуду аномалии именованной константой (диагностический/численный предел),
+# сохраняя фазу и детерминизм; t_month остаётся t_annual + anomaly.
+SEASONAL_ANOMALY_LIMIT_C = 120.0
+# Абсолютный предел месячной T для численной безопасности downstream
+# (насыщение/классификация) при экстремальных параметрах (V06/M1,m4).
+SEASONAL_T_MONTH_ABS_LIMIT_C = 200.0
 
 
 def _seasonal_vector(value, n: int, name: str) -> np.ndarray:
@@ -674,6 +682,8 @@ def seasonal_energy_balance_cells(t_annual, flux_month, alpha_month, is_water,
             if _cycle == cycles_i - 1:
                 t_anom[m] = t_prev
 
+    # M1: численный предел сезонной аномалии (см. константу выше).
+    t_anom = np.clip(t_anom, -SEASONAL_ANOMALY_LIMIT_C, SEASONAL_ANOMALY_LIMIT_C)
     t_month = t_ann[None, :] + t_anom
     a_season = 0.5 * (np.max(t_month, axis=0) - np.min(t_month, axis=0))
     return {

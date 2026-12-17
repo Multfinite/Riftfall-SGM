@@ -852,9 +852,7 @@ def build_t0_state(*, seed: int, epoch: str, params: Any, field: list[list[float
         # сетке (nx×ny, nearest-center проекция полей Mesh), а источник —
         # полигональный меш; ссылка на источник фиксируется в state.grid.mesh.
         grid_block["mesh"] = mesh_info
-    state = {
-        "schema": SCHEMA,
-        "meta": {
+    meta = {
             "seed": f"{int(seed):#x}",
             "epoch": epoch,
             "t": 0,
@@ -862,7 +860,21 @@ def build_t0_state(*, seed: int, epoch: str, params: Any, field: list[list[float
             "timeUnit": "day",
             "producer": "planetgen",
             "pipelineVersion": str(climate.get("version")),
-        },
+        }
+    # V06/m6: экспортируем orbit-диагностику в meta, если pipeline её вычислил.
+    orbit = climate.get("orbit") if isinstance(climate, dict) else None
+    if isinstance(orbit, dict):
+        meta["orbit"] = {
+            "schema": "planet.orbit/1",
+            "period_days": float(orbit.get("period_days", 0.0)),
+            "eccentricity": float(orbit.get("eccentricity", 0.0)),
+            "obliquity_deg": float(orbit.get("obliquity_deg", 0.0)),
+            "perihelion_longitude_deg": float(orbit.get("perihelion_longitude_deg", 0.0)),
+            "s0_wm2": float(orbit.get("s0_wm2", 0.0)),
+        }
+    state = {
+        "schema": SCHEMA,
+        "meta": meta,
         "grid": grid_block,
         "layers": {
             "static": {

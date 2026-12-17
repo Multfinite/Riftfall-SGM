@@ -97,9 +97,6 @@ STEPS_OCEAN = _ocean.STEPS_DEFAULT                  # 300 (§4)
 # SOLAR_CONSTANT_WM2 — солнечная постоянная на 1 AU (физическая константа источника),
 # не "жёсткий S0 модели": реальный S0 вычисляется из luminosity/distance/s0Scale (D0-2).
 SOLAR_CONSTANT_WM2 = 1361.0
-# Оставлено для mesh-пути (mesh_pipeline читает константу до его перевода на
-# OrbitConfig); растровый путь конвейера орбиту берёт из OrbitConfig.
-ECCENTRICITY_DEFAULT = 0.0
 GREENHOUSE_DEFAULT_WM2 = 0.0
 PRESSURE_DEFAULT_PA = _moisture.PRESSURE_DEFAULT   # 101325 Pa (fallback)
 GRAVITY_DEFAULT_MS2 = _wind.GRAVITY_DEFAULT        # 9.81 m/s^2 (fallback)
@@ -606,9 +603,13 @@ def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
                 _season["t_month"], height.ravel())
             # Остальные ключи surf (f_c, d_coast_km) сохраняются: они нужны
             # downstream-стадиям и кэшу климата.
+            _tm = np.clip(np.asarray(_mon_surf["t_month"], dtype=float),
+                          -_ebalance.SEASONAL_T_MONTH_ABS_LIMIT_C,
+                          _ebalance.SEASONAL_T_MONTH_ABS_LIMIT_C)
             surf["t_sfc"] = _mon_surf["t_sfc"].reshape(ny, nx)
-            surf["t_month"] = _mon_surf["t_month"].reshape(12, ny, nx)
-            surf["a_season"] = _mon_surf["a_season"].reshape(ny, nx)
+            surf["t_month"] = _tm.reshape(12, ny, nx)
+            surf["a_season"] = (0.5 * (surf["t_month"].max(axis=0)
+                                       - surf["t_month"].min(axis=0))).reshape(ny, nx)
             _save_sub_result("surface", surf)
         _notify_layer_ready("surface", {"nx": nx, "ny": ny, "height_m": height, "is_water": water, "lat": lat,
                                         "insolation": insol, "surface": surf, "temperature_c": t_current})
@@ -623,7 +624,7 @@ def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
         surf["t_month"], water, ice_cfg,
         month_days=float(orbit.period_days) / 12.0)
 
-    _ice_albedo_passes = int(getattr(params, "ice_albedo_passes", 1))
+    _ice_albedo_passes = int(getattr(params, "ice_albedo_passes", 2))
     if ice_cfg.enabled and _ice_albedo_passes > 1:
         _lat_flat_ice = np.repeat(lat, nx)
         for _ice_pass in range(_ice_albedo_passes - 1):
@@ -653,7 +654,8 @@ def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
                 np.asarray(t_current, dtype=float).ravel(),
                 _season_ice["t_month"], height.ravel())
             _tm_ice = np.clip(np.asarray(_mon_surf_ice["t_month"], dtype=float),
-                              -200.0, 200.0)
+                              -_ebalance.SEASONAL_T_MONTH_ABS_LIMIT_C,
+                              _ebalance.SEASONAL_T_MONTH_ABS_LIMIT_C)
             surf["t_month"] = np.asarray(_tm_ice).reshape(12, ny, nx)
             surf["t_sfc"] = np.asarray(_mon_surf_ice["t_sfc"]).reshape(ny, nx)
             surf["a_season"] = (0.5 * (surf["t_month"].max(axis=0)
@@ -772,7 +774,10 @@ def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
         _pfail("ocean", _e)
         raise
 
-    # 7b. ICE-OCEAN passes: refresh ice fields from ocean SST when available.
+    # 7b. ICE-OCEAN passes: refresh ice fields and (when passes>1) rerun OCEAN
+    # with updated annual flow mask so the pass is not a no-op (V06/M3).
+    # Ограничение: raster ocean вызывается annual-only; месячный flow_mask/sst
+    # в этом конвейере не прокидывается (см. контракт sea-ice.md).
     _ice_ocean_passes = max(1, int(getattr(params, "ice_ocean_passes", 1)))
     if ice_cfg.enabled:
         for _ice_oc in range(_ice_ocean_passes):
@@ -783,6 +788,12 @@ def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
             ice_fields = _ice.sea_ice_fields(
                 _ice_source_t, water, ice_cfg,
                 month_days=float(orbit.period_days) / 12.0)
+            if _ice_oc < _ice_ocean_passes - 1:
+                ocean_out = _ocean.ocean_circulation(
+                    wind_out["u"], wind_out["v"], surf["t_sfc"], water, lat,
+                    height_m=height, radius=radius_m, steps=STEPS_OCEAN,
+                    salinity_ppt=SALINITY_DEFAULT_PPT, e_minus_p_kgm2=e_minus_p,
+                    flow_mask=ice_fields["flow_mask_annual"])
     else:
         ice_fields = _ice.sea_ice_fields(
             surf["t_month"], water, ice_cfg,

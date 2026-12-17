@@ -646,9 +646,16 @@ def ocean_circulation(u_wind: np.ndarray,
         u_total = u_cur + u_hal
         v_total = v_cur + v_hal
         # Берега/барьер (flow_mask): как суша/вне воды в текущем коде.
+        # Маскируем все компоненты (как native-путь): на blocked/не-воде
+        # скорости, потоковая функция и аддитивы нулевые.
+        u_cur = np.where(water, u_cur, 0.0)
+        v_cur = np.where(water, v_cur, 0.0)
+        u_hal = np.where(water, u_hal, 0.0)
+        v_hal = np.where(water, v_hal, 0.0)
         u_total = np.where(water, u_total, 0.0)
         v_total = np.where(water, v_total, 0.0)
-        # ��� 6: ��७�� ⥯�� �㬬��� �祭��� (䨪�஢����� �᫮ 蠣��).
+        psi = np.where(water, psi, 0.0)
+        # Шаг 6: перенос тепла суммарным течением (фиксированное число шагов).
         t_ocean = advect_temperature(t_in, u_total, v_total, dx_m, dy_m, steps,
                                      dt_seconds, relax_seconds, diffusivity_m2s,
                                      checkpoint_every=checkpoint_every,

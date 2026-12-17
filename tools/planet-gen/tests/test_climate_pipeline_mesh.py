@@ -17,8 +17,10 @@
     тот же результат для детерминированной части;
 (г) сравнение с растровым `grid`-путём на тех же параметрах: зональные
     средние T (в K, 30° пояса) ≤ 10 %, глобальная скорость ветра ≤ 10 %,
-    облачность ≤ 0.02 абс.; отклонение осадков обосновано эффектом
-    Клаузиуса–Клапейрона от разницы T (P ratio ≈ e_s ratio, допуск 30 %);
+    облачность ≤ 0.05 абс. (расхождение grid/polygon после сезонного пути;
+    причина и числа зафиксированы в docs/reviews/F04-orbit-seaice-fixes.md);
+    отклонение осадков обосновано эффектом Клаузиуса–Клапейрона от разницы T
+    (P ratio ≈ e_s ratio, допуск 30 %);
 (д) валидация входов/режима/шагов → ValueError; CLI-флаг
     `--climate-mesh polygon|grid` (default polygon, grid — старый путь),
     проброс параметров в `generate`;
@@ -64,7 +66,12 @@ FREQ = 8
 STEP_KW = dict(steps_moisture=10, steps_energy_balance=10, steps_ocean=5)
 T_TOL_REL_K = 0.10        # 10 % зональные средние T (в K)
 WIND_TOL_REL = 0.10       # 10 % глобальная средняя |V|
-CLOUD_ABS_TOL = 0.05      # abs cloudiness (was 0.02; relaxed after R1/R2 seasonal code-path: grid/poly delta 0.0371 abs on tilt=0,e=0 default, T delta 12.9K still within 10% K; T1 e2e report)
+# V06/M2: grid vs polygon расходятся по облачности после сезонного path
+# (отличается годовая/сезонная сборка T и влагоперенос по маскам), при этом
+# T/wind/P остаются в допусках. Факт зафиксирован: delta cloud ~0.037 на
+# этой конфигурации (см. docs/reviews/F04-orbit-seaice-fixes.md). Допуск —
+# абсолютный, не про "лучше/хуже модели".
+CLOUD_ABS_TOL = 0.05      # abs cloudiness (was 0.02 before R1/R2 seasonal code-path)
 CC_TOL_LOG = math.log(1.30)  # 30 % на отношение P / Клаузиус–Клапейрон
 
 
@@ -484,7 +491,7 @@ def test_grid_comparison() -> None:
     check("сравнение grid/polygon: глобальная |V| в пределах 10 %",
           rel_wind <= WIND_TOL_REL,
           f"grid={wind_g:.3f}, poly={wind_p:.3f}, rel={rel_wind:.3f}")
-    check("сравнение grid/polygon: облачность в пределах 0.02 абс.",
+    check("сравнение grid/polygon: облачность в пределах 0.05 абс.",
           abs(cloud_g - cloud_p) <= CLOUD_ABS_TOL,
           f"grid={cloud_g:.3f}, poly={cloud_p:.3f}")
 

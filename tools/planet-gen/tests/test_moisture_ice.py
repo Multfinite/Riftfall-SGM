@@ -259,6 +259,17 @@ def main() -> int:
     check("monthly: ice_fraction=1 (скаляр) → все месяцы evap == 0",
           bool(np.all(mm_scalar["evap_mm_year_month"] == 0.0)))
 
+    # V06/M4: очень низкая T не должна давать overflow в Magnus.
+    try:
+        cold_t = np.full((NY, NX), -260.0)
+        cold = moisture.moisture_budget(U0, V0, cold_t, 0.0, WATER_ALL, LAT, steps=1)
+        check("M4: cold T (-260C) no overflow, evap finite",
+              bool(np.all(np.isfinite(cold["evap_mm_year"]))))
+        check("M4: cold T gives near-zero saturation",
+              bool(np.all(np.asarray(cold["e_s"]) >= 0.0)))
+    except Exception as exc:
+        check("M4: cold T (-260C) no overflow", False, repr(exc))
+
     print(f"\nитого: {'всё прошло' if FAILURES == 0 else f'провалов {FAILURES}'}")
     return 0 if FAILURES == 0 else 1
 

@@ -130,18 +130,11 @@ def _validate_inputs(t_month: Any, is_water: Any) -> tuple[np.ndarray, np.ndarra
         raise ValueError(
             f"is_water.shape {w.shape} не совпадает с t_month.shape[1:] {t.shape[1:]}"
         )
-    if w.dtype != np.dtype(bool):
-        # Accept bool-like only when it is actually boolean mask.
-        if not (np.issubdtype(w.dtype, np.bool_) or w.dtype == object):
-            # allow uint8/bool masks but require boolean semantics; easiest: require bool kind
-            pass
-        if w.dtype.kind != "b":
-            raise ValueError(f"is_water должен быть булевой маской, получено dtype={w.dtype}")
+    # V06/m3: единственная проверка булевой маски.
+    if w.dtype.kind != "b":
+        raise ValueError(f"is_water должен быть булевой маской, получено dtype={w.dtype}")
     if not np.all(np.isfinite(t.astype(float, copy=False))):
         raise ValueError("t_month содержит NaN/inf")
-    # is_water boolean has no NaN/inf; but object arrays might. Guard anyway.
-    if w.dtype == object:
-        raise ValueError("is_water должен быть булевой маской, получено dtype=object")
     return np.array(t, dtype=np.float64, copy=True), np.array(w, dtype=bool, copy=True)
 
 

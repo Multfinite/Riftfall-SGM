@@ -330,7 +330,12 @@ def moisture_step_range_py(
     dy_m = math.pi * radius_m / ny
     area = np.broadcast_to(np.cos(np.radians(lat_deg))[:, None], (ny, nx))
 
-    e_s = _MOISTURE_MAGNUS_A * np.exp(_MOISTURE_MAGNUS_B * t_sfc / (_MOISTURE_MAGNUS_C + t_sfc))
+    # V06/M4: guard Magnus overflow at very low T (same as moisture.saturation_vapor_pressure).
+    t_safe = np.where(t_sfc < -240.0, -240.0, t_sfc)
+    denom_t = _MOISTURE_MAGNUS_C + t_safe
+    denom_t = np.where(denom_t <= 0.0, 1.0, denom_t)
+    e_s = _MOISTURE_MAGNUS_A * np.exp(_MOISTURE_MAGNUS_B * t_safe / denom_t)
+    e_s = np.where(t_sfc < -240.0, 0.0, e_s)
     denom = pressure_pa - 0.378 * e_s
     if float(np.min(denom)) <= 0.0:
         raise ValueError("e_s >= p/0.378: invalid atmosphere/temperature")

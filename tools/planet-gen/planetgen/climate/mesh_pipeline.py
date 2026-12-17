@@ -799,9 +799,10 @@ def run_pipeline_mesh(params, field, seed: int, rng_algorithm: str = "pcg32",
         mesh_obj, t_current, _season["t_month"], height_cells)
     # Численная безопасность downstream (classify/moisture): насыщающий пар
     # переполняется при T < ~-248 C; ограничиваем месячный ход по абсолютной
-    # величине, сохраняя сезонную амплитуду и детерминизм.
+    # величине, сохраняя сезонную амплитуду и детерминизм (V06/M1,m4).
     _tm = np.clip(np.asarray(_surf_monthly["t_month"], dtype=float),
-                  -200.0, 200.0)
+                  -_ebalance.SEASONAL_T_MONTH_ABS_LIMIT_C,
+                  _ebalance.SEASONAL_T_MONTH_ABS_LIMIT_C)
     surf["t_month"] = np.asarray(_tm, dtype=float)
     surf["t_sfc"] = _surf_monthly["t_sfc"]
     surf["a_season"] = (0.5 * (_tm.max(axis=0) - _tm.min(axis=0)))
@@ -812,7 +813,7 @@ def run_pipeline_mesh(params, field, seed: int, rng_algorithm: str = "pcg32",
         surf["t_month"], water, ice_cfg,
         month_days=float(orbit.period_days) / 12.0)
 
-    _ice_albedo_passes = int(getattr(params, "ice_albedo_passes", 1))
+    _ice_albedo_passes = int(getattr(params, "ice_albedo_passes", 2))
     if ice_cfg.enabled and _ice_albedo_passes > 1:
         for _ice_pass in range(_ice_albedo_passes - 1):
             _alpha_ice = _albedo.albedo_mesh(
@@ -836,7 +837,8 @@ def run_pipeline_mesh(params, field, seed: int, rng_algorithm: str = "pcg32",
             _surf_monthly = _surface.surface_corrections_monthly_mesh(
                 mesh_obj, t_current, _season["t_month"], height_cells)
             _tm = np.clip(np.asarray(_surf_monthly["t_month"], dtype=float),
-                          -200.0, 200.0)
+                          -_ebalance.SEASONAL_T_MONTH_ABS_LIMIT_C,
+                          _ebalance.SEASONAL_T_MONTH_ABS_LIMIT_C)
             surf["t_month"] = np.asarray(_tm, dtype=float)
             surf["t_sfc"] = _surf_monthly["t_sfc"]
             surf["a_season"] = (0.5 * (_tm.max(axis=0) - _tm.min(axis=0)))
@@ -930,11 +932,11 @@ def run_pipeline_mesh(params, field, seed: int, rng_algorithm: str = "pcg32",
         _pfail("ocean", _e)
         raise
 
-    # 7b. ICE-OCEAN passes: refresh ice fields from ocean SST when available.
-    # Semantics (frozen for report): if ocean_out has sst_month with shape (12,N)
-    # use it as ocean-coupled ice source; otherwise fallback to surf["t_month"].
-    # Loop count follows ice_ocean_passes; ocean stage itself is computed once
-    # (checkpoint-safe), so repeated iterations are deterministic/idempotent.
+    # 7b. ICE-OCEAN passes: refresh ice fields and (when passes>1) rerun OCEAN
+    # with updated annual flow mask so the pass is not a no-op (V06/M3).
+    # Ограничение: OCEAN/MOISTURE вызываются annual-only; месячный flow_mask
+    # не прокидывается в monthly ocean (API поддерживает, пайплайн — нет),
+    # что зафиксировано в контракте sea-ice.md.
     _ice_ocean_passes = max(1, int(getattr(params, "ice_ocean_passes", 1)))
     if ice_cfg.enabled:
         for _ice_oc in range(_ice_ocean_passes):
@@ -945,6 +947,13 @@ def run_pipeline_mesh(params, field, seed: int, rng_algorithm: str = "pcg32",
             ice_fields = _ice.sea_ice_fields(
                 _ice_source_t, water, ice_cfg,
                 month_days=float(orbit.period_days) / 12.0)
+            if _ice_oc < _ice_ocean_passes - 1:
+                ocean_out = _ocean.ocean_circulation_mesh(
+                    mesh_obj, wind_out["u"], wind_out["v"], surf["t_sfc"], water,
+                    height_m=height_cells, radius=radius_m, steps=steps_ocean,
+                    salinity_ppt=_pl.SALINITY_DEFAULT_PPT,
+                    e_minus_p_kgm2=e_minus_p,
+                    flow_mask=ice_fields["flow_mask_annual"])
     else:
         # Keep R2a behavior: disabled => zero ice, flow mask = water.
         ice_fields = _ice.sea_ice_fields(
