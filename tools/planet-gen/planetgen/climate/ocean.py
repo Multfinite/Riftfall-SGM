@@ -419,6 +419,33 @@ def _ocean_native_params_compatible(salinity_ppt: float,
     return bool(np.all(emp == 0.0))
 
 
+def _normalize_flow_mask_raster(flow_mask, shape: tuple[int, int]) -> np.ndarray | None:
+    """Нормализует маску проходимости для растровой сетки (ny, nx) или None.
+
+    Принимает bool/uint8/числовой массив формы (ny, nx) (или broadcast) или
+    скаляр; ``None`` возвращает ``None``. Вход не мутируется. NaN/inf или
+    неверная форма/тип -> ``ValueError``.
+    """
+    if flow_mask is None:
+        return None
+    arr = np.asarray(flow_mask)
+    if arr.dtype.kind not in "biuf":
+        raise ValueError(
+            f"flow_mask: ожидается bool/uint8 ({shape[0]}, {shape[1]}) "
+            f"или скаляр, получен dtype {arr.dtype}")
+    if arr.ndim == 0:
+        arr = np.full(shape, arr.item())
+    else:
+        try:
+            arr = np.broadcast_to(arr, shape)
+        except ValueError as exc:
+            raise ValueError(
+                f"flow_mask: форма {arr.shape}, ожидается {shape} или скаляр") from exc
+    if arr.dtype.kind == "f" and not np.all(np.isfinite(arr)):
+        raise ValueError("flow_mask: содержит NaN/inf")
+    return np.array(arr != 0, dtype=bool)
+
+
 def _resolve_ocean_backend(backend: str | None) -> str:
     name = OCEAN_BACKEND if backend is None else backend
     name = str(name).lower().strip()
@@ -451,7 +478,8 @@ def ocean_circulation(u_wind: np.ndarray,
                       step_callback=None,
                       backend: str | None = None,
                       start_step: int = 0,
-                      initial_state: dict | None = None) -> dict:
+                      initial_state: dict | None = None,
+                      flow_mask=None) -> dict:
     """Стадия OCEAN (§7.7): поверхностные течения и температура воды.
 
     Входы:
@@ -525,6 +553,10 @@ def ocean_circulation(u_wind: np.ndarray,
     if not np.all(np.isfinite(emp)):
         raise ValueError("e_minus_p_kgm2: содержит NaN/inf")
 
+    flow = _normalize_flow_mask_raster(flow_mask, (ny, nx))
+    if flow is not None:
+        water = water & flow
+
     dx_m = 2.0 * math.pi * radius / nx
     dy_m = math.pi * radius / ny
 
@@ -592,8 +624,13 @@ def ocean_circulation(u_wind: np.ndarray,
         u_total = u_cur + u_hal
         v_total = v_cur + v_hal
         # Берега: скорость обнуляется (§7.7.4, «поле обнуляется на суше»).
-        u_total = np.where(water, u_total, 0.0)
-        v_total = np.where(water, v_total, 0.0)
+        u_cur = np.where(water, u_cur, 0.0)
+        v_cur = np.where(water, v_cur, 0.0)
+        u_hal = np.where(water, u_hal, 0.0)
+        v_hal = np.where(water, v_hal, 0.0)
+        u_total = np.where(water, u_cur + u_hal, 0.0)
+        v_total = np.where(water, v_cur + v_hal, 0.0)
+        psi = np.where(water, psi, 0.0)
         t_ocean = np.where(water, t_ocean, t_in)
     else:
         # Шаги 3–4: функция тока с трением и обтеканием берегов.
@@ -608,10 +645,10 @@ def ocean_circulation(u_wind: np.ndarray,
         u_hal, v_hal = thermohaline_current(t_in, salinity, dx_m, dy_m, k_th)
         u_total = u_cur + u_hal
         v_total = v_cur + v_hal
-        # Берега: скорость обнуляется (§7.7.4, «поле обнуляется на суше»).
+        # Берега/барьер (flow_mask): как суша/вне воды в текущем коде.
         u_total = np.where(water, u_total, 0.0)
         v_total = np.where(water, v_total, 0.0)
-        # Шаг 6: перенос тепла суммарным течением (фиксированное число шагов).
+        # ��� 6: ��७�� ⥯�� �㬬��� �祭��� (䨪�஢����� �᫮ 蠣��).
         t_ocean = advect_temperature(t_in, u_total, v_total, dx_m, dy_m, steps,
                                      dt_seconds, relax_seconds, diffusivity_m2s,
                                      checkpoint_every=checkpoint_every,
