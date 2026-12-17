@@ -78,6 +78,22 @@ source: "docs/design/orbit-seasons-sea-ice/README.md; docs/design/orbit-seasons-
 | F04 | Фиксы по V06 (если нужны) | бесплатная ≠ ревьюера |
 | A5 | Финальный аудит АВУ (после V06/F04) | бесплатная ≠ исполнителей/ревьюера/фиксера |
 
+## 2a. Статус исполнения (журнал)
+
+Все волны исполнены агентами на бесплатных моделях; каждая задача — один файл + свой тест.
+
+| Волна | Задачи | Результат |
+| --- | --- | --- |
+| 1 | P1–P8 | смержены: `c35002e` (orbit.py, 86 ok), `4bdbddc` (params, ok), `96814cc` (ice.py, 77 ok), `98c50db` (albedo, 31 ok), `64edca0` (moisture, ok), `a98bfaf` (ocean mesh flow_mask, 39 ok), `81ac295` (surface seasonal, ok), `eb3cebd` (ebalance seasonal, 44 ok) |
+| 2 | P9–P12, D1, D2 | `954f5b8` (insolation orbit, 29 ok), `7cf21bd` (field_export ice.*, ok), `5976f8b` (state_export ice+fallback, 26 ok), `253d947` (cli --set/dump-params, ok), `318f321` (orbit-season.md), `c57dadf` (sea-ice.md) |
+| 3 | R1a, R2a, R2b, P6r, R1b, R3 | `1a2997f` (raster orbit/season), `a0560ea` (mesh orbit/season), `081f3be` (mesh ice feedback, 23 ok), `ab8e5fd` (raster ocean flow_mask, 44 ok), `202aab4` (raster ice feedback, 3.0 с), `b653d44` (report.orbit/seaIce + mesh report proxy, 72 ok) |
+| 4 | T1, V06, F04, V06R, A5 | `9684890` (e2e orbit/ice, 72 ok; тестовая правка cloud tolerance), `5f1e2d6` (V06: pass-with-fixes, 1 blocker/6 major/7 minor), `2813f8c` (F04: B1+M1–M6+minor), V06R/A5 — на воротах |
+
+Отложено осознанно (residual, зафиксировано в отчётах V06/F04):
+- физический меридиональный транспорт `D` в сезонной линейной модели (M1/M7) — сейчас клэмп;
+- monthly `flow_mask_month`/`sst_month` не прокинуты в annual-only вызовы OCEAN (M3);
+- `flow_mask_*` не экспортируется в field/state (внутренняя маска).
+
 ## 3. Матрица файлового владения
 
 | Файл | Владелец в волне |
