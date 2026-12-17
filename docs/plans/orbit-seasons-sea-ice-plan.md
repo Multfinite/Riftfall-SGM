@@ -46,7 +46,7 @@ source: "docs/design/orbit-seasons-sea-ice/README.md; docs/design/orbit-seasons-
 | P5 | Влага: подавление испарения льдом (optional) | `planetgen/climate/moisture.py`, `tests/test_moisture_ice.py` (новый) | `flint-v1.1:free` | — |
 | P6 | Океан: optional `flow_mask_month`/`flow_mask` | `planetgen/climate/ocean.py`, `tests/test_ocean_flow_mask.py` (новый) | `subq-savant-1.4-free` | — |
 | P7 | Поверхность: сезонный T из `t_month` + `a_season` diag | `planetgen/climate/surface.py`, `tests/test_surface_seasonal.py` (новый) | `beam-contributor:free` | — |
-| P8 | Сезонный 12-месячный EBM по поясам | `planetgen/climate/ebalance.py`, `tests/test_ebalance_seasonal.py` (новый) | `glyph-cluster:free` | — |
+| P8 | Сезонная линейная аномалия EBM (упрощённо: `C·dT'/dt = dF − B·T'`, без переписывания старого 1D-спектрального EBM) | `planetgen/climate/ebalance.py`, `tests/test_ebalance_seasonal.py` (новый) | `glyph-cluster:free` | — |
 
 ### Волна 2 — стыковка стадий и экспорт (после P1–P8)
 
