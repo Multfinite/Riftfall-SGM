@@ -4,7 +4,7 @@ title: "Контракт: полигональные карты климата (
 type: contract
 status: draft
 visibility: internal
-version: "0.3.0"
+version: "0.4.0"
 updated: "2026-12-17"
 question: "В каком формате генератор отдаёт карты климата просмотрщику: полигоны Кёппена, биомов, осадков и температуры, векторная карта течений (линии токов), их свойства, таблица точек и запись в overlays — на растровой сетке и на полигональном меше?"
 reader: "Разработчики planet-gen и просмотрщика карт; владелец; исполнители T12/T13, ревьюер V04, аудитор A3"
@@ -393,9 +393,15 @@ OCEAN (`ocean.classify_current_kind`, §7.7.7): `grid` — нативные ср
 срезы `(ny, nx)` — центры ячеек, строка 0 — север (`lat = 90° − (j+0.5)·180°/ny`),
 столбец 0 — запад (`lon = −180° + (i+0.5)·360°/nx`), долгота замкнута (тор).
 
-1. **Затравки** — фиксированная решётка `7.5° × 7.5°` (нечётные ряды сдвинуты
-   на полшага), `|lat| ≤ 75°`; затравка берётся, только если `kind ∈ {1,2,3}` и
-   `|V| ≥ 0.02 м/с`.
+1. **Затравки** — фиксированная решётка `SEED_LON_STEP × SEED_LAT_STEP`
+   (нечётные ряды сдвинуты на полшага), `|lat| ≤ 75°`; затравка берётся, только
+   если `kind ∈ {1,2,3}` и `|V| ≥ 0.02 м/с`. Дефолт (T14) —
+   `SEED_LON_STEP = SEED_LAT_STEP = SEED_STEP_DEG = 25.0°` (прежний дефолт
+   7.5° давал слишком густую паутину: 796 линий на 1440×720, polygon freq=64;
+   25° — более чистый рисунок, 77 линий). Шаг задаётся опцией
+   `--currents-seed-step DEG` (одно значение на обе оси; `seed_step_deg` в
+   `write_currents_lines`) либо явными `seed_lon_step`/`seed_lat_step`
+   (совместимость API); допустимо только конечное число > 0.
 2. **Интегрирование** — RK4 по нормированному направлению потока с учётом
    `cos(lat)`: `dlon/ds = u/(|V|·cos lat)`, `dlat/ds = v/|V|`; шаг
    `stepDeg = 0.75°` дуги; выборка `u/v` билинейная (тор по долготе, зажим по
@@ -437,6 +443,31 @@ OCEAN (`ocean.classify_current_kind`, §7.7.7): `grid` — нативные ср
   побайтово одинаковые `currents-lines.geojson` и (в свежем каталоге)
   `overlays.json`.
 - Растровый grid-путь, `state_export` и `field_export` не меняются.
+- **Опция шага затравок `--currents-seed-step DEG` (T14):** шаг сетки затравок
+  линий течений в градусах одновременно по долготе и широте (`float`,
+  default `25.0°`). Работает в `generate` и в `--export-only` для обоих
+  носителей (`grid` и `polygon`); при `--export-only` из того же кэша смена
+  шага меняет только карту течений (и слой `currents.lines`), поля/state/физика
+  не затрагиваются. Валидация: только конечное число > 0 (`NaN`, `inf`,
+  `0`, отрицательные и нечисловые отклоняются — `argparse` rc 2 в CLI,
+  `ValueError` в программных `generate`/`export_only`/`write_currents_lines` до
+  расчёта/чтения кэша). В `report.currentsLines.params` пишутся фактические
+  `seedSpacingDeg: [step, step]` и `seedStepDeg: step` (при разных
+  lon/lat-шагах — `null`). Повторный `--export-only` с тем же шагом
+  детерминирован, с тем же шагом, что `generate`, — побайтово совпадает.
+
+| `--currents-seed-step`, ° | Линий (1440×720, polygon freq=64) | warm / cold / neutral |
+| --- | --- | --- |
+| 7.5 (прежний дефолт) | 796 | 317 / 335 / 144 |
+| 12 | 313 | — |
+| 15 | 198 | 86 / 81 / 31 |
+| 18 | 142 | — |
+| 20 | 118 | 47 / 45 / 26 |
+| **25 (дефолт)** | **77** | 32 / 32 / 13 |
+| 30 | 55 | 22 / 24 / 9 |
+
+Замеры — реальный кэш 1440×720 (polygon `Mesh` freq=64, N=40962, проекция
+nearest-center на сетке 1440×720); число линий монотонно убывает с ростом шага.
 
 ### 10.4 Производительность и размер (замеры 2026-12-17)
 
@@ -446,12 +477,13 @@ OCEAN (`ocean.classify_current_kind`, §7.7.7): `grid` — нативные ср
   файл 1 188 167 Б (≈1,2 МБ); grid 16×8: 872 линии, 1 265 223 Б (≈1,3 МБ);
   `validate_manifest` без ошибок; export-only даёт те же байты.
 - Параметры по умолчанию зафиксированы константами модуля:
-  `STEP_DEG=0.75`, `MAX_STEPS_PER_DIR=60`, `SEED_LON_STEP=SEED_LAT_STEP=7.5`,
-  `SEED_LAT_MAX=75`, `LAT_LIMIT_DEG=85`, `MIN_LINE_LENGTH_DEG=0.75`,
-  `SPEED_NONE_MS=0.02`.
+  `STEP_DEG=0.75`, `MAX_STEPS_PER_DIR=60`,
+  `SEED_STEP_DEG=SEED_LON_STEP=SEED_LAT_STEP=25.0`, `SEED_LAT_MAX=75`,
+  `LAT_LIMIT_DEG=85`, `MIN_LINE_LENGTH_DEG=0.75`, `SPEED_NONE_MS=0.02`.
 - Тесты: `tools/planet-gen/tests/test_currents_lines.py` (чистая функция,
   цвета/коды, суша/слабое, шов, детерминизм, writer/overlay/`--export-only`,
-  CLI grid+polygon).
+  CLI grid+polygon, T14: дефолт 25°, override 15/20/30 в `generate` и
+  `--export-only`, валидация `0`/отрицательных/`NaN`/`inf`).
 
 ## Проверено
 
@@ -463,6 +495,11 @@ OCEAN (`ocean.classify_current_kind`, §7.7.7): `grid` — нативные ср
   все зелёные (`python tools/run_tests.py --include planet-gen --only
   currents_lines`: OK, 52,9 с), синтетика 1440×720 (1,1 с, ≈1,8 МБ),
   polygon/grid 16×8 generate + export-only (`validate_manifest` без ошибок).
+- T14 2026-12-17: `--currents-seed-step` (дефолт 25°) в `generate` и
+  `--export-only` (grid/polygon); замеры числа линий на реальном кэше 1440×720
+  (polygon freq=64) — таблица в §10.3; точечный прогон
+  `python tests/test_currents_lines.py` (cwd `tools/planet-gen`) — все `[ok]`,
+  rc 0 (49 проверок, 49,3 с при базовом прогоне 75,1 с до T14 — см. отчёт T14).
 - Регресс (rc=0): `test_climate_outputs_mesh.py` (48,3 с),
   `test_climate_integration.py` (90,7 с), `test_field_export.py` (195,5 с),
   `test_state_export.py`, `test_geojson.py`, `test_fullsphere.py`,

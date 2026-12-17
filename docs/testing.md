@@ -67,6 +67,20 @@ polygon (в т.ч. при `--export-fields none`), контракт —
 `docs/contracts/climate-map-format.md` §10, тест —
 `tools/planet-gen/tests/test_currents_lines.py`.
 
+Шаг сетки затравок линий течений задаётся опцией `--currents-seed-step DEG`
+(градусы по широте и долготе, конечное число > 0; дефолт **25°** — более
+чистый рисунок; меньшее значение, например 15°, даёт больше линий). Опция
+работает и в `generate`, и в `--export-only`:
+
+```powershell
+cd tools/planet-gen
+# перестроить только карты из готового кэша, не меняя поля/state
+python -m planetgen.cli --out Q:\Temp\Multfinite\riftfall_maps_clean `
+  --export-only --from-cache Q:\Temp\Multfinite\riftfall_maps `
+  --export-fields none --currents-seed-step 25
+# или при генерации: --currents-seed-step 15 (гуще), 30 (реже)
+```
+
 Небольшой просмотрщик (для быстрого обзора полей) — на сетке ~64×32:
 
 ```powershell

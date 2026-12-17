@@ -43,7 +43,8 @@ from .climate.mesh_pipeline import mesh_map_report
 from .climate.pipeline import (cache_climate_fields, cache_pipeline_fields,
                                run_pipeline)
 from .climate.artifacts import write_pipeline_artifacts
-from .climate.currents_lines import (write_currents_lines,
+from .climate.currents_lines import (SEED_STEP_DEG, validate_seed_step_deg,
+                                     write_currents_lines,
                                      write_currents_overlay)
 from .climate.polygons import write_climate_polygons as write_climate_polygon_layers
 from . import field_export
@@ -68,6 +69,26 @@ from .checkpoint import (
 
 DEFAULT_WIDTH = 360.0
 DEFAULT_HEIGHT = 180.0
+
+
+def _positive_finite_float(raw: str) -> float:
+    """argparse-тип: конечное число > 0 (для --currents-seed-step)."""
+    try:
+        value = float(raw)
+    except ValueError as err:
+        raise argparse.ArgumentTypeError(
+            f"ожидается число (градусы), получено {raw!r}") from err
+    if not math.isfinite(value) or value <= 0.0:
+        raise argparse.ArgumentTypeError(
+            f"ожидается конечное число > 0 (градусы), получено {raw!r}")
+    return value
+
+
+def _resolve_currents_seed_step(value: float | None) -> float:
+    """T14: шаг сетки затравок течений; None → константа SEED_STEP_DEG (25°)."""
+    if value is None:
+        return float(SEED_STEP_DEG)
+    return validate_seed_step_deg(value)
 
 
 def parse_seed(text: str) -> int:
@@ -462,8 +483,11 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
              mesh_steps_moisture: int | None = None,
              mesh_steps_ebalance: int | None = None,
              mesh_steps_ocean: int | None = None,
-             mesh_steps: int | None = None) -> dict:
+             mesh_steps: int | None = None,
+             currents_seed_step: float | None = None) -> dict:
     params.validate()
+    # T14: шаг сетки затравок линий течений (None → 25°); проверяем до расчёта.
+    currents_seed_step = _resolve_currents_seed_step(currents_seed_step)
     if climate_mesh is not None:
         mesh_mode = climate_mesh
     mesh_mode = str(mesh_mode).strip().lower()
@@ -995,7 +1019,8 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
         # ocean.current_kind (grid — native срезы, polygon — report_view
         # nearest-center nx×ny). Пишется и при --export-fields none.
         currents_block, currents_layer = write_currents_lines(
-            maps, params, climate_outputs)
+            maps, params, climate_outputs,
+            seed_step_deg=currents_seed_step)
         if currents_layer is not None:
             climate_layers_list = climate_layers_list + [currents_layer]
         report["currentsLines"] = currents_block
@@ -1215,10 +1240,14 @@ def dump_params(params: PlanetParams) -> int:
 
 
 def export_only(out_dir: Path, *, source_dir: Path, export_fields: str,
-                 field_format: str, export_on_ready: bool = False) -> int:
+                 field_format: str, export_on_ready: bool = False,
+                 currents_seed_step: float | None = None) -> int:
     """Экспорт полей из готового cache.pkl без пересчёта конвейера (MVP)."""
     from .cache_store import CacheLoadError, load_export_source
 
+    # T14: шаг сетки затравок линий течений (None → 25°) проверяем сразу;
+    # невалидный аргумент даёт ValueError до чтения кэша.
+    currents_seed_step = _resolve_currents_seed_step(currents_seed_step)
     out_dir = Path(out_dir)
     source_dir = Path(source_dir)
     try:
@@ -1337,7 +1366,7 @@ def export_only(out_dir: Path, *, source_dir: Path, export_fields: str,
         climate["ocean"] = ocean
         report["currentsLinesRecovered"] = "current_kind"
     currents_block, currents_layer = write_currents_lines(
-        maps, params, climate)
+        maps, params, climate, seed_step_deg=currents_seed_step)
     report["currentsLines"] = currents_block
     report["overlays"] = write_currents_overlay(
         maps, currents_layer, seed=f"{seed:#x}", rng=rng_algorithm)
@@ -1442,6 +1471,9 @@ def main(argv: list[str] | None = None) -> int:
                         help="prepass облачности: full (2 прогона moisture, идентично) | fast/skip (1 прогон, быстрее, НЕ идентично)")
     parser.add_argument("--climate-mesh", choices=["polygon", "grid"], default="polygon",
                         help="сетка климатического конвейера: polygon (полигональный Mesh, default) | grid (растровая сетка для сверки)")
+    parser.add_argument("--currents-seed-step", type=_positive_finite_float, default=None,
+                        metavar="DEG",
+                        help="шаг сетки затравок линий течений, градусы (широта и долгота); default 25°; конечное число > 0")
     parser.add_argument("--mesh-freq", type=int, default=None,
                         help="частота икосаэдрической геосетки polygon-режима (default: авто по шагу растра)")
     parser.add_argument("--mesh-refine-levels", type=int, default=None,
@@ -1499,6 +1531,7 @@ def main(argv: list[str] | None = None) -> int:
             export_fields=args.export_fields,
             field_format=args.field_format,
             export_on_ready=bool(getattr(args, 'export_on_ready', False)),
+            currents_seed_step=args.currents_seed_step,
         )
     if not args.seed or not args.out:
         parser.error("нужны --seed и --out (кроме --dump-params)")
@@ -1588,7 +1621,8 @@ def main(argv: list[str] | None = None) -> int:
                      mesh_steps_moisture=args.mesh_steps_moisture,
                      mesh_steps_ebalance=args.mesh_steps_ebalance,
                      mesh_steps_ocean=args.mesh_steps_ocean,
-                     mesh_steps=args.mesh_steps)
+                     mesh_steps=args.mesh_steps,
+                     currents_seed_step=args.currents_seed_step)
     check = report["coverage"]
     print(f"сид {report['seed']} ({report['rng']}): плит {len(report['plates'])}, "
           f"площадь {report['areaFraction']:.6f} от карты")

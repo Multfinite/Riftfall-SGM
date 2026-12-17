@@ -72,8 +72,13 @@ SPEED_NONE_MS = 0.02
 # сотни–тысячи линий, файл порядка сотен КБ, время единицы секунд.
 STEP_DEG = 0.75                   # шаг интегрирования, градусы дуги
 MAX_STEPS_PER_DIR = 60            # максимум шагов на направление (45°)
-SEED_LON_STEP = 7.5               # шаг затравок по долготе, градусы
-SEED_LAT_STEP = 7.5               # шаг затравок по широте, градусы
+# T14: дефолт шага сетки затравок (широта и долгота) — 25°. Прежний дефолт
+# 7.5° давал слишком густую паутину (796 линий на 1440×720, polygon freq=64);
+# 25° — более чистый рисунок «как на картинках» (77 линий), при этом линии
+# по-прежнему покрывают планету. Опция CLI: --currents-seed-step DEG (float > 0).
+SEED_STEP_DEG = 25.0
+SEED_LON_STEP = SEED_STEP_DEG     # шаг затравок по долготе, градусы
+SEED_LAT_STEP = SEED_STEP_DEG     # шаг затравок по широте, градусы
 SEED_LAT_MAX = 75.0               # широтный предел решётки затравок
 LAT_LIMIT_DEG = 85.0              # остановка у полюсов
 MIN_LINE_LENGTH_DEG = 0.75        # минимальная длина куска (≈1 шаг)
@@ -82,6 +87,25 @@ LOOP_MIN_STEPS = 8                # не считать петлёй возвр�
 LOOP_TOL_DEG = 1.5                # допуск близости при обнаружении петли
 
 _COORD_DIGITS = 3
+
+
+def validate_seed_step_deg(value) -> float:
+    """Проверяет шаг сетки затравок: конечное число > 0 (градусы).
+
+    NaN/inf, ноль, отрицательные и нечисловые значения отклоняются с
+    понятной `ValueError` (используется CLI и writer-ом).
+    """
+    try:
+        step = float(value)
+    except (TypeError, ValueError) as err:
+        raise ValueError(
+            "currents_seed_step: ожидается число (градусы), "
+            f"получено {value!r}") from err
+    if not math.isfinite(step) or step <= 0.0:
+        raise ValueError(
+            "currents_seed_step: шаг сетки затравок должен быть конечным "
+            f"числом > 0, получено {value!r}")
+    return step
 
 
 def _round_coord(value: float) -> float:
@@ -159,8 +183,11 @@ def currents_lines_collection(
     if ny < 2 or nx < 2:
         raise ValueError(
             f"currents_lines: сетка должна быть >= 2×2, получено {ny}×{nx}")
-    if step_deg <= 0.0 or seed_lon_step <= 0.0 or seed_lat_step <= 0.0:
-        raise ValueError("currents_lines: шаги должны быть > 0")
+    if (not (math.isfinite(step_deg) and math.isfinite(seed_lon_step)
+             and math.isfinite(seed_lat_step))
+            or step_deg <= 0.0 or seed_lon_step <= 0.0 or seed_lat_step <= 0.0):
+        raise ValueError(
+            "currents_lines: шаги должны быть конечными числами > 0")
     if max_steps_per_dir < 1:
         raise ValueError("currents_lines: max_steps_per_dir должен быть >= 1")
     if min_speed_ms < 0.0:
@@ -464,7 +491,9 @@ def currents_layer_entry(collection: dict, *, file: str = CURRENTS_FILE,
     }
 
 
-def write_currents_lines(maps, params, climate: dict, **kwargs) -> tuple[dict, dict | None]:
+def write_currents_lines(maps, params, climate: dict, *,
+                         seed_step_deg: float | None = None,
+                         **kwargs) -> tuple[dict, dict | None]:
     """Пишет `maps/currents-lines.geojson` из годовых полей `climate`.
 
     `climate` — выход конвейера (grid) или `mesh_map_report.report_view`
@@ -473,7 +502,19 @@ def write_currents_lines(maps, params, climate: dict, **kwargs) -> tuple[dict, d
     `report["currentsLines"]`; `layer` — запись `currents.lines` для
     `maps/overlays.json` (или `None`, если линий нет). Файл пишется всегда
     (в пустом случае — валидный `FeatureCollection` с пустым `features`).
+
+    `seed_step_deg` (T14) — единый шаг сетки затравок по долготе и широте
+    (конечное число > 0, градусы); если не задан, используются
+    `seed_lon_step`/`seed_lat_step` (по умолчанию `SEED_STEP_DEG = 25°`).
+    Явные `seed_lon_step`/`seed_lat_step` в `kwargs` сохраняют приоритет
+    (совместимость API).
     """
+    if seed_step_deg is not None:
+        seed_step = validate_seed_step_deg(seed_step_deg)
+        kwargs.setdefault("seed_lon_step", seed_step)
+        kwargs.setdefault("seed_lat_step", seed_step)
+    effective_seed_lon = float(kwargs.get("seed_lon_step", SEED_LON_STEP))
+    effective_seed_lat = float(kwargs.get("seed_lat_step", SEED_LAT_STEP))
     maps = Path(maps)
     grid = getattr(params, "grid", None)
     if grid is not None and len(grid) == 2:
@@ -524,10 +565,10 @@ def write_currents_lines(maps, params, climate: dict, **kwargs) -> tuple[dict, d
             "stepDeg": float(kwargs.get("step_deg", STEP_DEG)),
             "maxStepsPerDirection": int(kwargs.get("max_steps_per_dir",
                                                    MAX_STEPS_PER_DIR)),
-            "seedSpacingDeg": [float(kwargs.get("seed_lon_step",
-                                                SEED_LON_STEP)),
-                               float(kwargs.get("seed_lat_step",
-                                                SEED_LAT_STEP))],
+            "seedSpacingDeg": [effective_seed_lon, effective_seed_lat],
+            "seedStepDeg": (effective_seed_lon
+                            if effective_seed_lon == effective_seed_lat
+                            else None),
             "seedLatMaxDeg": float(kwargs.get("seed_lat_max",
                                               SEED_LAT_MAX)),
             "latLimitDeg": float(kwargs.get("lat_limit_deg",

@@ -278,6 +278,11 @@ def test_writer_and_overlay() -> None:
               and block.get("params", {}).get("stepDeg") == cl.STEP_DEG
               and block.get("params", {}).get("colorByKind", {}).get("1", {}).get("color")
               == "#d62728")
+        check("(б/T14) дефолт шага затравок в report: seedSpacingDeg [25.0,25.0], "
+              "seedStepDeg 25.0",
+              block.get("params", {}).get("seedSpacingDeg") == [25.0, 25.0]
+              and block.get("params", {}).get("seedStepDeg") == 25.0,
+              str(block.get("params", {}).get("seedSpacingDeg")))
         check("(б) слой currents.lines: id/group/order/style/properties/"
               "button/producer/legend",
               isinstance(layer, dict)
@@ -372,6 +377,153 @@ def test_writer_and_overlay() -> None:
               and not (maps / "overlays.json").exists())
 
 
+# ── (б/T14) опция шага сетки затравок (seed step) ───────────────────────────
+
+
+def test_seed_step_option() -> None:
+    check("(б/T14) дефолт: SEED_STEP_DEG=SEED_LON_STEP=SEED_LAT_STEP=25.0",
+          cl.SEED_STEP_DEG == 25.0 and cl.SEED_LON_STEP == 25.0
+          and cl.SEED_LAT_STEP == 25.0)
+
+    params = PlanetParams(grid=(36, 18))
+    climate = _synthetic_climate()
+    with tempfile.TemporaryDirectory() as td:
+        maps = Path(td)
+        block25, _ = cl.write_currents_lines(maps, params, climate)
+        block15, _ = cl.write_currents_lines(
+            maps / "s15", params, climate, seed_step_deg=15.0)
+        block30, _ = cl.write_currents_lines(
+            maps / "s30", params, climate, seed_step_deg=30.0)
+        block_explicit, _ = cl.write_currents_lines(
+            maps / "sexp", params, climate,
+            seed_lon_step=20.0, seed_lat_step=20.0)
+        check("(б/T14) write_currents_lines seed_step_deg=15/30 → "
+              "seedSpacingDeg [step,step], seedStepDeg=step",
+              block15["params"]["seedSpacingDeg"] == [15.0, 15.0]
+              and block15["params"]["seedStepDeg"] == 15.0
+              and block30["params"]["seedSpacingDeg"] == [30.0, 30.0]
+              and block30["params"]["seedStepDeg"] == 30.0,
+              f"15={block15['params']['seedSpacingDeg']} "
+              f"30={block30['params']['seedSpacingDeg']}")
+        check("(б/T14) меньше шаг → больше линий (15 > 25 > 30)",
+              block15["features"] > block25["features"] > block30["features"]
+              and block25["features"] > 0,
+              f"15={block15['features']} 25={block25['features']} "
+              f"30={block30['features']}")
+        check("(б/T14) совместимость: явные seed_lon_step/seed_lat_step работают",
+              block_explicit["params"]["seedSpacingDeg"] == [20.0, 20.0]
+              and block_explicit["params"]["seedStepDeg"] == 20.0)
+
+        bad_writer = True
+        for bad in (0.0, -1.0, float("nan"), float("inf"), float("-inf")):
+            try:
+                cl.write_currents_lines(
+                    maps / "bad", params, climate, seed_step_deg=bad)
+            except ValueError:
+                pass
+            else:
+                bad_writer = False
+        check("(б/T14) write_currents_lines отклоняет seed_step_deg "
+              "0/отр./NaN/inf (ValueError)",
+              bad_writer and not (maps / "bad" / "currents-lines.geojson").exists())
+
+    # чистая функция: валидация шагов затравок
+    u, v, kind = _zonal_field(16, 8, code=1)
+    bad_coll = True
+    for bad in (0.0, -5.0, float("nan"), float("inf")):
+        try:
+            cl.currents_lines_collection(
+                u, v, kind, seed_lon_step=bad, seed_lat_step=25.0)
+        except ValueError:
+            pass
+        else:
+            bad_coll = False
+    check("(б/T14) currents_lines_collection отклоняет шаг затравок "
+          "0/отр./NaN/inf", bad_coll)
+
+    # программные входы generate/export_only: ValueError до тяжёлой работы
+    bad_gen = True
+    bad_exp = True
+    with tempfile.TemporaryDirectory() as td:
+        for bad in (0.0, -1.0, float("nan"), float("inf")):
+            try:
+                _cli.generate(
+                    SEED, Path(td) / "g", _small_params(), width=360.0,
+                    height=180.0, export_fields="none", mesh_mode="grid",
+                    currents_seed_step=bad)
+            except ValueError:
+                pass
+            else:
+                bad_gen = False
+            try:
+                _cli.export_only(
+                    Path(td) / "o", source_dir=Path(td) / "missing",
+                    export_fields="none", field_format="json",
+                    currents_seed_step=bad)
+            except ValueError:
+                pass
+            else:
+                bad_exp = False
+    check("(в/T14) generate отклоняет невалидный currents_seed_step "
+          "(ValueError до расчёта)", bad_gen)
+    check("(в/T14) export_only отклоняет невалидный currents_seed_step "
+          "(ValueError до чтения кэша)", bad_exp)
+
+    # CLI argparse: невалидные значения → rc 2 с понятным текстом
+    import contextlib
+    import io
+    bad_arg = True
+    details = []
+    with tempfile.TemporaryDirectory() as td:
+        for raw in ("0", "-5", "nan", "inf", "-inf", "abc"):
+            err = io.StringIO()
+            code = None
+            try:
+                with contextlib.redirect_stderr(err):
+                    _cli.main(["--seed", "0x1", "--out", str(Path(td) / "x"),
+                               "--currents-seed-step", raw])
+            except SystemExit as exc:
+                code = exc.code
+            if code != 2 or "--currents-seed-step" not in err.getvalue():
+                bad_arg = False
+                details.append(f"{raw}: code={code} "
+                               f"err={err.getvalue()[:80]!r}")
+    check("(в/T14) CLI --currents-seed-step: 0/-/NaN/inf/нечисло → "
+          "ошибка argparse (rc 2)", bad_arg, "; ".join(details))
+
+    # CLI main пробрасывает опцию в generate (подменяем generate-заглушкой)
+    class _Stop(Exception):
+        pass
+
+    calls = []
+
+    def _fake_generate(*_args, **kwargs):
+        calls.append(kwargs)
+        raise _Stop()
+
+    orig_generate = _cli.generate
+    _cli.generate = _fake_generate
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            try:
+                _cli.main(["--seed", "0x1", "--out", str(Path(td) / "p"),
+                           "--currents-seed-step", "17"])
+            except _Stop:
+                pass
+            try:
+                _cli.main(["--seed", "0x1", "--out", str(Path(td) / "p2")])
+            except _Stop:
+                pass
+    finally:
+        _cli.generate = orig_generate
+    check("(в/T14) CLI main: --currents-seed-step 17 → generate(...17.0), "
+          "без опции → None (внутри 25°)",
+          len(calls) == 2
+          and calls[0].get("currents_seed_step") == 17.0
+          and calls[1].get("currents_seed_step") is None,
+          str([c.get("currents_seed_step") for c in calls]))
+
+
 # ── (в) CLI: generate (polygon/grid) + export-only, --export-fields none ────
 
 
@@ -411,6 +563,11 @@ def test_cli_polygon_and_export() -> None:
           and block.get("bytes") == target.stat().st_size
           and block.get("overlay") == "currents.lines",
           f"block={block} cols={len(coll.get('features', []))}")
+    check("(в/T14) polygon generate: дефолт шага затравок 25° "
+          "в report.currentsLines.params",
+          block.get("params", {}).get("seedSpacingDeg") == [25.0, 25.0]
+          and block.get("params", {}).get("seedStepDeg") == 25.0,
+          str(block.get("params", {}).get("seedSpacingDeg")))
     check("(в) polygon generate: слой currents.lines в overlays, "
           "validate_manifest без ошибок",
           layer is not None and not errs
@@ -446,6 +603,61 @@ def test_cli_polygon_and_export() -> None:
           == target2.read_bytes()
           and (out3 / "maps" / "overlays.json").read_bytes()
           == (out2 / "maps" / "overlays.json").read_bytes())
+
+    # T14: --currents-seed-step в --export-only (тот же polygon-кэш)
+    out15 = Path(tempfile.mkdtemp(prefix="t13-currents-exp15-")) / "planet"
+    rc15 = _cli.export_only(out15, source_dir=tmp, export_fields="none",
+                            field_format="json", currents_seed_step=15.0)
+    rep15 = json.loads((out15 / "report.json").read_text(encoding="utf-8"))
+    block15 = rep15.get("currentsLines") or {}
+    target15 = out15 / "maps" / "currents-lines.geojson"
+    out30 = Path(tempfile.mkdtemp(prefix="t13-currents-exp30-")) / "planet"
+    rc30 = _cli.export_only(out30, source_dir=tmp, export_fields="none",
+                            field_format="json", currents_seed_step=30.0)
+    rep30 = json.loads((out30 / "report.json").read_text(encoding="utf-8"))
+    block30 = rep30.get("currentsLines") or {}
+    target30 = out30 / "maps" / "currents-lines.geojson"
+    check("(в/T14) export-only polygon step=15: params [15,15], больше "
+          "линий, байты отличаются от дефолта 25°",
+          rc15 == 0
+          and block15.get("params", {}).get("seedSpacingDeg") == [15.0, 15.0]
+          and block15.get("params", {}).get("seedStepDeg") == 15.0
+          and block15.get("features", 0) > block.get("features", 0)
+          and target15.read_bytes() != target.read_bytes(),
+          f"15={block15.get('features')} 25={block.get('features')}")
+    check("(в/T14) export-only polygon step=30: params [30,30], меньше "
+          "линий, байты отличаются от дефолта 25°",
+          rc30 == 0
+          and block30.get("params", {}).get("seedSpacingDeg") == [30.0, 30.0]
+          and block30.get("params", {}).get("seedStepDeg") == 30.0
+          and block30.get("features", 0) < block.get("features", 0)
+          and target30.read_bytes() != target.read_bytes(),
+          f"30={block30.get('features')} 25={block.get('features')}")
+    out15b = Path(tempfile.mkdtemp(prefix="t13-currents-exp15b-")) / "planet"
+    rc15b = _cli.export_only(out15b, source_dir=tmp, export_fields="none",
+                             field_format="json", currents_seed_step=15.0)
+    check("(в/T14) повторный export-only step=15 детерминирован (те же "
+          "байты карты)",
+          rc15b == 0
+          and (out15b / "maps" / "currents-lines.geojson").read_bytes()
+          == target15.read_bytes())
+
+    # T14: argparse-проброс через CLI main: --export-only --currents-seed-step 20
+    out20 = Path(tempfile.mkdtemp(prefix="t13-currents-exp20-")) / "planet"
+    rc20 = _cli.main(["--out", str(out20), "--export-only",
+                      "--from-cache", str(tmp), "--export-fields", "none",
+                      "--currents-seed-step", "20"])
+    rep20 = json.loads((out20 / "report.json").read_text(encoding="utf-8"))
+    block20 = rep20.get("currentsLines") or {}
+    check("(в/T14) CLI main --export-only --currents-seed-step 20: "
+          "params [20,20], число линий между 15° и 30°",
+          rc20 == 0
+          and block20.get("params", {}).get("seedSpacingDeg") == [20.0, 20.0]
+          and block20.get("params", {}).get("seedStepDeg") == 20.0
+          and block30.get("features", 0) < block20.get("features", 0)
+          < block15.get("features", 0),
+          f"20={block20.get('features')} 15={block15.get('features')} "
+          f"30={block30.get('features')}")
     print(f"  (в) polygon generate (16×8, freq=4): {elapsed:.2f} с, "
           f"features={len(coll.get('features', []))}")
 
@@ -455,7 +667,7 @@ def test_cli_grid_and_export() -> None:
     tmp = Path(tempfile.mkdtemp(prefix="t13-currents-grid-")) / "planet"
     report = _cli.generate(
         SEED, tmp, _small_params(), width=360.0, height=180.0,
-        export_fields="none", mesh_mode="grid")
+        export_fields="none", mesh_mode="grid", currents_seed_step=15.0)
     elapsed = time.perf_counter() - t0
     maps = tmp / "maps"
     target = maps / "currents-lines.geojson"
@@ -474,18 +686,38 @@ def test_cli_grid_and_export() -> None:
           and block.get("bytes") == target.stat().st_size
           and layer is not None and not errs,
           f"block={block} errs={errs[:3]}")
+    check("(в/T14) grid generate --currents-seed-step 15: params [15,15]",
+          block.get("params", {}).get("seedSpacingDeg") == [15.0, 15.0]
+          and block.get("params", {}).get("seedStepDeg") == 15.0,
+          str(block.get("params", {}).get("seedSpacingDeg")))
     out2 = Path(tempfile.mkdtemp(prefix="t13-currents-gexp-")) / "planet"
     rc = _cli.export_only(out2, source_dir=tmp, export_fields="none",
-                          field_format="json")
+                          field_format="json", currents_seed_step=15.0)
     target2 = out2 / "maps" / "currents-lines.geojson"
     ov2 = json.loads((out2 / "maps" / "overlays.json")
                      .read_text(encoding="utf-8"))
     errs2 = overlays.validate_manifest(ov2, out2 / "maps")
+    rep2 = json.loads((out2 / "report.json").read_text(encoding="utf-8"))
     check("(в) export-only (grid, none): rc=0, те же байты, манифест валиден",
           rc == 0 and target2.is_file()
           and target2.read_bytes() == target.read_bytes()
+          and rep2.get("currentsLines") == block
           and [item["id"] for item in ov2["layers"]] == ["currents.lines"]
           and not errs2, f"rc={rc} errs={errs2[:3]}")
+    # T14: export-only без опции (дефолт 25°) из того же кэша отличается
+    out_def = Path(tempfile.mkdtemp(prefix="t13-currents-gdef-")) / "planet"
+    rc_def = _cli.export_only(out_def, source_dir=tmp, export_fields="none",
+                              field_format="json")
+    rep_def = json.loads((out_def / "report.json").read_text(encoding="utf-8"))
+    block_def = rep_def.get("currentsLines") or {}
+    target_def = out_def / "maps" / "currents-lines.geojson"
+    check("(в/T14) grid export-only без опции (25°): params [25,25], "
+          "меньше линий, байты не совпадают с generate(15°)",
+          rc_def == 0
+          and block_def.get("params", {}).get("seedSpacingDeg") == [25.0, 25.0]
+          and block_def.get("features", 0) < block.get("features", 0)
+          and target_def.read_bytes() != target.read_bytes(),
+          f"25={block_def.get('features')} 15={block.get('features')}")
 
     # V04-5: export-only в каталог с полным манифестом (merge) + state в export-only
     out_merge = Path(tempfile.mkdtemp(prefix="t13-currents-merge-")) / "planet"
@@ -588,6 +820,8 @@ def main() -> int:
     test_determinism_and_errors()
     print("== (б) писатель, report-блок и overlay ==")
     test_writer_and_overlay()
+    print("== (б/T14) опция шага сетки затравок ==")
+    test_seed_step_option()
     print("== (в) CLI: generate polygon/grid + export-only ==")
     test_cli_polygon_and_export()
     test_cli_grid_and_export()
