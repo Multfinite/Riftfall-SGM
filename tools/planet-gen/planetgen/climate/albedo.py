@@ -69,11 +69,16 @@ def ice_weight(temperature_c: np.ndarray, is_water: np.ndarray) -> np.ndarray:
 def surface_albedo(temperature_c: np.ndarray, is_water: np.ndarray,
                    land_albedo: float | np.ndarray = ALBEDO_LAND_DEFAULT,
                    ocean_albedo: float = ALBEDO_OCEAN,
-                   ice_albedo: float = ALBEDO_ICE) -> np.ndarray:
+                   ice_albedo: float = ALBEDO_ICE,
+                   *, ice_fraction: np.ndarray | None = None) -> np.ndarray:
     """Альбедо поверхности alpha_sfc: вода или суша/лёд — сигмоида.
 
     `land_albedo` — скаляр (дефолт 0.16) или поле той же формы.
     `ocean_albedo`/`ice_albedo` — конфигурируемые (D0-1).
+    `ice_fraction` — необязательная доля морского льда (0…1) той же формы.
+    Если задана, для водных ячеек используется она (clip к [0, 1]) вместо
+    температурной сигмоиды; для суши сохраняется прежняя T-сигмоида.
+    Если None — поведение 1:1 как раньше.
     """
     temps = np.asarray(temperature_c, dtype=float)
     water = np.asarray(is_water, dtype=bool)
@@ -89,6 +94,15 @@ def surface_albedo(temperature_c: np.ndarray, is_water: np.ndarray,
                              f"с формой температуры {temps.shape}")
         base = np.where(water, float(ocean_albedo), land)
     w = ice_weight(temps, water)
+    if ice_fraction is not None:
+        ice = np.asarray(ice_fraction, dtype=float)
+        if ice.shape != temps.shape:
+            raise ValueError(f"Форма ice_fraction {ice.shape} не совпадает "
+                             f"с формой температуры {temps.shape}")
+        if not np.all(np.isfinite(ice)):
+            raise ValueError("ice_fraction: содержит NaN/inf")
+        ice = np.clip(ice, 0.0, 1.0)
+        w = np.where(water, ice, w)
     return base + (float(ice_albedo) - base) * w
 
 
@@ -182,13 +196,15 @@ def albedo_cells(temperature_c: np.ndarray, is_water: np.ndarray,
                  smooth: bool = True,
                  neighbors: np.ndarray | list | None = None,
                  ocean_albedo: float = ALBEDO_OCEAN,
-                 ice_albedo: float = ALBEDO_ICE) -> np.ndarray:
+                 ice_albedo: float = ALBEDO_ICE,
+                 ice_fraction: np.ndarray | None = None) -> np.ndarray:
     """Стадия ALBEDO по ячейкам `(N,)`: α_eff для энергобаланса (§7.2).
 
     Порядок спеки тот же: `surface_albedo` (сигмоида льда; `land_albedo` —
     скаляр или поле `(N,)`) → сглаживание по графу `smooth_cells` при
     `smooth=True` (тогда `neighbors` обязательны) → `effective_albedo` с
     облачностью (скаляр 0…1 или поле `(N,)`).
+    `ice_fraction` — необязательная доля морского льда (0…1) на воде, `(N,)`.
     """
     temps = np.asarray(temperature_c, dtype=float)
     if temps.ndim != 1:
@@ -212,7 +228,8 @@ def albedo_cells(temperature_c: np.ndarray, is_water: np.ndarray,
         raise ValueError(f"cloudiness вне [0, 1]: "
                          f"[{float(cloud.min())}, {float(cloud.max())}]")
     alpha = surface_albedo(temps, water, land_albedo,
-                           ocean_albedo=ocean_albedo, ice_albedo=ice_albedo)
+                           ocean_albedo=ocean_albedo, ice_albedo=ice_albedo,
+                           ice_fraction=ice_fraction)
     if smooth:
         if neighbors is None:
             raise ValueError("albedo_cells: smooth=True требует neighbors "
@@ -229,11 +246,13 @@ def albedo_mesh(mesh, temperature_c: np.ndarray, is_water: np.ndarray,
                 cloudiness: float | np.ndarray = DEFAULT_CLOUDINESS,
                 smooth: bool = True,
                 ocean_albedo: float = ALBEDO_OCEAN,
-                ice_albedo: float = ALBEDO_ICE) -> np.ndarray:
+                ice_albedo: float = ALBEDO_ICE,
+                ice_fraction: np.ndarray | None = None) -> np.ndarray:
     """Явный mesh-режим ALBEDO: поля ячеек `(N,)` → `α_eff` `(N,)`.
 
     Соседи для сглаживания читаются из `Cell.neighbors` меша; геометрия
     меша не изменяется.
+    `ice_fraction` — необязательная доля морского льда (0…1) на воде, `(N,)`.
     """
     cells = getattr(mesh, "cells", None)
     if cells is None:
@@ -251,7 +270,7 @@ def albedo_mesh(mesh, temperature_c: np.ndarray, is_water: np.ndarray,
     return albedo_cells(temps, water, land_albedo=land_albedo,
                         cloudiness=cloudiness, smooth=smooth,
                         neighbors=neighbors, ocean_albedo=ocean_albedo,
-                        ice_albedo=ice_albedo)
+                        ice_albedo=ice_albedo, ice_fraction=ice_fraction)
 
 
 def albedo_grid(temperature_c: np.ndarray, is_water: np.ndarray,
@@ -259,14 +278,17 @@ def albedo_grid(temperature_c: np.ndarray, is_water: np.ndarray,
                 cloudiness: float | np.ndarray = DEFAULT_CLOUDINESS,
                 smooth: bool = True,
                 ocean_albedo: float = ALBEDO_OCEAN,
-                ice_albedo: float = ALBEDO_ICE) -> np.ndarray:
+                ice_albedo: float = ALBEDO_ICE,
+                *, ice_fraction: np.ndarray | None = None) -> np.ndarray:
     """Полная стадия ALBEDO: α_eff для энергобаланса (§7.2).
 
     Порядок спеки: α_sfc (сигмоида льда) → сглаживание 3×3 → α_eff с
     облачностью прошлой итерации (первая — 0,5).
+    `ice_fraction` — необязательная доля морского льда (0…1) на воде.
     """
     alpha = surface_albedo(temperature_c, is_water, land_albedo,
-                           ocean_albedo=ocean_albedo, ice_albedo=ice_albedo)
+                           ocean_albedo=ocean_albedo, ice_albedo=ice_albedo,
+                           ice_fraction=ice_fraction)
     if smooth:
         alpha = smooth3x3(alpha)
     return effective_albedo(alpha, cloudiness)
