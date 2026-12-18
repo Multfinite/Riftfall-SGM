@@ -797,6 +797,8 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
             _stage_start("source", message="solve planet field/plates")
             t0 = time.monotonic()
             plates, field = solve_planet(seed, width, height, params, algorithm, extras)
+            field, _map_reports = _apply_elevation_maps(field, params)
+            extras.setdefault("externalMaps", []).extend(_map_reports)
             source_art_name = _save_stage("source", {"field": field, "plates": plates, "extras": extras})
             _stage_ok("source", seconds=round(time.monotonic() - t0, 3),
                       artifacts=[source_art_name] if source_art_name else [])
@@ -1176,6 +1178,9 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
             plates=plates, lakes=lakes, rivers=rivers,
             labels=extras.get("labels") if isinstance(extras, dict) else None,
         )
+        _state_map_reports = _apply_state_maps(t0_state, params)
+        report["externalMaps"] = list(extras.get("externalMaps") or []) + _state_map_reports
+        report["gplates"] = _apply_gplates(t0_state, params, out_dir / "maps" / "gplates-masks")
         # Явления/процессы начальных условий через плагинную регистрацию (GEN-0).
         phenom_registry = _phenom.PhenomenonRegistry()
         phenom_dir = Path(__file__).resolve().parents[1] / "phenomenon_plugins"
@@ -1403,6 +1408,7 @@ def export_only(out_dir: Path, *, source_dir: Path, export_fields: str,
     climate = src["climate"]
     field = src["field"]
     params = src["params"]
+    field, _map_reports = _apply_elevation_maps(field, params)
     seed = src["seed"]
     rng_algorithm = src["rng_algorithm"]
     if (isinstance(climate, dict) and climate.get("mesh_mode") == "polygon"
@@ -1446,6 +1452,9 @@ def export_only(out_dir: Path, *, source_dir: Path, export_fields: str,
     t0_state = _state_export.build_t0_state(
         seed=seed, epoch=epoch, params=params, field=field, climate=climate,
         report=report, mask=cache.get("mask"), labels=cache.get("labels"))
+    _state_map_reports = _apply_state_maps(t0_state, params)
+    report["externalMaps"] = list(_map_reports or []) + _state_map_reports
+    report["gplates"] = _apply_gplates(t0_state, params, out_dir / "maps" / "gplates-masks")
     phenom_registry = _phenom.PhenomenonRegistry()
     phenom_dir = Path(__file__).resolve().parents[1] / "phenomenon_plugins"
     try:
@@ -1544,6 +1553,49 @@ def export_only(out_dir: Path, *, source_dir: Path, export_fields: str,
     print(f"записано: {out_dir / 'report.json'}")
     print(f"манифест запуска: {out_dir / 'run-manifest.json'}")
     return 0
+
+
+def _map_overrides(params):
+    """Разобрать params.map_specs в список MapOverride (пустой список, если не задано)."""
+    from .external_maps import parse_map_spec
+    return [parse_map_spec(spec) for spec in getattr(params, "map_specs", []) or []]
+
+
+def _apply_elevation_maps(field, params):
+    """Ранний вход: карты высот применяются до климата и гидрологии."""
+    overrides = _map_overrides(params)
+    if not overrides:
+        return field, []
+    from .external_maps import apply_elevation
+    return apply_elevation(field, overrides)
+
+
+def _apply_gplates(state, params, masks_dir=None):
+    """GPlates-типы как карты: маски, записи и врезка в state по каталогу."""
+    specs = getattr(params, "gplates_specs", []) or []
+    if not specs:
+        return []
+    from .gplates_maps import apply_gplates, parse_gplates_spec
+    summaries = []
+    for spec in specs:
+        ov = parse_gplates_spec(spec)
+        summaries.append(apply_gplates(state, ov.path, mode=ov.mode,
+                                       max_delta=ov.max_delta, masks_dir=masks_dir))
+    return summaries
+
+
+def _apply_state_maps(state, params):
+    """Поздний вход: карты слоёв состояния с фиксацией в provenance.externalRefs.
+
+    Карты высот сюда не попадают: они уже применены на раннем этапе
+    (`_apply_elevation_maps`), и вторая запись была бы ложным «skipped».
+    """
+    from .external_maps import MAP_TARGETS, apply_state_overrides
+    overrides = [ov for ov in _map_overrides(params)
+                 if (MAP_TARGETS.get(ov.kind) or {}).get("role") != "elevation"]
+    if not overrides:
+        return []
+    return apply_state_overrides(state, overrides)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1653,6 +1705,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--from-cache", default=None, metavar="DIR",
                         help="каталог-источник cache.pkl/report.json для --export-only (default: --out)")
     parser.add_argument("--band-step", type=float, default=250.0, help="шаг поясов высот, метры")
+    parser.add_argument("--gplates", action="append", default=[], metavar="PATH[:MODE[:MAX_DELTA]]",
+                        help="GeoJSON с типами GPlates (Craton, Fault, ...) как карты (см. gplates_maps.py)")
+    parser.add_argument("--map", action="append", default=[], metavar="KIND=PATH[:MODE[:MAX_DELTA]]",
+                        help="внешняя карта: KIND=PATH[:strict|soft|seed[:MAX_DELTA]] (см. external_maps.py)")
     parser.add_argument("--plugins", default="plugins", metavar="DIR",
                         help="каталог плагинов рельефа (.py и .dll/.so)")
     parser.add_argument("--width", type=float, default=DEFAULT_WIDTH)
@@ -1690,6 +1746,8 @@ def main(argv: list[str] | None = None) -> int:
         plate_area_spread_min=args.plate_area_spread[0],
         plate_area_spread_max=args.plate_area_spread[1],
         polar_plates=args.polar_plates,
+        map_specs=args.map,
+        gplates_specs=args.gplates,
         omega_min=args.omega[0],
         omega_max=args.omega[1],
         omega_explicit=list(args.omega_explicit),

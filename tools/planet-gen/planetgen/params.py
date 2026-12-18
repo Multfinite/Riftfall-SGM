@@ -299,6 +299,10 @@ class PlanetParams:
 
     # Каталог плагинов рельефа (объекты ландшафта). Пустой — без плагинов.
     plugin_dir: str = "plugins"
+    # Внешние карты: KIND=PATH[:MODE[:MAX_DELTA]] (см. external_maps.py).
+    map_specs: list[str] = field(default_factory=list)
+    # Типы GPlates как карты: PATH[:MODE[:MAX_DELTA]] (см. gplates_maps.py).
+    gplates_specs: list[str] = field(default_factory=list)
     # Переопределения параметров плагинов строками `plugin.<имя>.<ключ>=значение`;
     # собираются из `--set` в CLI.
     plugin_overrides: list = field(default_factory=list)

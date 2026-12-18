@@ -298,3 +298,35 @@ v = (90° − lat) / 180° · H,    H = W / 2
 ## Проверено
 
 По коду: `topology.hpp` (узлы, план чанка), `projection.hpp` (таблицы, привязки, швы, крышки, порталы, инварианты), `json_codecs.hpp` (JSON-формы L1/L2), `src/topology.cpp` строки 183–279 (enum-имена), `README.md` сервиса (SaveEpoch, эндпоинты), `Riftfall-Topology-Planet/docs/world-pipeline.md` (стек, L1–L3, дельты, закрепления). Код в этой задаче не изменялся; `approved` не выставлен.
+
+## 8. Внешние карты (решение владельца) [А]
+
+Всё, что является «картой» (высота, тектоника, рельеф, океан, гидрология, климат,
+литосферные особенности), задаётся параметром генератора. На нашей стороне только
+чтение внешнего документа; пишутся лишь собственные форматы (state/field/plan).
+Реализация: `tools/planet-gen/planetgen/external_maps.py`, `gplates_maps.py`.
+
+Режимы одинаковы для всех карт:
+
+| Режим | Смысл |
+| --- | --- |
+| `strict` | догенерации нет: карта покрывает всё, результат = карта (пропуск = ошибка); для GPlates-типов «вне полигона» = код 0 |
+| `soft` | исходная карта не меняется; клетки карты сохраняются, пустые (`null`) догенерируются |
+| `seed` | карта — основа, генератор может менять, но не сильнее `max_delta` (числовая карта: абсолютный предел; категориальная: доля клеток 0..1) |
+
+Спецификации CLI: `--map KIND=PATH[:MODE[:MAX_DELTA]]` и `--gplates PATH[:MODE[:MAX_DELTA]]`.
+Каждое применение фиксируется в `provenance.externalRefs` со статусом
+`applied|skipped|degraded` и причиной — пропуск не молчит.
+
+Типы GPlates реализованы как карты (каталог `GPLATES_TYPES`, 29 типов): кора
+(`ContinentalCrust`, `OceanicCrust`, `TransitionalCrust`, `ExtendedContinentalCrust`),
+провинции (`Craton`, `ContinentalFragment`, `IslandArc`, `OrogenicBelt`,
+`LargeIgneousProvince`, `Pluton`, `Ophiolite`), бассейны (`Basin`), границы
+(`ContinentalRift`, `MidOceanRidge`, `SubductionZone`, `SlabEdge`, `Transform`,
+`FractureZone`, `PassiveContinentalBoundary`, `Suture`, `TerraneBoundary`), разломы
+(`Fault`), возраст (`Isochron`). Для типов без поля state (`Coastline`, `HotSpot`,
+`HotSpotTrail`, `Volcano`, `Seamount`, `AseismicRidge`) остаются маска и запись-сводка
+в `static.lithosphere.plates`. Маски всех типов пишутся в `<out>/maps/gplates-masks/`.
+
+Плиты-шапки на полюсах: один трёхзначный параметр на оба полюса
+`polar_plates = must|never|random` (отдельных флагов севера и юга нет).
