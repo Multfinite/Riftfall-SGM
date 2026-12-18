@@ -1,0 +1,432 @@
+"""SVG-просмотрщик карт планеты: литосферные особенности и скорости плит.
+
+Строит один автономный SVG-файл из `planet.state/1`:
+
+* панель рельефа со стрелками скоростей плит (конец стрелки — положение через
+  1 млн лет по модели Эйлера: поворот вокруг полюса на `omega·Δt`);
+* панель возраста коры (изохроны);
+* сводная карта litoform-особенностей;
+* по панели на каждую особенность каталога (пустая честно помечена).
+
+Все карты — векторные; файл читается любым SVG-просмотрщиком, заголовки
+панелей кликабельны (скрыть/показать) при просмотре в браузере.
+
+CLI:
+    python -m planetgen.litoform_view --state state.latest.json --out litoforms.svg
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import re
+from pathlib import Path
+
+from .litoform_maps import LITOFORM_TYPES
+from .state_export import CRUST_TYPE_NAMES, PROVINCE_TYPE_NAMES
+
+PANEL_W = 600
+PANEL_H = 300
+MARGIN = 16
+TITLE_H = 22
+LEGEND_H = 22
+HEADER_H = 64
+ARROW_PX_PER_DEG = 30.0
+
+# Код границы -> litoform, который эта граница означает.
+BOUNDARY_TO_LITOFORM = {
+    1: "MidOceanRidge", 2: "OrogenicBelt", 3: "SubductionZone", 4: "Suture",
+    5: "Transform", 6: "PassiveContinentalBoundary", 7: "FractureZone",
+    10: "IslandArc", 11: "IslandArc",
+}
+
+
+def _layer(state, layer, field):
+    obj = (state.get("layers", {}).get(layer, {}) or {}).get(field)
+    return obj.get("data") if isinstance(obj, dict) else None
+
+
+def _grid(state, *candidates):
+    for layer, field in candidates:
+        data = _layer(state, layer, field)
+        if isinstance(data, list) and data and isinstance(data[0], list):
+            return data
+    return None
+
+
+def _shape(state):
+    grid = state.get("grid") or {}
+    nx, ny = int(grid.get("nx") or 0), int(grid.get("ny") or 0)
+    if ny and nx:
+        return ny, nx
+    for layer in ("static", "initial", "diagnostic"):
+        for obj in (state.get("layers", {}).get(layer, {}) or {}).values():
+            data = obj.get("data") if isinstance(obj, dict) else None
+            if isinstance(data, list) and data and isinstance(data[0], list):
+                return len(data), len(data[0])
+    return 0, 0
+
+
+def _to_ny_nx(grid, ny, nx):
+    if grid is None:
+        return None
+    out = []
+    for j in range(ny):
+        src = grid[min(j, len(grid) - 1)]
+        row = []
+        for i in range(nx):
+            row.append(src[min(i, len(src) - 1)])
+        out.append(row)
+    return out
+
+
+def derive_litoform_masks(state) -> tuple[dict[str, list[list[int]]], dict[str, str]]:
+    """Маски особенностей из реальных полей state; причина отсутствия — честно."""
+    ny, nx = _shape(state)
+    masks: dict[str, list[list[int]]] = {name: [[0] * nx for _ in range(ny)] for name in LITOFORM_TYPES}
+    notes: dict[str, str] = {}
+
+    province = _to_ny_nx(_grid(state, ("static", "lithosphere.province_type")), ny, nx)
+    crust = _to_ny_nx(_grid(state, ("static", "lithosphere.crust_type")), ny, nx)
+    boundary = _to_ny_nx(_grid(state, ("diagnostic", "lithosphere.boundary_type")), ny, nx)
+    fault_id = _to_ny_nx(_grid(state, ("static", "lithosphere.fault_id")), ny, nx)
+    basin_id = _to_ny_nx(_grid(state, ("static", "lithosphere.basin_id")), ny, nx)
+    ocean = _to_ny_nx(_grid(state, ("static", "ocean_mask")), ny, nx)
+
+    def fill(name, predicate):
+        if name not in masks:
+            return
+        row_grid = masks[name]
+        for j in range(ny):
+            for i in range(nx):
+                row_grid[j][i] = 1 if predicate(j, i) else 0
+
+    if province is not None:
+        fill("Craton", lambda j, i: int(province[j][i]) == PROVINCE_TYPE_NAMES.index("craton"))
+        fill("ContinentalFragment", lambda j, i: int(province[j][i]) == PROVINCE_TYPE_NAMES.index("terrane"))
+    else:
+        notes["Craton"] = notes["ContinentalFragment"] = "нет province_type в state"
+    if crust is not None:
+        fill("OceanicCrust", lambda j, i: int(crust[j][i]) == CRUST_TYPE_NAMES.index("oceanic"))
+        fill("ContinentalCrust", lambda j, i: int(crust[j][i]) == CRUST_TYPE_NAMES.index("continental"))
+        fill("TransitionalCrust", lambda j, i: int(crust[j][i]) == CRUST_TYPE_NAMES.index("mixed"))
+    if boundary is not None:
+        for code, name in BOUNDARY_TO_LITOFORM.items():
+            fill(name, lambda j, i, code=code: int(boundary[j][i]) == code)
+    else:
+        notes["SubductionZone"] = "нет boundary_type в state"
+    if fault_id is not None:
+        fill("Fault", lambda j, i: float(fault_id[j][i]) > 0)
+    if basin_id is not None:
+        fill("Basin", lambda j, i: float(basin_id[j][i]) > 0)
+    if ocean is not None:
+        fill("Coastline", lambda j, i: _coast(ocean, j, i, ny, nx))
+
+    for name in LITOFORM_TYPES:
+        if name not in notes and not any(any(r) for r in masks[name]):
+            notes[name] = "нет данных в state"
+    return masks, notes
+
+
+def _coast(ocean, j, i, ny, nx):
+    here = float(ocean[j][i]) > 0.5
+    for dj, di in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+        jj, ii = j + dj, (i + di) % nx
+        if 0 <= jj < ny and (float(ocean[jj][ii]) > 0.5) != here:
+            return True
+    return False
+
+
+def _unit(lat_deg, lon_deg):
+    lat = math.radians(lat_deg)
+    lon = math.radians(lon_deg)
+    return (math.cos(lat) * math.cos(lon), math.cos(lat) * math.sin(lon), math.sin(lat))
+
+
+def _lat_lon(v):
+    x, y, z = v
+    return math.degrees(math.asin(max(-1.0, min(1.0, z)))), math.degrees(math.atan2(y, x))
+
+
+def _rotate(v, axis, angle):
+    """Формула Родрига: поворот вектора вокруг оси на угол."""
+    ax, ay, az = axis
+    cross = (ay * v[2] - az * v[1], az * v[0] - ax * v[2], ax * v[1] - ay * v[0])
+    dot = ax * v[0] + ay * v[1] + az * v[2]
+    c, s = math.cos(angle), math.sin(angle)
+    return (v[0] * c + cross[0] * s + ax * dot * (1 - c),
+            v[1] * c + cross[1] * s + ay * dot * (1 - c),
+            v[2] * c + cross[2] * s + az * dot * (1 - c))
+
+
+def plate_motion(state, dt_my: float = 1.0) -> list[dict]:
+    """Смещение каждой плиты за `dt_my` млн лет по полю Эйлера.
+
+    Начало — центр масс плиты (по её клеткам), конец — повёрнутое положение.
+    """
+    ny, nx = _shape(state)
+    plate_grid = _to_ny_nx(_grid(state, ("static", "lithosphere.plate_id")), ny, nx)
+    table = _layer(state, "static", "lithosphere.plates")
+    if plate_grid is None or not isinstance(table, list):
+        return []
+    by_id = {}
+    for rec in table:
+        if isinstance(rec, dict) and rec.get("type") == "plate":
+            by_id[int(rec.get("plateId") or 0)] = rec
+    sums: dict[int, list[float]] = {}
+    for j in range(ny):
+        lat = 90.0 - 180.0 * (j + 0.5) / ny
+        for i in range(nx):
+            pid = int(plate_grid[j][i])
+            if pid <= 0:
+                continue
+            lon = -180.0 + 360.0 * (i + 0.5) / nx
+            u = _unit(lat, lon)
+            acc = sums.setdefault(pid, [0.0, 0.0, 0.0])
+            for k in range(3):
+                acc[k] += u[k]
+    arrows = []
+    for pid, acc in sorted(sums.items()):
+        norm = math.sqrt(sum(v * v for v in acc))
+        if norm < 1e-12:
+            continue
+        centre = tuple(v / norm for v in acc)
+        rec = by_id.get(pid, {})
+        pole_lat = float(rec.get("poleLat") or 0.0)
+        pole_lon = float(rec.get("poleLon") or 0.0)
+        omega = float(rec.get("omegaDegMy") or 0.0)
+        axis = _unit(pole_lat, pole_lon)
+        moved = _rotate(centre, axis, math.radians(omega * dt_my))
+        lat0, lon0 = _lat_lon(centre)
+        lat1, lon1 = _lat_lon(moved)
+        arrows.append({
+            "plateId": pid, "lat0": lat0, "lon0": lon0, "lat1": lat1, "lon1": lon1,
+            "omegaDegMy": omega, "poleLat": pole_lat, "poleLon": pole_lon,
+            "displacementDeg": math.degrees(math.acos(max(-1.0, min(1.0, sum(a * b for a, b in zip(centre, moved)))))),
+            "dtMy": dt_my,
+        })
+    return arrows
+
+
+def _project(lat, lon, w, h):
+    return ((lon + 180.0) / 360.0 * w, (90.0 - lat) / 180.0 * h)
+
+
+def _arrow_segments(x0, y0, x1, y1, w):
+    """Отрезок стрелки с учётом шва карты: при переходе через край — две части."""
+    while x1 - x0 > w / 2:
+        x1 -= w
+    while x0 - x1 > w / 2:
+        x1 += w
+    if 0 <= x0 <= w and 0 <= x1 <= w:
+        return [((x0, y0), (x1, y1))]
+    if x0 < 0 or x1 < 0:
+        x0, x1 = x0 + w, x1 + w
+    # теперь x0 в [0,w], x1 может быть > w
+    return [((x0, y0), (w - 0.5, y0 + (y1 - y0) * (w - 0.5 - x0) / max(1e-9, x1 - x0))),
+            ((0.5, y0 + (y1 - y0) * (w - 0.5 - x0) / max(1e-9, x1 - x0)), (x1 - w, y1))]
+
+
+def _hsl(code):
+    hue = (int(code) * 47) % 360
+    return f"hsl({hue} 70% 55%)"
+
+
+def _relief_color(h):
+    if h < 0:
+        t = max(-1.0, min(0.0, h / 6000.0))
+        return f"rgb({int(20 + 30 * (1 + t))},{int(60 + 60 * (1 + t))},{int(120 + 80 * (1 + t))})"
+    t = min(1.0, h / 3800.0)
+    return f"rgb({int(60 + 130 * t)},{int(120 + 80 * t)},{int(70 + 40 * t)})"
+
+
+def _rows_rle(colors):
+    """Строка цветов -> прогоны (начало, длина, цвет): меньше прямоугольников."""
+    runs = []
+    for i, color in enumerate(colors):
+        if runs and runs[-1][2] == color:
+            runs[-1][1] += 1
+        else:
+            runs.append([i, 1, color])
+    return runs
+
+
+def _grid_rects(values, color_fn, x, y, w, h):
+    ny = len(values)
+    nx = len(values[0]) if ny else 0
+    cw, ch = w / nx, h / ny
+    out = []
+    for j in range(ny):
+        colors = [color_fn(values[j][i]) for i in range(nx)]
+        for start, length, color in _rows_rle(colors):
+            if color is None:
+                continue
+            out.append(f'<rect x="{x + start * cw:.2f}" y="{y + j * ch:.2f}" '
+                       f'width="{length * cw + 0.06:.2f}" height="{ch + 0.06:.2f}" fill="{color}"/>')
+    return out
+
+
+def _text(x, y, content, size=12, weight="normal", anchor="start", extra=""):
+    return (f'<text x="{x}" y="{y}" font-size="{size}" font-weight="{weight}" '
+            f'text-anchor="{anchor}" fill="#20262e" {extra}>{_esc(content)}</text>')
+
+
+def _esc(text):
+    return str(text).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def render_svg(state, out_path, *, title="Карты планеты", dt_my=1.0) -> dict:
+    """Собрать автономный SVG: рельеф со скоростями плит, изохроны, все litoforms."""
+    ny, nx = _shape(state)
+    if not (ny and nx):
+        raise ValueError("state has no grids to draw")
+    masks, notes = derive_litoform_masks(state)
+    arrows = plate_motion(state, dt_my)
+
+    elevation = _to_ny_nx(_grid(state, ("static", "elevation_m")), ny, nx)
+    age_s = _to_ny_nx(_grid(state, ("static", "lithosphere.crust_age_s")), ny, nx)
+
+    panels = []
+    # 1. рельеф + скорости
+    panels.append({"key": "relief", "title": f"Рельеф и скорости плит (стрелка = {dt_my:g} млн лет)",
+                   "rects": _grid_rects(elevation, _relief_color, 0, 0, PANEL_W, PANEL_H) if elevation else [],
+                   "arrows": arrows,
+                   "legend": "стрелки: конец = положение через 1 млн лет (Эйлеров полюс × ω); "
+                             f"масштаб {ARROW_PX_PER_DEG:g} px на градус смещения (преувеличен)",
+                   "empty": None if elevation else "нет elevation_m"})
+    # 2. возраст коры
+    if age_s is not None:
+        gmax = max(float(v) for row in age_s for v in row) / 31_557_600_000_000_000 or 1.0
+
+        def age_color(v, gmax=gmax):
+            t = min(1.0, max(0.0, (float(v) / 31_557_600_000_000_000) / gmax))
+            return f"hsl({int(240 - 240 * t)} 75% 55%)"
+
+        panels.append({"key": "age", "title": f"Возраст коры (макс. {gmax:.2f} Ga) — изохроны",
+                       "rects": _grid_rects(age_s, age_color, 0, 0, PANEL_W, PANEL_H),
+                       "arrows": [], "legend": "цвет: молодой (синий) → древний (красный)",
+                       "empty": None})
+    else:
+        panels.append({"key": "age", "title": "Возраст коры", "rects": [], "arrows": [],
+                       "legend": "", "empty": "нет crust_age_s в state"})
+    # 3. сводная карта
+    combined = [[0] * nx for _ in range(ny)]
+    legend = {}
+    for code, name in enumerate(LITOFORM_TYPES, 1):
+        if any(any(r) for r in masks[name]):
+            legend[code] = name
+            for j in range(ny):
+                for i in range(nx):
+                    if masks[name][j][i] and not combined[j][i]:
+                        combined[j][i] = code
+    panels.append({"key": "combined", "title": f"Сводная карта особенностей ({len(legend)} видов)",
+                   "rects": _grid_rects(combined, lambda v: _hsl(v) if v else None, 0, 0, PANEL_W, PANEL_H),
+                   "arrows": [], "legend": ", ".join(f"{c}={n}" for c, n in list(legend.items())[:8])
+                   + (" …" if len(legend) > 8 else ""),
+                   "empty": None if legend else "нет особенностей с данными"})
+    # 4. по панели на каждую особенность
+    for name, meta in LITOFORM_TYPES.items():
+        mask = masks[name]
+        cells = sum(sum(r) for r in mask)
+        panels.append({
+            "key": name, "title": f"{name} ({meta.get('role', '')}) — {cells} клеток",
+            "rects": _grid_rects(mask, lambda v: _hsl(sum(ord(ch) for ch in name)) if v else None, 0, 0, PANEL_W, PANEL_H),
+            "arrows": [], "legend": notes.get(name, ""),
+            "empty": None if cells else notes.get(name, "пусто"),
+        })
+
+    cols = 2
+    rows = math.ceil(len(panels) / cols)
+    block_h = TITLE_H + PANEL_H + LEGEND_H
+    total_h = HEADER_H + rows * block_h + MARGIN
+    total_w = MARGIN * 2 + cols * PANEL_W + MARGIN
+
+    parts = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{total_w}" height="{total_h}" '
+             f'viewBox="0 0 {total_w} {total_h}" font-family="Segoe UI, Arial, sans-serif">',
+             '<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" '
+             'markerHeight="5" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#c0392b"/></marker></defs>',
+             '<rect width="100%" height="100%" fill="#f7f8fa"/>',
+             '<script><![CDATA[function togglePanel(id){var el=document.getElementById("panel-"+id);'
+             'if(el){el.style.display=(el.style.display==="none")?"":"none";}}]]></script>',
+             _text(MARGIN, 30, title, size=20, weight="bold")]
+    if arrows:
+        max_arrow = max(a["displacementDeg"] for a in arrows)
+        parts.append(_text(MARGIN, 50, f"плит в движении: {len(arrows)}; максимум за {dt_my:g} млн лет: "
+                                      f"{max_arrow:.3f}°; заголовок панели — скрыть/показать по клику", size=12))
+    for index, panel in enumerate(panels):
+        col = index % cols
+        row = index // cols
+        x = MARGIN + col * (PANEL_W + MARGIN)
+        y = HEADER_H + row * block_h
+        parts.append(f'<g id="panel-{index}" class="panel">')
+        parts.append(f'<g onclick="togglePanel({index})" style="cursor:pointer">')
+        parts.append(_text(x, y + 16, panel["title"], size=13, weight="bold"))
+        parts.append('</g>')
+        my = y + TITLE_H
+        parts.append(f'<rect x="{x}" y="{my}" width="{PANEL_W}" height="{PANEL_H}" '
+                     f'fill="#eef1f4" stroke="#c8d0d8"/>')
+        parts.extend(_shift_rects(panel["rects"], x, my))
+        if panel["empty"]:
+            parts.append(_text(x + PANEL_W / 2, my + PANEL_H / 2, panel["empty"], size=14,
+                               anchor="middle", extra='fill="#8a94a0"'))
+        for arrow in panel["arrows"]:
+            parts.extend(_arrow_svg(arrow, x, my))
+        if panel["legend"]:
+            parts.append(_text(x, my + PANEL_H + 15, panel["legend"], size=11))
+        parts.append('</g>')
+    parts.append('</svg>')
+    svg = "\n".join(parts) + "\n"
+    path = Path(out_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(svg, encoding="utf-8", newline="\n")
+    return {
+        "out": str(path), "panels": len(panels),
+        "litoforms_with_data": sorted(k for k, v in masks.items() if any(any(r) for r in v)),
+        "arrows": len(arrows), "bytes": path.stat().st_size,
+    }
+
+
+def _shift_rects(rects, dx, dy):
+    """Сдвиг прямоугольников панели в её координаты (без пересборки геометрии)."""
+    if dx == 0 and dy == 0:
+        return rects
+    x_re = re.compile(r'x="([-\d.]+)"')
+    y_re = re.compile(r'y="([-\d.]+)"')
+    out = []
+    for rect in rects:
+        rect = x_re.sub(lambda m: f'x="{float(m.group(1)) + dx:.2f}"', rect, count=1)
+        rect = y_re.sub(lambda m: f'y="{float(m.group(1)) + dy:.2f}"', rect, count=1)
+        out.append(rect)
+    return out
+
+
+def _arrow_svg(arrow, ox, oy):
+    x0, y0 = _project(arrow["lat0"], arrow["lon0"], PANEL_W, PANEL_H)
+    x1, y1 = _project(arrow["lat1"], arrow["lon1"], PANEL_W, PANEL_H)
+    disp = arrow["displacementDeg"]
+    scale = max(ARROW_PX_PER_DEG * disp, 6.0) / max(1e-9, math.hypot(x1 - x0, y1 - y0))
+    x1 = x0 + (x1 - x0) * scale
+    y1 = y0 + (y1 - y0) * scale
+    out = []
+    for (ax, ay), (bx, by) in _arrow_segments(x0, y0, x1, y1, PANEL_W):
+        out.append(f'<line x1="{ox + ax:.2f}" y1="{oy + ay:.2f}" x2="{ox + bx:.2f}" '
+                   f'y2="{oy + by:.2f}" stroke="#c0392b" stroke-width="1.6" marker-end="url(#arrow)"/>')
+    out.append(_text(ox + x0 + 4, oy + y0 - 4, f"{disp:.2f}°", size=9, extra='fill="#c0392b"'))
+    return out
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description="Render planet maps to one standalone SVG")
+    ap.add_argument("--state", required=True)
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--title", default="Карты планеты")
+    ap.add_argument("--dt-my", type=float, default=1.0)
+    args = ap.parse_args(argv)
+    state = json.loads(Path(args.state).read_text(encoding="utf-8"))
+    report = render_svg(state, args.out, title=args.title, dt_my=args.dt_my)
+    print(json.dumps(report, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
