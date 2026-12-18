@@ -418,6 +418,13 @@ def build_chunk_plan(state, l1, *, world_id, cx, cz, source_data_version=1,
     river_g = _grid(state, "static", "hydrosphere.river_mask")
     koppen_g = _numeric_grid_raw(state, "diagnostic", "climate.koppen", ny, nx, -1)
     biome_g = _numeric_grid_raw(state, "diagnostic", "climate.biome_id", ny, nx, -1)
+    # Новые поля климат-конвейера (орбита/сезоны/лёд, контракты planet.orbit/1,
+    # planet.sea-ice/1): дробь морского льда, ледовые перемычки, маска течения.
+    ice_g = _numeric_grid(state, "initial", "cryosphere.sea_ice_fraction", ny, nx, 0.0) \
+        if _grid(state, "initial", "cryosphere.sea_ice_fraction") else None
+    bridge_g = _grid(state, "initial", "cryosphere.ice_bridge_mask")
+    flow_g = _grid(state, "initial", "cryosphere.flow_mask")
+    orbit_meta = (state.get("meta") or {}).get("orbit") if isinstance(state.get("meta"), dict) else None
 
     # Registered river reaches override sampling along their path cells.
     river_cells = set()
@@ -429,15 +436,23 @@ def build_chunk_plan(state, l1, *, world_id, cx, cz, source_data_version=1,
                     river_cells.add((int(p[1]), int(p[0])))
 
     elev_blocks, temp_blocks, ocean_blocks, river_blocks, surface_blocks = [], [], [], [], []
+    ice_blocks, bridge_blocks, flow_blocks = [], [], []
     for bz in range(BLOCKS_PER_CELL):
         gz = cz + (bz + 0.5) / BLOCKS_PER_CELL - 0.5
         row_e, row_t, row_o, row_r, row_s = [], [], [], [], []
+        row_i, row_b, row_f = [], [], []
         for bx in range(BLOCKS_PER_CELL):
             gx = cx + (bx + 0.5) / BLOCKS_PER_CELL - 0.5
             height = round(_sample_continuous(elev, tcls, gz, gx), 4)
             temp = round(_sample_continuous(temp_g, tcls, gz, gx), 4) if temp_g else None
             ocean = int(bool(_sample_nearest(ocean_g, gz, gx))) if ocean_g else (1 if height < 0 else 0)
             is_river = 1 if ((cz, cx) in river_cells or (river_g is not None and bool(_sample_nearest(river_g, gz, gx)))) else 0
+            ice_frac = round(_sample_continuous(ice_g, tcls, gz, gx), 4) if ice_g else None
+            is_bridge = int(bool(_sample_nearest(bridge_g, gz, gx))) if bridge_g is not None else 0
+            is_flow = int(bool(_sample_nearest(flow_g, gz, gx))) if flow_g is not None else 0
+            row_i.append(ice_frac)
+            row_b.append(is_bridge)
+            row_f.append(is_flow)
             row_e.append(height)
             row_t.append(temp)
             row_o.append(ocean)
@@ -464,6 +479,9 @@ def build_chunk_plan(state, l1, *, world_id, cx, cz, source_data_version=1,
         ocean_blocks.append(row_o)
         river_blocks.append(row_r)
         surface_blocks.append(row_s)
+        ice_blocks.append(row_i)
+        bridge_blocks.append(row_b)
+        flow_blocks.append(row_f)
 
     x0, z0 = cx * BLOCKS_PER_CELL, cz * BLOCKS_PER_CELL
     x1, z1 = x0 + BLOCKS_PER_CELL, z0 + BLOCKS_PER_CELL
@@ -504,6 +522,7 @@ def build_chunk_plan(state, l1, *, world_id, cx, cz, source_data_version=1,
         "cityStyle": "wilderness",
         "sourceDataVersion": int(source_data_version), "projectionVersion": int(projection_version),
         "epoch": int(epoch), "deltaWatermark": int(delta_watermark),
+        "orbit": orbit_meta,
         "fields": {
             "elevation_m": elev_blocks,
             "surface_temp_c": temp_blocks if temp_g else None,
@@ -512,6 +531,9 @@ def build_chunk_plan(state, l1, *, world_id, cx, cz, source_data_version=1,
             "surface_class": surface_blocks,
             "koppen": [[int(koppen_g[cz][cx]) for _ in range(BLOCKS_PER_CELL)] for _ in range(BLOCKS_PER_CELL)],
             "biome_id": [[int(biome_g[cz][cx]) for _ in range(BLOCKS_PER_CELL)] for _ in range(BLOCKS_PER_CELL)],
+            "sea_ice_fraction": ice_blocks if ice_g else None,
+            "ice_bridge_mask": bridge_blocks if bridge_g is not None else None,
+            "flow_mask": flow_blocks if flow_g is not None else None,
             "sampling": "mixed-feature-aware",
         },
         "districts": districts, "corridors": corridors,

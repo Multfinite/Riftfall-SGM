@@ -27,6 +27,9 @@ source: "tools/world-sim/worldsim/map_import.py, plan_export.py; Riftfall-Topolo
 | `fields.ocean_mask`, `fields.river_mask` | 16×16 масок (1 — вода) |
 | `fields.surface_class` | 16×16 класс поверхности: 0 вода, 1 песок, 2 трава, 3 камень, 4 снег |
 | `fields.koppen` | 16×16 коды Кёппена (стадия CLASSIFY конвейера климата) |
+| `fields.sea_ice_fraction` | 16×16 дробь морского льда (`cryosphere.sea_ice_fraction`, орбита/лёд X-волны) |
+| `fields.ice_bridge_mask` / `fields.flow_mask` | 16×16 ледовые перемычки и маска течений (`planet.sea-ice/1`) |
+| `orbit` (верхний уровень плана) | диагностика `planet.orbit/1` из `meta.orbit` (наклон, эксцентриситет, фазы) |
 | `fields.biome_id` | 16×16 идентификаторы биомов CLASSIFY |
 | `fields.sampling` | `mixed-feature-aware` — правило сэмплирования |
 | `districts` | районы L1, чьи полигоны задевают чанк (с приоритетом) |

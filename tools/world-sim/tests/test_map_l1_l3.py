@@ -22,7 +22,7 @@ def _state():
     for i in range(2, 6):
         river[3][i] = 1
     return {
-        "schema": "planet.state/1", "meta": {"t": 0, "dtSeconds": 86400}, "grid": {"nx": nx, "ny": ny},
+        "schema": "planet.state/1", "meta": {"t": 0, "dtSeconds": 86400, "orbit": {"schema": "planet.orbit/1", "eccentricity": 0.0167, "obliquityDeg": 23.44}}, "grid": {"nx": nx, "ny": ny},
         "layers": {
             "static": {
                 "elevation_m": {"kind": "scalar", "units": "m", "data": elev},
@@ -32,6 +32,12 @@ def _state():
             "initial": {
                 "atmosphere.surface_temp_c": {"kind": "scalar", "units": "C",
                     "data": [[15.0] * nx for _ in range(ny)]},
+                "cryosphere.sea_ice_fraction": {"kind": "scalar", "units": "1",
+                    "data": [[0.9, 0.8, 0.0], [0.7, 0.0, 0.0]]},
+                "cryosphere.ice_bridge_mask": {"kind": "mask", "units": "1",
+                    "data": [[1, 0, 0], [0, 0, 0]]},
+                "cryosphere.flow_mask": {"kind": "mask", "units": "1",
+                    "data": [[0, 0, 0], [0, 0, 0]]},
             },
             "diagnostic": {
                 # Кёппен: A (жарко-влажный) на юге, E (полярный) на северо-востоке,
@@ -92,6 +98,11 @@ def test_chunk_plan_fields_cache_and_determinism():
     assert p1["schema"] == "planet.map-plan-l2/1"
     assert len(p1["fields"]["elevation_m"]) == 16 and len(p1["fields"]["elevation_m"][0]) == 16
     assert p1["fields"]["sampling"] == "mixed-feature-aware"
+    assert p1["fields"]["sea_ice_fraction"] is not None
+    assert len(p1["fields"]["sea_ice_fraction"]) == 16
+    assert p1["fields"]["ice_bridge_mask"] is not None
+    assert p1["fields"]["flow_mask"] is not None
+    assert p1.get("orbit", {}).get("obliquityDeg") == 23.44
     assert any(d["kind"] == "MOUNTAIN_RANGE" for d in p1["districts"]), p1["districts"]
     # Климат планеты доезжает до плана: коды Кёппена и биом на 16x16.
     assert len(p1["fields"]["koppen"]) == 16 and len(p1["fields"]["koppen"][0]) == 16
