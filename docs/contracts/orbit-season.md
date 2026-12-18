@@ -154,7 +154,7 @@ S̄   = (S/π)·(H0·sin φ·sin δ + cos φ·cos δ·sin H0)   суточное
   `±SEASONAL_T_MONTH_ABS_LIMIT_C = ±200.0` °C.
 
 Числа (`tests/test_ebalance_seasonal.py`):
-- суша, S0=8710: `a_season` 120.0 (raw до клэмпа ~488) → 66.8 при D=3;
+- суша, S0=8710: `a_season` 120.0 (raw without D ≈550 K, b=2.09 W/m2/K, cycles=2, alpha=0.2, S0=8710, tilt=23.44°) → 66.8 при D=3;
 - вода, S0=8710: 37.7 → 24.3 при D=3;
 - суши, S0=1361 (Земля): 86.0 → 10.4 при D=3;
 - меш-путь: max_high `a_season` 32.94 при D=3 против 200.0 при D=1e-6
@@ -274,7 +274,7 @@ python tests/test_mesh_pipeline_orbit_season.py
 (`seasonal_energy_balance_cells`/`_mesh`) и D-транспорт (X1): legacy без
 D (клэмп аномалии `±120`) и с D (клэмп аномалии не применяется; на
 `t_month` остаётся абсолютный предохранитель `±200`); числа: суша
-S0=8710 — `a_season` 120.0 (raw ~488) → 66.8 при D=3, вода S0=8710 —
+S0=8710 — `a_season` 120.0 (raw without D ≈550 K, b=2.09 W/m2/K, cycles=2, alpha=0.2, S0=8710, tilt=23.44°) → 66.8 при D=3, вода S0=8710 —
 37.7 → 24.3, суши S0=1361 — 86.0 → 10.4; меш-путь: max_high
 `a_season` 32.94 при D=3 против 200.0 при D=1e-6.
 

@@ -92,7 +92,8 @@ source: "docs/design/orbit-seasons-sea-ice/README.md; docs/design/orbit-seasons-
 | X2 | connectivity ice-bridge (adjacency `grid4`/list) + экспорт `ice.flow_mask` | `2d75ee0` |
 | X3a | raster: D, grid4 adjacency, monthly wiring | `915b081` |
 | X3b | mesh: D, belts, adjacency list, monthly wiring | `62303f5` |
-| X4 | обновление docs (orbit-season.md, sea-ice.md, план §2a) | — |
+| X4 | Обновление docs (orbit-season.md, sea-ice.md, план §2a) | `0c7c7da` (контракты) |
+| X4b | `meta.orbit` из camelCase `planet.orbit/1` (state_export) | `0f26f6c` |
 
 Отложено осознанно (residual, зафиксировано в отчётах V06/F04/V06R/A5, вердикт A5 PASS-WITH-CONDITIONS):
 - физическое значение абсолютного предохранителя на экстремумах — `±SEASONAL_T_MONTH_ABS_LIMIT_C = ±200` °C (если применимо к модели);

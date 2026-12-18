@@ -911,8 +911,11 @@ def run_pipeline_mesh(params, field, seed: int, rng_algorithm: str = "pcg32",
         _pfail("moisture", _e)
         raise
 
-    # 7. OCEAN: E−P по времени прогона MOISTURE; месячные поля не считаем
-    #    (как в растровом конвейере — годовой срез).
+    # 7. OCEAN: годовой E−P из прогноза MOISTURE (как в растровом конвейере).
+    #    При ice enabled ниже передаются monthly u/v/t_month + flow_mask_month
+    #    (X3b): OCEAN вызывается в monthly-режиме, sst_month обновляет лёд;
+    #    annual flow_mask передаётся отдельно. Mesh monthly E−P не прокидывается
+    #    (MOISTURE отдаёт годовой E−P), поэтому в ocean month используется годовой E−P.
     run_seconds = steps_moist * _pl.MOISTURE_DT_S
     e_minus_p = ((moist["evap_mm_year"] - moist["precip_mm_year"])
                  * run_seconds / _moisture.YEAR_S)
@@ -950,9 +953,10 @@ def run_pipeline_mesh(params, field, seed: int, rng_algorithm: str = "pcg32",
 
     # 7b. ICE-OCEAN passes: refresh ice fields and (when passes>1) rerun OCEAN
     # with updated annual flow mask so the pass is not a no-op (V06/M3).
-    # Ограничение: OCEAN/MOISTURE вызываются annual-only; месячный flow_mask
-    # не прокидывается в monthly ocean (API поддерживает, пайплайн — нет),
-    # что зафиксировано в контракте sea-ice.md.
+    # Сохранённое (X3b): при ice enabled OCEAN вызывается monthly (u/v/t_month
+    # + flow_mask_month, sst_month обновляет источник льда), annual ключи
+    # (flow_mask, t_sfc) передаются отдельно; E−P в mesh — годовой (mesh
+    # monthly E−P не прокинут). См. контракт sea-ice.md §Monthly wiring.
     _ice_ocean_passes = max(1, int(getattr(params, "ice_ocean_passes", 2)))
     if ice_cfg.enabled:
         for _ice_oc in range(_ice_ocean_passes):
