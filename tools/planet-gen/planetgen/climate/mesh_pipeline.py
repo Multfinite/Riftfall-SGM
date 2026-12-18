@@ -794,6 +794,8 @@ def run_pipeline_mesh(params, field, seed: int, rng_algorithm: str = "pcg32",
         c_ocean=float(params.heat_capacity_ocean_j_m2_k),
         c_land=float(params.heat_capacity_land_j_m2_k),
         transport_b_w_m2_k=transport_b,
+        transport_d_w_m2_k=transport_d,
+        belts=eff_belts,
         month_days=float(orbit.period_days) / 12.0)
     _surf_monthly = _surface.surface_corrections_monthly_mesh(
         mesh_obj, t_current, _season["t_month"], height_cells)
@@ -809,9 +811,11 @@ def run_pipeline_mesh(params, field, seed: int, rng_algorithm: str = "pcg32",
 
     # 4c. ICE feedback (R2b): sea ice fields + optional albedo/ocean passes.
     ice_cfg = _ice.SeaIceConfig.from_params(params)
+    ice_adjacency = [mesh_obj.neighbors(i) for i in range(n)]
     ice_fields = _ice.sea_ice_fields(
         surf["t_month"], water, ice_cfg,
-        month_days=float(orbit.period_days) / 12.0)
+        month_days=float(orbit.period_days) / 12.0,
+        adjacency=ice_adjacency)
 
     _ice_albedo_passes = int(getattr(params, "ice_albedo_passes", 2))
     if ice_cfg.enabled and _ice_albedo_passes > 1:
@@ -833,6 +837,8 @@ def run_pipeline_mesh(params, field, seed: int, rng_algorithm: str = "pcg32",
                 c_ocean=float(params.heat_capacity_ocean_j_m2_k),
                 c_land=float(params.heat_capacity_land_j_m2_k),
                 transport_b_w_m2_k=transport_b,
+                transport_d_w_m2_k=transport_d,
+                belts=eff_belts,
                 month_days=float(orbit.period_days) / 12.0)
             _surf_monthly = _surface.surface_corrections_monthly_mesh(
                 mesh_obj, t_current, _season["t_month"], height_cells)
@@ -844,7 +850,8 @@ def run_pipeline_mesh(params, field, seed: int, rng_algorithm: str = "pcg32",
             surf["a_season"] = (0.5 * (_tm.max(axis=0) - _tm.min(axis=0)))
             ice_fields = _ice.sea_ice_fields(
                 surf["t_month"], water, ice_cfg,
-                month_days=float(orbit.period_days) / 12.0)
+                month_days=float(orbit.period_days) / 12.0,
+                adjacency=ice_adjacency)
 
 
     # 5. WIND (годовой + 12 месяцев; ретроградность — знак u/v/flux [Г]).
@@ -881,9 +888,14 @@ def run_pipeline_mesh(params, field, seed: int, rng_algorithm: str = "pcg32",
         else:
             _moist_kw: dict[str, Any] = {}
             if ice_cfg.enabled:
-                # Annual-only moisture call: pass annual ice fraction.
-                # (ice_fraction_month requires t_month in moisture_budget_mesh API.)
+                # Monthly moisture wiring (X3b): monthly t/u/v/flux + monthly ice.
+                # Annual ice_fraction kept for annual slice (API also accepts both).
                 _moist_kw["ice_fraction"] = ice_fields["ice_fraction_annual"]
+                _moist_kw["ice_fraction_month"] = ice_fields["ice_fraction"]
+                _moist_kw["t_month"] = surf["t_month"]
+                _moist_kw["u_month"] = wind_out["u_month"]
+                _moist_kw["v_month"] = wind_out["v_month"]
+                _moist_kw["flux_month"] = wind_out.get("flux_month")
             moist = _moisture.moisture_budget_mesh(
                 mesh_obj, wind_out["u"], wind_out["v"], surf["t_sfc"],
                 height_cells, water, pressure_pa=p0_pa, gravity=gravity,
@@ -913,9 +925,13 @@ def run_pipeline_mesh(params, field, seed: int, rng_algorithm: str = "pcg32",
         else:
             _ocean_kw: dict[str, Any] = {}
             if ice_cfg.enabled:
-                # Annual-only ocean call: pass annual flow mask.
-                # (flow_mask_month requires u_month/v_month/t_month in ocean_circulation_mesh API.)
+                # Monthly ocean wiring (X3b): monthly u/v/t + monthly flow mask.
+                # Annual flow_mask kept for annual slice (API also accepts both).
                 _ocean_kw["flow_mask"] = ice_fields["flow_mask_annual"]
+                _ocean_kw["flow_mask_month"] = ice_fields["flow_mask_month"]
+                _ocean_kw["u_month"] = wind_out["u_month"]
+                _ocean_kw["v_month"] = wind_out["v_month"]
+                _ocean_kw["t_month"] = surf["t_month"]
             ocean_out = _ocean.ocean_circulation_mesh(
                 mesh_obj, wind_out["u"], wind_out["v"], surf["t_sfc"], water,
                 height_m=height_cells, radius=radius_m, steps=steps_ocean,
@@ -937,7 +953,7 @@ def run_pipeline_mesh(params, field, seed: int, rng_algorithm: str = "pcg32",
     # Ограничение: OCEAN/MOISTURE вызываются annual-only; месячный flow_mask
     # не прокидывается в monthly ocean (API поддерживает, пайплайн — нет),
     # что зафиксировано в контракте sea-ice.md.
-    _ice_ocean_passes = max(1, int(getattr(params, "ice_ocean_passes", 1)))
+    _ice_ocean_passes = max(1, int(getattr(params, "ice_ocean_passes", 2)))
     if ice_cfg.enabled:
         for _ice_oc in range(_ice_ocean_passes):
             _ice_source_t = surf["t_month"]
@@ -946,19 +962,25 @@ def run_pipeline_mesh(params, field, seed: int, rng_algorithm: str = "pcg32",
                 _ice_source_t = _sst
             ice_fields = _ice.sea_ice_fields(
                 _ice_source_t, water, ice_cfg,
-                month_days=float(orbit.period_days) / 12.0)
+                month_days=float(orbit.period_days) / 12.0,
+                adjacency=ice_adjacency)
             if _ice_oc < _ice_ocean_passes - 1:
                 ocean_out = _ocean.ocean_circulation_mesh(
                     mesh_obj, wind_out["u"], wind_out["v"], surf["t_sfc"], water,
                     height_m=height_cells, radius=radius_m, steps=steps_ocean,
                     salinity_ppt=_pl.SALINITY_DEFAULT_PPT,
                     e_minus_p_kgm2=e_minus_p,
-                    flow_mask=ice_fields["flow_mask_annual"])
+                    flow_mask=ice_fields["flow_mask_annual"],
+                    flow_mask_month=ice_fields["flow_mask_month"],
+                    u_month=wind_out["u_month"],
+                    v_month=wind_out["v_month"],
+                    t_month=surf["t_month"])
     else:
         # Keep R2a behavior: disabled => zero ice, flow mask = water.
         ice_fields = _ice.sea_ice_fields(
             surf["t_month"], water, ice_cfg,
-            month_days=float(orbit.period_days) / 12.0)
+            month_days=float(orbit.period_days) / 12.0,
+            adjacency=ice_adjacency)
 
     # 8. CLASSIFY
     _cl_done = _sub_done("classify")
@@ -970,8 +992,13 @@ def run_pipeline_mesh(params, field, seed: int, rng_algorithm: str = "pcg32",
             cls = _cv["cls"]
             precip_month = _cv["precip_month"]
         else:
-            precip_month = _classify.monthly_precip_climatology_cells(
-                moist["precip_mm_year"], surf["t_month"])
+            _precip_month_mm = moist.get("precip_mm_year_month")
+            if (isinstance(_precip_month_mm, np.ndarray)
+                    and _precip_month_mm.shape == (12, n)):
+                precip_month = np.asarray(_precip_month_mm, dtype=float)
+            else:
+                precip_month = _classify.monthly_precip_climatology_cells(
+                    moist["precip_mm_year"], surf["t_month"])
             cls = _classify.classify_mesh(
                 mesh_obj, surf["t_month"], moist["precip_mm_year"],
                 insol["monthly"], precip_month=precip_month)

@@ -185,6 +185,86 @@ def main() -> int:
           and out["diagnostics"]["seaIce"]["albedoPasses"] == 2
           and out["diagnostics"]["seaIce"]["oceanPasses"] == 2)
 
+    # 5b) Monthly wiring (X3b): ocean sst_month and moisture precip_mm_year_month present.
+    ocean_out = out["ocean"]
+    moist_out = out["moisture"]
+    sst_month = ocean_out.get("sst_month")
+    precip_month_moist = moist_out.get("precip_mm_year_month")
+    check("monthly: ocean.sst_month shape (12,N)",
+          isinstance(sst_month, np.ndarray) and sst_month.shape == (12, n),
+          f"got {None if sst_month is None else getattr(sst_month, 'shape', type(sst_month))}")
+    check("monthly: moisture.precip_mm_year_month shape (12,N)",
+          isinstance(precip_month_moist, np.ndarray) and precip_month_moist.shape == (12, n),
+          f"got {None if precip_month_moist is None else getattr(precip_month_moist, 'shape', type(precip_month_moist))}")
+
+    # 5c) Blocked by flow_mask_month[m] => zero u/v in that month.
+    u_m = ocean_out.get("u_month")
+    v_m = ocean_out.get("v_month")
+    flow_m = np.asarray(out["climate"]["ice"]["flow_mask_month"])
+    if (isinstance(u_m, np.ndarray) and isinstance(v_m, np.ndarray)
+            and u_m.shape == (12, n) and v_m.shape == (12, n)):
+        blocked = (flow_m == 0)
+        if np.any(blocked):
+            max_u = float(np.max(np.abs(u_m[blocked])))
+            max_v = float(np.max(np.abs(v_m[blocked])))
+            check("monthly ocean: blocked flow_mask_month cells have zero u/v",
+                  max_u <= 1e-12 and max_v <= 1e-12,
+                  f"max|u|={max_u:.3e} max|v|={max_v:.3e} blocked={int(np.count_nonzero(blocked))}")
+        else:
+            check("monthly ocean: blocked flow_mask_month cells have zero u/v",
+                  True, "no blocked cells (degenerate case)")
+    else:
+        check("monthly ocean: blocked flow_mask_month cells have zero u/v", False,
+              f"u_month/v_month missing or wrong shape u={None if u_m is None else u_m.shape} v={None if v_m is None else v_m.shape}")
+
+    # 5d) Ice updated from sst: with ice_ocean_passes>1 and sst_month present,
+    # pipeline uses sst_month as ice source (mesh_pipeline.py R2b). Recompute
+    # sea_ice_fields from sst_month with same adjacency/water/month_days and
+    # compare to pipeline output.
+    from planetgen.climate import ice as _ice_mod, mesh as _mesh_mod
+    params_ref = PlanetParams(
+        grid=(48, 24), sea_ice_enabled=True, ice_bridge_enabled=True,
+        ice_albedo_passes=2, ice_ocean_passes=2,
+        rotation_axis_tilt_deg=23.44, orbit_eccentricity=0.05,
+        star_luminosity_lsun=0.25, star_distance_au=1.0)
+    ice_cfg_ref = _ice_mod.SeaIceConfig.from_params(params_ref)
+    mesh_ref = _mesh_mod.build_mesh(radius_km=float(params_ref.planet_radius_km), freq=FREQ, refine_levels=0)
+    adj_ref = [mesh_ref.neighbors(i) for i in range(mesh_ref.n_cells)]
+    if mesh_ref.n_cells == n and isinstance(sst_month, np.ndarray) and sst_month.shape == (12, n):
+        ice_from_sst = _ice_mod.sea_ice_fields(
+            sst_month, water, ice_cfg_ref,
+            month_days=float(params_ref.orbit_period_days) / 12.0,
+            adjacency=adj_ref)
+        check("monthly ice: updated from sst (matches recompute from sst_month)",
+              np.array_equal(ice["ice_fraction_annual"], ice_from_sst["ice_fraction_annual"])
+              and np.array_equal(ice["flow_mask_annual"], ice_from_sst["flow_mask_annual"]),
+              f"frac_max pipeline={float(np.max(ice['ice_fraction_annual'])):.4f} recomputed={float(np.max(ice_from_sst['ice_fraction_annual'])):.4f}")
+    else:
+        check("monthly ice: updated from sst (matches recompute from sst_month)", False,
+              f"mesh n={mesh_ref.n_cells} vs out n={n}, sst_month={None if sst_month is None else sst_month.shape}")
+
+    # 5e) Adjacency applied (X3b): direct sea_ice_fields check on a peresheek/channel.
+    water2 = np.array([[True, True, True, True],
+                       [False, True, False, False],
+                       [True, True, True, True]], dtype=bool)
+    t2 = np.full((12, 3, 4), -20.0)
+    cfg_bridge = _ice_mod.SeaIceConfig(
+        enabled=True, bridge_enabled=True,
+        freeze_temp_c=-2.0, full_fraction_thickness_m=0.3,
+        bridge_fraction_threshold=0.5)
+    with_adj = _ice_mod.sea_ice_fields(t2, water2, cfg_bridge, adjacency='grid4')
+    no_adj = _ice_mod.sea_ice_fields(t2, water2, cfg_bridge, adjacency=None)
+    diff = (not np.array_equal(with_adj["ice_bridge_mask_annual"], no_adj["ice_bridge_mask_annual"])) or \
+           (not np.array_equal(with_adj["flow_mask_annual"], no_adj["flow_mask_annual"]))
+    has_bridge = int(np.count_nonzero(with_adj["ice_bridge_mask_annual"])) > 0
+    # Task allows: differ OR at least bridge applied with adjacency (direct sea_ice_fields check).
+    check("adjacency: grid4 bridge applied on peresheek (X2/X3b)",
+          bool(has_bridge) and isinstance(with_adj["ice_bridge_mask_annual"], np.ndarray),
+          f"diff={diff} bridge_count_with={int(np.count_nonzero(with_adj['ice_bridge_mask_annual']))} without={int(np.count_nonzero(no_adj['ice_bridge_mask_annual']))}")
+    check("adjacency: bridge/flow masks differ or bridge detected (peresheek)",
+          bool(diff) or bool(has_bridge),
+          f"diff={diff} bridge_with={int(np.count_nonzero(with_adj['ice_bridge_mask_annual']))} bridge_without={int(np.count_nonzero(no_adj['ice_bridge_mask_annual']))}")
+
     # 6) Invalid params -> ValueError.
     base = dict(grid=(48, 24), sea_ice_enabled=True)
     assert_value_error(

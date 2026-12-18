@@ -165,6 +165,33 @@ def main() -> int:
                               out1b["insolation"]["monthly"]))
     check("детерминизм: повторный прогон побитово равен", bool(det))
 
+    # --- 5b. D-transport (X3b): D=3 reduces seasonal amplitude vs very small D=1e-6 ---
+    # Same scenario as tilt=23.44/e=0.0167 above.
+    params_dhi = PlanetParams(
+        grid=(48, 24), rotation_axis_tilt_deg=23.44, orbit_eccentricity=0.0167,
+        orbit_perihelion_longitude_deg=283.0, orbit_period_days=365.25,
+        heat_capacity_ocean_j_m2_k=2.0e8, heat_capacity_land_j_m2_k=5.0e6,
+        transport_b_w_m2_k=2.09, transport_d_w_m2_k=3.0, sea_ice_enabled=False)
+    params_dlo = PlanetParams(
+        grid=(48, 24), rotation_axis_tilt_deg=23.44, orbit_eccentricity=0.0167,
+        orbit_perihelion_longitude_deg=283.0, orbit_period_days=365.25,
+        heat_capacity_ocean_j_m2_k=2.0e8, heat_capacity_land_j_m2_k=5.0e6,
+        transport_b_w_m2_k=2.09, transport_d_w_m2_k=1e-6, sea_ice_enabled=False)
+    out_dhi = run_out(params_dhi)
+    out_dlo = run_out(params_dlo)
+    a_hi = out_dhi["surface"]["a_season"]
+    a_lo = out_dlo["surface"]["a_season"]
+    lat_d = out_dhi["lat"]
+    high_d = np.abs(lat_d) >= 60.0
+    hi_high = float(np.mean(a_hi[high_d])) if np.any(high_d) else float(np.mean(a_hi))
+    lo_high = float(np.mean(a_lo[high_d])) if np.any(high_d) else float(np.mean(a_lo))
+    hi_max = float(np.max(a_hi))
+    lo_max = float(np.max(a_lo))
+    check("D-transport: a_season (D=3) < a_season (D=1e-6) at high lats",
+          hi_high < lo_high,
+          f"mean_high D=3:{hi_high:.4f} D=1e-6:{lo_high:.4f} max D=3:{hi_max:.4f} D=1e-6:{lo_max:.4f}")
+    print(f"D-transport numbers: mean_high D=3={hi_high:.4f} D=1e-6={lo_high:.4f}; max D=3={hi_max:.4f} D=1e-6:{lo_max:.4f}")
+
     # --- 6. ошибки невалидных params ---
     def bad_tilt():
         run_out(make_params(tilt=100.0))
