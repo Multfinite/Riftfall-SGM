@@ -1180,7 +1180,7 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
         )
         _state_map_reports = _apply_state_maps(t0_state, params)
         report["externalMaps"] = list(extras.get("externalMaps") or []) + _state_map_reports
-        report["gplates"] = _apply_gplates(t0_state, params, out_dir / "maps" / "gplates-masks")
+        report["litoforms"] = _apply_litoforms(t0_state, params, out_dir / "maps" / "litoform-masks")
         # Явления/процессы начальных условий через плагинную регистрацию (GEN-0).
         phenom_registry = _phenom.PhenomenonRegistry()
         phenom_dir = Path(__file__).resolve().parents[1] / "phenomenon_plugins"
@@ -1454,7 +1454,7 @@ def export_only(out_dir: Path, *, source_dir: Path, export_fields: str,
         report=report, mask=cache.get("mask"), labels=cache.get("labels"))
     _state_map_reports = _apply_state_maps(t0_state, params)
     report["externalMaps"] = list(_map_reports or []) + _state_map_reports
-    report["gplates"] = _apply_gplates(t0_state, params, out_dir / "maps" / "gplates-masks")
+    report["litoforms"] = _apply_litoforms(t0_state, params, out_dir / "maps" / "litoform-masks")
     phenom_registry = _phenom.PhenomenonRegistry()
     phenom_dir = Path(__file__).resolve().parents[1] / "phenomenon_plugins"
     try:
@@ -1570,16 +1570,16 @@ def _apply_elevation_maps(field, params):
     return apply_elevation(field, overrides)
 
 
-def _apply_gplates(state, params, masks_dir=None):
-    """GPlates-типы как карты: маски, записи и врезка в state по каталогу."""
-    specs = getattr(params, "gplates_specs", []) or []
+def _apply_litoforms(state, params, masks_dir=None):
+    """Литосферные особенности (litoform) как карты: маски, записи и врезка в state по каталогу."""
+    specs = getattr(params, "litoform_specs", []) or []
     if not specs:
         return []
-    from .gplates_maps import apply_gplates, parse_gplates_spec
+    from .litoform_maps import apply_litoforms, parse_litoform_spec
     summaries = []
     for spec in specs:
-        ov = parse_gplates_spec(spec)
-        summaries.append(apply_gplates(state, ov.path, mode=ov.mode,
+        ov = parse_litoform_spec(spec)
+        summaries.append(apply_litoforms(state, ov.path, mode=ov.mode,
                                        max_delta=ov.max_delta, masks_dir=masks_dir))
     return summaries
 
@@ -1705,8 +1705,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--from-cache", default=None, metavar="DIR",
                         help="каталог-источник cache.pkl/report.json для --export-only (default: --out)")
     parser.add_argument("--band-step", type=float, default=250.0, help="шаг поясов высот, метры")
-    parser.add_argument("--gplates", action="append", default=[], metavar="PATH[:MODE[:MAX_DELTA]]",
-                        help="GeoJSON с типами GPlates (Craton, Fault, ...) как карты (см. gplates_maps.py)")
+    parser.add_argument("--litoforms", action="append", default=[], metavar="PATH[:MODE[:MAX_DELTA]]",
+                        help="GeoJSON с типами GPlates (Craton, Fault, ...) как карты (см. litoform_maps.py)")
     parser.add_argument("--map", action="append", default=[], metavar="KIND=PATH[:MODE[:MAX_DELTA]]",
                         help="внешняя карта: KIND=PATH[:strict|soft|seed[:MAX_DELTA]] (см. external_maps.py)")
     parser.add_argument("--plugins", default="plugins", metavar="DIR",
@@ -1747,7 +1747,7 @@ def main(argv: list[str] | None = None) -> int:
         plate_area_spread_max=args.plate_area_spread[1],
         polar_plates=args.polar_plates,
         map_specs=args.map,
-        gplates_specs=args.gplates,
+        litoform_specs=args.litoforms,
         omega_min=args.omega[0],
         omega_max=args.omega[1],
         omega_explicit=list(args.omega_explicit),

@@ -1,7 +1,7 @@
-"""Типы GPlates как карты: каталог, растеризация GeoJSON, врезка в state.
+"""Литосферные особенности (litoform) как карты: каталог, растеризация GeoJSON, врезка в state.
 
-Все типы из GPlates feature model, релевантные нашей геологии, описаны одной
-таблицей :data:`GPLATES_TYPES` (порядок = приоритет наложения). Для каждого типа:
+Все релевантные нашей геологии литосферные особенности (litoform; входной
+формат GeoJSON может нести свойства `gpml:type` из GPlates), описаны одной таблицей :data:`LITOFORM_TYPES` (порядок = приоритет наложения). Для каждого типа:
 
 * строится маска по клеткам планеты (полигоны, линии, точки);
 * маска пишется файлом (если задан каталог) — тип «по сути тоже карта»;
@@ -40,51 +40,51 @@ FAULT_CODES = {
     "listric": 9, "transform_fault": 10, "other": 11,
 }
 
-# Тип GPlates -> куда он ложится. `target=None` значит «карта без поля state»:
+# Особенность -> куда она ложится. `target=None` значит «карта без поля state»:
 # маска и запись-сводка остаются (см. описание модуля).
-GPLATES_TYPES: dict[str, dict[str, Any]] = {
+LITOFORM_TYPES: dict[str, dict[str, Any]] = {
     # кора: определяет тип коры
-    "OceanicCrust": {"target": ("static", "lithosphere.crust_type"), "code": CRUST_CODES["oceanic"], "valueKind": "categorical"},
-    "ContinentalCrust": {"target": ("static", "lithosphere.crust_type"), "code": CRUST_CODES["continental"], "valueKind": "categorical"},
-    "TransitionalCrust": {"target": ("static", "lithosphere.crust_type"), "code": CRUST_CODES["mixed"], "valueKind": "categorical"},
-    "ExtendedContinentalCrust": {"target": ("static", "lithosphere.crust_type"), "code": CRUST_CODES["continental"], "valueKind": "categorical"},
+    "OceanicCrust": {"role": "plate_part", "target": ("static", "lithosphere.crust_type"), "code": CRUST_CODES["oceanic"], "valueKind": "categorical"},
+    "ContinentalCrust": {"role": "plate_part", "target": ("static", "lithosphere.crust_type"), "code": CRUST_CODES["continental"], "valueKind": "categorical"},
+    "TransitionalCrust": {"role": "plate_part", "target": ("static", "lithosphere.crust_type"), "code": CRUST_CODES["mixed"], "valueKind": "categorical"},
+    "ExtendedContinentalCrust": {"role": "plate_part", "target": ("static", "lithosphere.crust_type"), "code": CRUST_CODES["continental"], "valueKind": "categorical"},
     # провинции (кратоны и т.п.)
-    "Craton": {"target": ("static", "lithosphere.province_type"), "code": PROVINCE_CODES["craton"], "valueKind": "categorical"},
-    "ContinentalFragment": {"target": ("static", "lithosphere.province_type"), "code": PROVINCE_CODES["terrane"], "valueKind": "categorical"},
-    "IslandArc": {"target": ("static", "lithosphere.province_type"), "code": PROVINCE_CODES["terrane"], "valueKind": "categorical"},
-    "OrogenicBelt": {"target": ("static", "lithosphere.province_type"), "code": PROVINCE_CODES["terrane"], "valueKind": "categorical"},
-    "LargeIgneousProvince": {"target": ("static", "lithosphere.province_type"), "code": PROVINCE_CODES["other"], "valueKind": "categorical"},
-    "Pluton": {"target": ("static", "lithosphere.province_type"), "code": PROVINCE_CODES["terrane"], "valueKind": "categorical"},
-    "Ophiolite": {"target": ("static", "lithosphere.province_type"), "code": PROVINCE_CODES["terrane"], "valueKind": "categorical"},
+    "Craton": {"role": "plate_part", "target": ("static", "lithosphere.province_type"), "code": PROVINCE_CODES["craton"], "valueKind": "categorical"},
+    "ContinentalFragment": {"role": "plate_part", "target": ("static", "lithosphere.province_type"), "code": PROVINCE_CODES["terrane"], "valueKind": "categorical"},
+    "IslandArc": {"role": "plate_part", "target": ("static", "lithosphere.province_type"), "code": PROVINCE_CODES["terrane"], "valueKind": "categorical"},
+    "OrogenicBelt": {"role": "plate_part", "target": ("static", "lithosphere.province_type"), "code": PROVINCE_CODES["terrane"], "valueKind": "categorical"},
+    "LargeIgneousProvince": {"role": "plate_part", "target": ("static", "lithosphere.province_type"), "code": PROVINCE_CODES["other"], "valueKind": "categorical"},
+    "Pluton": {"role": "plate_part", "target": ("static", "lithosphere.province_type"), "code": PROVINCE_CODES["terrane"], "valueKind": "categorical"},
+    "Ophiolite": {"role": "plate_part", "target": ("static", "lithosphere.province_type"), "code": PROVINCE_CODES["terrane"], "valueKind": "categorical"},
     # бассейны
-    "Basin": {"target": ("static", "lithosphere.basin_id"), "code": None, "valueKind": "categorical"},
+    "Basin": {"role": "plate_part", "target": ("static", "lithosphere.basin_id"), "code": None, "valueKind": "categorical"},
     # границы и разломы
-    "ContinentalRift": {"target": ("diagnostic", "lithosphere.boundary_type"), "code": BOUNDARY_CODES["divergent"], "valueKind": "categorical"},
-    "MidOceanRidge": {"target": ("diagnostic", "lithosphere.boundary_type"), "code": BOUNDARY_CODES["divergent"], "valueKind": "categorical"},
-    "SubductionZone": {"target": ("diagnostic", "lithosphere.boundary_type"), "code": BOUNDARY_CODES["subduction"], "valueKind": "categorical"},
-    "SlabEdge": {"target": ("diagnostic", "lithosphere.boundary_type"), "code": BOUNDARY_CODES["subduction"], "valueKind": "categorical"},
-    "Transform": {"target": ("diagnostic", "lithosphere.boundary_type"), "code": BOUNDARY_CODES["transform"], "valueKind": "categorical"},
-    "FractureZone": {"target": ("diagnostic", "lithosphere.boundary_type"), "code": BOUNDARY_CODES["fracture_zone"], "valueKind": "categorical"},
-    "PassiveContinentalBoundary": {"target": ("diagnostic", "lithosphere.boundary_type"), "code": BOUNDARY_CODES["passive"], "valueKind": "categorical"},
-    "Suture": {"target": ("diagnostic", "lithosphere.boundary_type"), "code": BOUNDARY_CODES["collision"], "valueKind": "categorical"},
-    "TerraneBoundary": {"target": ("diagnostic", "lithosphere.boundary_type"), "code": BOUNDARY_CODES["other"], "valueKind": "categorical"},
-    "Fault": {"target": ("static", "lithosphere.fault_id"), "code": None, "valueKind": "categorical"},
+    "ContinentalRift": {"role": "plate_boundary", "target": ("diagnostic", "lithosphere.boundary_type"), "code": BOUNDARY_CODES["divergent"], "valueKind": "categorical"},
+    "MidOceanRidge": {"role": "plate_boundary", "target": ("diagnostic", "lithosphere.boundary_type"), "code": BOUNDARY_CODES["divergent"], "valueKind": "categorical"},
+    "SubductionZone": {"role": "plate_boundary", "target": ("diagnostic", "lithosphere.boundary_type"), "code": BOUNDARY_CODES["subduction"], "valueKind": "categorical"},
+    "SlabEdge": {"role": "plate_boundary", "target": ("diagnostic", "lithosphere.boundary_type"), "code": BOUNDARY_CODES["subduction"], "valueKind": "categorical"},
+    "Transform": {"role": "plate_boundary", "target": ("diagnostic", "lithosphere.boundary_type"), "code": BOUNDARY_CODES["transform"], "valueKind": "categorical"},
+    "FractureZone": {"role": "plate_boundary", "target": ("diagnostic", "lithosphere.boundary_type"), "code": BOUNDARY_CODES["fracture_zone"], "valueKind": "categorical"},
+    "PassiveContinentalBoundary": {"role": "plate_boundary", "target": ("diagnostic", "lithosphere.boundary_type"), "code": BOUNDARY_CODES["passive"], "valueKind": "categorical"},
+    "Suture": {"role": "plate_boundary", "target": ("diagnostic", "lithosphere.boundary_type"), "code": BOUNDARY_CODES["collision"], "valueKind": "categorical"},
+    "TerraneBoundary": {"role": "plate_boundary", "target": ("diagnostic", "lithosphere.boundary_type"), "code": BOUNDARY_CODES["other"], "valueKind": "categorical"},
+    "Fault": {"role": "intraplate_structure", "target": ("static", "lithosphere.fault_id"), "code": None, "valueKind": "categorical"},
     # возраст коры из изохрон (значение берётся из свойств фичи)
-    "Isochron": {"target": ("static", "lithosphere.crust_age_s"), "code": None, "valueKind": "numeric"},
+    "Isochron": {"role": "age_band", "target": ("static", "lithosphere.crust_age_s"), "code": None, "valueKind": "numeric"},
     # типы без поля state: маска + запись-сводка
-    "Coastline": {"target": None, "code": None},
-    "HotSpot": {"target": None, "code": None},
-    "HotSpotTrail": {"target": None, "code": None},
-    "Volcano": {"target": None, "code": None},
-    "Seamount": {"target": None, "code": None},
-    "AseismicRidge": {"target": None, "code": None},
+    "Coastline": {"role": "surface_line", "target": None, "code": None},
+    "HotSpot": {"role": "surface_point", "target": None, "code": None},
+    "HotSpotTrail": {"role": "surface_point", "target": None, "code": None},
+    "Volcano": {"role": "surface_point", "target": None, "code": None},
+    "Seamount": {"role": "surface_point", "target": None, "code": None},
+    "AseismicRidge": {"role": "surface_point", "target": None, "code": None},
 }
 
 
 def _register_targets() -> None:
     from .external_maps import MAP_TARGETS
-    for gtype, meta in GPLATES_TYPES.items():
-        kind = f"gpml.{gtype}"
+    for gtype, meta in LITOFORM_TYPES.items():
+        kind = f"litoform.{gtype}"
         if kind in MAP_TARGETS or meta.get("target") is None:
             continue
         layer, field = meta["target"]
@@ -95,7 +95,7 @@ def _register_targets() -> None:
 _register_targets()
 
 
-def parse_gplates_spec(spec: str) -> MapOverride:
+def parse_litoform_spec(spec: str) -> MapOverride:
     """``PATH[:MODE[:MAX_DELTA]]`` -> MapOverride вида ``gpml`` (общий разбор)."""
     from .external_maps import parse_map_spec
     ov = parse_map_spec("gpml=" + spec)
@@ -107,7 +107,7 @@ def _normalize_type(name: Any) -> str:
     if ":" in text:
         text = text.split(":", 1)[1]
     text = text.replace(" ", "")
-    for gtype in GPLATES_TYPES:
+    for gtype in LITOFORM_TYPES:
         if gtype.lower() == text.lower():
             return gtype
     return text
@@ -251,7 +251,7 @@ def _bbox(mask: list[list[int]]):
     return [min(is_), min(js), max(is_), max(js)], len(cells)
 
 
-def apply_gplates(state: dict, source_path: str, *, mode: str = "soft",
+def apply_litoforms(state: dict, source_path: str, *, mode: str = "soft",
                   max_delta: float | None = None,
                   masks_dir: str | Path | None = None) -> dict:
     """Растеризовать все типы GeoJSON и врезать их в state по каталогу.
@@ -281,8 +281,8 @@ def apply_gplates(state: dict, source_path: str, *, mode: str = "soft",
 
     summary = {"sourcePath": source_path, "mode": mode, "maxDelta": max_delta,
                "features": len(features), "types": {}, "unknownTypes": sorted(
-                   t for t in by_type if t not in GPLATES_TYPES)}
-    for order, (gtype, meta) in enumerate(GPLATES_TYPES.items()):
+                   t for t in by_type if t not in LITOFORM_TYPES)}
+    for order, (gtype, meta) in enumerate(LITOFORM_TYPES.items()):
         feats = by_type.get(gtype)
         if not feats:
             continue
@@ -317,7 +317,7 @@ def apply_gplates(state: dict, source_path: str, *, mode: str = "soft",
             grid = _value_grid(mask, value)
             if mode == "strict":
                 grid = [[(cell if cell is not None else 0) for cell in row] for row in grid]
-            ov = MapOverride(kind=f"gpml.{gtype}", path=source_path,
+            ov = MapOverride(kind=f"litoform.{gtype}", path=source_path,
                              mode=mode, max_delta=max_delta)
             ref = apply_state_grid(state, ov, grid)
             entry["status"] = ref.get("status")
@@ -332,6 +332,27 @@ def apply_gplates(state: dict, source_path: str, *, mode: str = "soft",
             "cellCount": cells, "bbox": entry["bbox"], "status": entry.get("status"),
         })
         summary["types"][gtype] = entry
+    # Общая карта особенностей: код = номер типа в каталоге (приоритет — порядок),
+    # в клетке побеждает первая (высокоприоритетная) особенность.
+    combined = [[0] * nx for _ in range(ny)]
+    legend = {}
+    for code, (gtype, meta) in enumerate(LITOFORM_TYPES.items(), 1):
+        if gtype not in by_type:
+            continue
+        mask = rasterize_type(by_type[gtype], ny, nx)
+        legend[str(code)] = {"type": gtype, "role": meta.get("role")}
+        for j in range(ny):
+            for i in range(nx):
+                if mask[j][i] and not combined[j][i]:
+                    combined[j][i] = code
     if out_dir is not None:
+        (out_dir / "litoforms.json").write_text(
+            json.dumps({"schema": "planet.litoforms/1", "kind": "mask", "units": "code",
+                        "legend": legend, "values": combined}, ensure_ascii=False) + "\n",
+            encoding="utf-8", newline="\n")
+        (out_dir / "litoforms-legend.json").write_text(
+            json.dumps(legend, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8", newline="\n")
+        summary["combined"] = str(out_dir / "litoforms.json")
         summary["masksDir"] = str(out_dir)
     return summary

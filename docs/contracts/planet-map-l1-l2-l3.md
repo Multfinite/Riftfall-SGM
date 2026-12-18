@@ -304,29 +304,64 @@ v = (90° − lat) / 180° · H,    H = W / 2
 Всё, что является «картой» (высота, тектоника, рельеф, океан, гидрология, климат,
 литосферные особенности), задаётся параметром генератора. На нашей стороне только
 чтение внешнего документа; пишутся лишь собственные форматы (state/field/plan).
-Реализация: `tools/planet-gen/planetgen/external_maps.py`, `gplates_maps.py`.
+Реализация: `tools/planet-gen/planetgen/external_maps.py`, `litoform_maps.py`.
 
 Режимы одинаковы для всех карт:
 
 | Режим | Смысл |
 | --- | --- |
-| `strict` | догенерации нет: карта покрывает всё, результат = карта (пропуск = ошибка); для GPlates-типов «вне полигона» = код 0 |
+| `strict` | догенерации нет: карта покрывает всё, результат = карта (пропуск = ошибка); для litoform-масок «вне полигона» = код 0 |
 | `soft` | исходная карта не меняется; клетки карты сохраняются, пустые (`null`) догенерируются |
 | `seed` | карта — основа, генератор может менять, но не сильнее `max_delta` (числовая карта: абсолютный предел; категориальная: доля клеток 0..1) |
 
-Спецификации CLI: `--map KIND=PATH[:MODE[:MAX_DELTA]]` и `--gplates PATH[:MODE[:MAX_DELTA]]`.
+Спецификации CLI: `--map KIND=PATH[:MODE[:MAX_DELTA]]` и `--litoforms PATH[:MODE[:MAX_DELTA]]`.
 Каждое применение фиксируется в `provenance.externalRefs` со статусом
 `applied|skipped|degraded` и причиной — пропуск не молчит.
 
-Типы GPlates реализованы как карты (каталог `GPLATES_TYPES`, 29 типов): кора
-(`ContinentalCrust`, `OceanicCrust`, `TransitionalCrust`, `ExtendedContinentalCrust`),
-провинции (`Craton`, `ContinentalFragment`, `IslandArc`, `OrogenicBelt`,
-`LargeIgneousProvince`, `Pluton`, `Ophiolite`), бассейны (`Basin`), границы
-(`ContinentalRift`, `MidOceanRidge`, `SubductionZone`, `SlabEdge`, `Transform`,
-`FractureZone`, `PassiveContinentalBoundary`, `Suture`, `TerraneBoundary`), разломы
-(`Fault`), возраст (`Isochron`). Для типов без поля state (`Coastline`, `HotSpot`,
-`HotSpotTrail`, `Volcano`, `Seamount`, `AseismicRidge`) остаются маска и запись-сводка
-в `static.lithosphere.plates`. Маски всех типов пишутся в `<out>/maps/gplates-masks/`.
+### 8.1 Литосферные особенности (litoform)
+
+**litoform** (литосферная особенность) — обобщающее имя для всех видов литосферных
+объектов: кратон, террейн, разлом, граница плит, бассейн и т.д. Это не «типы GPlates»:
+GPlates — лишь один внешний источник GeoJSON (там тип фичи может приходить свойством
+`gpml:type`), и конвертер истории плит `gplates_convert.py` остаётся отдельно, он
+переводит вращения плит, а не особенности.
+
+Каталог `LITOFORM_TYPES` содержит 29 особенностей, у каждой есть роль:
+
+| Роль | Что это значит | Примеры |
+| --- | --- | --- |
+| `plate_part` | площадь/состав внутри плиты (провинция, кора, бассейн) | `Craton`, `ContinentalFragment`, `IslandArc`, `OrogenicBelt`, `LargeIgneousProvince`, `Pluton`, `Ophiolite`, `Basin`, `ContinentalCrust`, `OceanicCrust`, `TransitionalCrust`, `ExtendedContinentalCrust` |
+| `plate_boundary` | граница **между** плитами | `ContinentalRift`, `MidOceanRidge`, `SubductionZone`, `SlabEdge`, `Transform`, `FractureZone`, `PassiveContinentalBoundary`, `Suture`, `TerraneBoundary` |
+| `intraplate_structure` | структура, режущая плиту/провинцию изнутри | `Fault` |
+| `age_band` | возрастные полосы коры | `Isochron` |
+| `surface_line` | линия на поверхности | `Coastline` |
+| `surface_point` | точка/малое пятно на поверхности | `HotSpot`, `HotSpotTrail`, `Volcano`, `Seamount`, `AseismicRidge` |
+
+### 8.2 Иерархия особенностей простыми словами
+
+Аналогия: **плита** — это папка; **провинции** (`Craton`, `Terrane`, …) — файлы внутри
+неё; **границы плит** (`MidOceanRidge`, `SubductionZone`, `Transform`, …) — рёбра между
+папками; **разлом** (`Fault`) — трещина, которая режет файл изнутри; **вулканы и
+хот-споты** — точки на листе.
+
+| Вопрос | Ответ |
+| --- | --- |
+| Кратон и террейн — часть плиты? | Да. Это участки коры внутри плиты/континента: кратон — древнее устойчивое ядро, террейн — приваренный фрагмент со своей историей. Хранятся как провинции (`province_type`). |
+| Разлом — самостоятельная штука? | Да, но другая по смыслу: он не «часть площади плиты», а структура, которая её разрезает. Поэтому у него своя таблица (`fault_id`/`fault_type`), а не провинция. |
+| А граница плиты? | Это не объект внутри, а отношение **между** плитами (срединный хребет, зона субдукции, трансформ). Хранится в `boundary_type`. |
+| А бассейн? | Впадина в коре внутри плиты — провинциальный объект (`basin_id`/`basin_type`). |
+| А вулкан/симаунт? | Точечная поверхностная особенность: маска + запись, без отдельного слоя поля. |
+
+### 8.3 Экспорт карт особенностей
+
+Каждая особенность экспортируется отдельной картой (`<out>/maps/litoform-masks/<Type>.json`),
+плюс общая карта `litoforms.json` (код = номер особенности в каталоге, приоритет по
+порядку каталога) и `litoforms-legend.json` (код → особенность и её роль). Маски
+пишутся для всех особенностей, включая те, у которых нет поля state; для особенностей
+с полем state (`Craton` → `province_type`, `Fault` → `fault_id`, `SubductionZone` →
+`boundary_type`, …) значения также врезаются в состояние по режимам выше, а сводка
+идёт в `static.lithosphere.plates` и `provenance.externalRefs`.
 
 Плиты-шапки на полюсах: один трёхзначный параметр на оба полюса
 `polar_plates = must|never|random` (отдельных флагов севера и юга нет).
+
