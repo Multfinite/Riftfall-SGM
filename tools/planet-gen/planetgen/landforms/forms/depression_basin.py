@@ -10,7 +10,9 @@ import random
 from .base import cell_value, collapse_poles, lat_lon
 
 NAME = "depression_basin"
+ENABLED = False
 PARAMETERS = {
+    "enabled": False,
     "count": 3,
     "depth_m": 900.0,
     "radius_deg": 6.0,

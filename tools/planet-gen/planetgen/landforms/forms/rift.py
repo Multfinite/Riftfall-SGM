@@ -10,7 +10,9 @@ import random
 from .base import cell_value, collapse_poles, lat_lon, wrap_dlon
 
 NAME = "rift"
+ENABLED = False
 PARAMETERS = {
+    "enabled": False,
     "count": 2,
     "depth_m": 700.0,
     "length_deg": 25.0,

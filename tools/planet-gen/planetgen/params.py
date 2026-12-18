@@ -291,6 +291,9 @@ class PlanetParams:
     # Крупный рельеф континентов: без него суша — плоское плато на одной высоте.
     land_relief_m: float = 1400.0
 
+    # Общий выключатель landforms (LF-FINAL/B1): при False ни одна форма рельефа
+    # (включая legacy plateau/volcano) не применяется.
+    landforms_enabled: bool = True
     # Каталог плагинов рельефа (объекты ландшафта). Пустой — без плагинов.
     plugin_dir: str = "plugins"
     # Переопределения параметров плагинов строками `plugin.<имя>.<ключ>=значение`;
@@ -748,6 +751,7 @@ class PlanetParams:
             },
             "noiseM": self.noise_m,
             "landReliefM": self.land_relief_m,
+            "landformsEnabled": self.landforms_enabled,
             "pluginDir": self.plugin_dir,
             "terrainFlow": {
                 "enabled": self.terrain_flow_enabled,

@@ -10,7 +10,9 @@ import random
 from .base import cell_value, collapse_poles, lat_lon
 
 NAME = "abyssal_hills"
+ENABLED = False
 PARAMETERS = {
+    "enabled": False,
     "count": 40,
     "amplitude_m": 180.0,
     "radius_deg": 1.2,

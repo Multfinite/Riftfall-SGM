@@ -11,7 +11,9 @@ import random
 from .base import cell_value, collapse_poles, lat_lon, wrap_dlon
 
 NAME = "impact_crater"
+ENABLED = False
 PARAMETERS = {
+    "enabled": False,
     "count": 2,
     "depth_m": 900.0,
     "radius_deg": 3.0,

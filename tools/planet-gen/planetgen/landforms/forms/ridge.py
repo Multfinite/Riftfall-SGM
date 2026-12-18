@@ -11,7 +11,9 @@ import random
 from .base import cell_value, collapse_poles, lat_lon, wrap_dlon
 
 NAME = "ridge"
+ENABLED = False
 PARAMETERS = {
+    "enabled": False,
     "count": 6,
     "height_m": 500.0,
     "length_deg": 10.0,

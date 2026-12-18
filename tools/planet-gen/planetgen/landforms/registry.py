@@ -121,6 +121,11 @@ def apply_landforms(landforms: list[LegacyReliefAdapter], ctx: LandformContext) 
     for landform in landforms:
         try:
             ctx.params = dict(landform.parameters)
+            # Opt-in гейтинг (LF-FINAL/B1): экспериментальные формы по умолчанию
+            # выключены; выключенные пропускаются без применения и без ошибки.
+            if not bool(landform.parameters.get("enabled", getattr(landform, "enabled", True))):
+                provenance.append(landform.provenance(status="skipped", detail="disabled"))
+                continue
             if not landform.activate(ctx):
                 provenance.append(landform.provenance(status="skipped", detail="activate-false"))
                 continue
@@ -128,5 +133,5 @@ def apply_landforms(landforms: list[LegacyReliefAdapter], ctx: LandformContext) 
             provenance.append(landform.provenance(status="applied"))
         except Exception as error:  # noqa: BLE001
             provenance.append(landform.provenance(status="error", detail=f"{type(error).__name__}: {error}"))
-            print(f"?????? {landform.name} ??: {error}")
+            print(f"плагин {landform.name} упал: {error}")
     return provenance

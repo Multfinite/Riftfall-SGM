@@ -11,7 +11,9 @@ import random
 from .base import collapse_poles, lat_lon, wrap_dlon
 
 NAME = "mountain_range"
+ENABLED = False
 PARAMETERS = {
+    "enabled": False,
     "count": 3,
     "height_m": 1800.0,
     "length_deg": 28.0,

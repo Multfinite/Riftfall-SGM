@@ -10,7 +10,9 @@ import random
 from .base import cell_value, collapse_poles, lat_lon, wrap_dlon
 
 NAME = "mid_ocean_ridge"
+ENABLED = False
 PARAMETERS = {
+    "enabled": False,
     "count": 2,
     "height_m": 1200.0,
     "length_deg": 50.0,

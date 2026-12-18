@@ -12,7 +12,9 @@ import random
 from .base import cell_value, collapse_poles, lat_lon, wrap_dlon
 
 NAME = "canyon"
+ENABLED = False
 PARAMETERS = {
+    "enabled": False,
     "count": 4,
     "depth_m": 500.0,
     "length_deg": 12.0,

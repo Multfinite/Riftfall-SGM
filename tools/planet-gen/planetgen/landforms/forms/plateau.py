@@ -9,7 +9,9 @@ import math
 import random
 
 NAME = "plateau"
+ENABLED = True
 PARAMETERS = {
+    "enabled": True,
     "count": 4,
     "uplift_m": 1400.0,
     "radius_deg": 6.0,

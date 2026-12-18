@@ -178,7 +178,8 @@ def main() -> int:
 
     # Provenance via apply_landforms works for a selected form
     ctx = LandformContext(field=_flat(18, 36, -4000.0), nx=36, ny=18, width=360.0, height=180.0)
-    lfs = [lf for lf in load_landforms(None) if lf.name == "trench"]
+    lfs = [lf for lf in load_landforms(None, overrides={"trench": {"enabled": True}})
+           if lf.name == "trench"]
     prov = apply_landforms(lfs, ctx)
     check("W-LF5 trench provenance applied", len(prov) == 1 and prov[0]["status"] == "applied", str(prov))
 
@@ -256,7 +257,8 @@ def main() -> int:
         for j in range(len(ctx.field)):
             for i in range(len(ctx.field[j])):
                 ctx.field[j][i] = 600.0 - j * 5.0 + i
-        lfs = [lf for lf in load_landforms(None) if lf.name == name]
+        lfs = [lf for lf in load_landforms(None, overrides={name: {"enabled": True}})
+               if lf.name == name]
         prov = apply_landforms(lfs, ctx)
         check(f"T-LF-07 {name} provenance applied", len(prov) == 1 and prov[0]["status"] == "applied", str(prov))
 
@@ -335,7 +337,8 @@ def main() -> int:
     # provenance via apply_landforms
     for name in ("impact_crater", "dune_field"):
         ctx = LandformContext(field=_flat(18, 36, 200.0), nx=36, ny=18, width=360.0, height=180.0)
-        lfs = [lf for lf in load_landforms(None) if lf.name == name]
+        lfs = [lf for lf in load_landforms(None, overrides={name: {"enabled": True}})
+               if lf.name == name]
         prov = apply_landforms(lfs, ctx)
         check(f"T-LF-09 {name} provenance applied", len(prov) == 1 and prov[0]["status"] == "applied", str(prov))
 

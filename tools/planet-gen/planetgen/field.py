@@ -1067,6 +1067,8 @@ def _run_plugins(field, nx: int, ny: int, width: float, height: float,
     """
     from .landforms import LandformContext, apply_landforms, load_landforms, parse_overrides
 
+    if not bool(getattr(params, "landforms_enabled", True)):
+        return []
     directory = getattr(params, "plugin_dir", None)
     overrides = parse_overrides(getattr(params, "plugin_overrides", []) or [])
     try:

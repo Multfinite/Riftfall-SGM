@@ -9,7 +9,9 @@ import math
 import random
 
 NAME = "volcano"
+ENABLED = True
 PARAMETERS = {
+    "enabled": True,
     "count": 6,
     "height_m": 2200.0,
     "radius_deg": 3.0,

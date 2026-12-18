@@ -8,7 +8,9 @@ from __future__ import annotations
 from .base import collapse_poles
 
 NAME = "shelf"
+ENABLED = False
 PARAMETERS = {
+    "enabled": False,
     "target_depth_m": -120.0,
     "min_depth_m": -1500.0,
     "max_depth_m": 0.0,

@@ -11,7 +11,9 @@ import random
 from .base import cell_value, collapse_poles, lat_lon, wrap_dlon
 
 NAME = "dune_field"
+ENABLED = False
 PARAMETERS = {
+    "enabled": False,
     "count": 4,
     "height_m": 80.0,
     "radius_deg": 5.0,

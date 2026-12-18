@@ -197,13 +197,18 @@ def parse_overrides(items: list[str]) -> dict:
         if len(parts) != 3 or parts[0] != "plugin":
             raise ValueError(f"ожидается plugin.<имя>.<ключ>=значение, получено {item!r}")
         key, raw = parts[1], parts[2]
-        try:
-            value: object = int(rest)
-        except ValueError:
+        text = rest.strip()
+        lowered = text.lower()
+        if lowered in ("true", "false", "yes", "no", "on", "off", "да", "нет"):
+            value: object = lowered in ("true", "yes", "on", "да")
+        else:
             try:
-                value = float(rest)
+                value = int(text)
             except ValueError:
-                value = rest
+                try:
+                    value = float(text)
+                except ValueError:
+                    value = text
         result.setdefault(key, {})[raw] = value
     return result
 

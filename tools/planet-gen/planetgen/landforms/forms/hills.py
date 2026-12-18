@@ -7,7 +7,9 @@ import random
 from .base import cell_value, collapse_poles, lat_lon
 
 NAME = "hills"
+ENABLED = False
 PARAMETERS = {
+    "enabled": False,
     "count": 18,
     "height_m": 260.0,
     "radius_deg": 1.8,
