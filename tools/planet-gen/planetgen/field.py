@@ -775,7 +775,19 @@ def build_field(plates: list[Plate], nx: int, ny: int, width: float, height: flo
             # ложного шельфа не возникает.
             shelf_strength = 4.0 * cont * (1.0 - cont)
             if shelf_strength > 1e-4:
-                shelf = math.exp(-((edge_deg / max(params.shelf_width_deg, 0.05)) ** 2))
+                # Профиль окраины: плоская шельфовая полка, затем склон.
+                # Раньше была одна гауссова горка, и шельф получался ступенькой.
+                shelf_w = max(params.shelf_width_deg, 0.05)
+                ratio = max(1.0, float(getattr(params, "shelf_slope_width_ratio", 2.5)))
+                t_deg = edge_deg / shelf_w
+                if t_deg <= 1.0:
+                    shelf = 1.0
+                elif t_deg < ratio:
+                    shelf = (ratio - t_deg) / (ratio - 1.0)
+                else:
+                    shelf = 0.0
+                shelf = shelf * shelf * (3.0 - 2.0 * shelf)  # smoothstep
+                shelf = shelf ** max(0.2, float(getattr(params, "shelf_profile_power", 1.0)))
                 base_m += (params.shelf_level_m - base_m) * shelf * shelf_strength
 
             height_m = base_m
@@ -973,6 +985,26 @@ def solve_planet(seed: int, width: float, height: float, params, algorithm: str,
         land_elevation=(params.land_elevation_min_m, params.land_elevation_max_m),
         ocean_depth=(params.ocean_depth_min_m, params.ocean_depth_max_m),
     )
+
+    # Тектоника во времени: шаг вперёд (или продолжение с сохранённого момента)
+    # выполняется ДО расчёта рельефа, чтобы рельеф строился по сдвинутым плитам.
+    _tec_steps = int(getattr(params, "tectonic_steps", 0) or 0)
+    _tec_resume = getattr(params, "tectonic_resume", "") or ""
+    if _tec_steps > 0 or _tec_resume:
+        from .tectonics import run_steps as _run_tectonic_steps
+        _tec = _run_tectonic_steps(
+            plates, _tec_steps, float(params.tectonic_step_my),
+            getattr(params, "tectonic_dir", "") or None,
+            resume_dir=_tec_resume or None,
+            grid=params.plate_radius_grid,
+            width=width, height=height,
+            points_range=(params.plate_points_min, params.plate_points_max),
+            export_history=True,
+        )
+        plates = _tec["plates"]
+        params_tectonics = _tec["summary"]
+        if extras is not None:
+            extras["tectonics"] = params_tectonics
     def build(current_plates):
         # Данные сборки (метки плит, маска коры) нужны и здесь, и в отчёте,
         # поэтому собираются в один словарь, а не теряются в локальной копии.

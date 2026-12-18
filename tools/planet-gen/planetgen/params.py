@@ -41,8 +41,8 @@ class PlanetParams:
 
     # Целевое число точек в контуре плиты. Пол — число углов ячейки: меньше
     # точек, чем углов, нельзя, иначе плита перестанет покрывать карту.
-    plate_points_min: int = 7
-    plate_points_max: int = 37
+    plate_points_min: int = 24
+    plate_points_max: int = 160
 
     # Разброс площадей: множители площади относительно средней.
     # `1…1` — все плиты примерно равны; `0.1…10` — самая большая отличается
@@ -123,6 +123,10 @@ class PlanetParams:
 
     # Ширина подводной окраины: шельф и материковый склон вместе.
     shelf_width_deg: float = 1.2
+    # Профиль шельфа: плоская полка шириной shelf_width_deg, затем материковый
+    # склон до shelf_slope_width_ratio ширин. Форма сглажена smoothstep.
+    shelf_slope_width_ratio: float = 2.5
+    shelf_profile_power: float = 1.0
 
     # Непрерывность перехода между типами коры и плавность классификации границ.
     # `crust_blend_deg` — ширина полосы смешивания коры, `boundary_blend_mm_yr` —
@@ -299,6 +303,12 @@ class PlanetParams:
 
     # Каталог плагинов рельефа (объекты ландшафта). Пустой — без плагинов.
     plugin_dir: str = "plugins"
+    # Тектоника во времени [А]: движение плит вперёд на steps шагов по step_my
+    # млн лет (Эйлеров поворот), с чекпойнтами и возобновлением с момента.
+    tectonic_steps: int = 0
+    tectonic_step_my: float = 5.0
+    tectonic_resume: str = ""
+    tectonic_dir: str = ""
     # Внешние карты: KIND=PATH[:MODE[:MAX_DELTA]] (см. external_maps.py).
     map_specs: list[str] = field(default_factory=list)
     # Типы GPlates как карты: PATH[:MODE[:MAX_DELTA]] (см. litoform_maps.py).
@@ -374,6 +384,10 @@ class PlanetParams:
             raise ValueError("точек в полигоне: минимум ≥ 3 и не больше максимума")
         if not 0.0 < self.plate_area_spread_min <= self.plate_area_spread_max:
             raise ValueError("разброс площадей задаётся положительным, минимум не больше максимума")
+        if self.tectonic_steps < 0:
+            raise ValueError("шагов тектоники не может быть отрицательно")
+        if self.tectonic_steps > 0 and self.tectonic_step_my <= 0:
+            raise ValueError("шаг тектоники (млн лет) должен быть положительным")
         if self.polar_plates not in POLAR_PLATE_MODES:
             raise ValueError(f"полюсные плиты: режим из {sorted(POLAR_PLATE_MODES)}")
         if self.polar_plates == "must" and self.plates_min < 3:

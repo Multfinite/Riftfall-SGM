@@ -608,6 +608,9 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
     # Сетка нужна и при возобновлении из контрольной точки (ветка артефактов пропускается).
     nx, ny = params.grid
     out_dir = Path(out_dir)
+    # Каталог снимков тектоники живёт рядом с выводом генерации.
+    if not getattr(params, "tectonic_dir", ""):
+        params.tectonic_dir = str(out_dir / "tectonics-time")
     maps = out_dir / "maps"
     maps.mkdir(parents=True, exist_ok=True)
 
@@ -1033,6 +1036,8 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
                     "features": len(plates),
                 },
             }
+            if isinstance(extras.get("tectonics"), dict):
+                report["tectonics"] = extras["tectonics"]
             textures = {
                 "relief": relief_png,
                 "tectonics": plate_png(
@@ -1621,6 +1626,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--plate-area-spread", type=float, nargs=2, default=[0.1, 10.0],
                         metavar=("MIN", "MAX"),
                         help="разброс площадей плит: 1 1 — все равны")
+    parser.add_argument("--tectonic-steps", type=int, default=0,
+                        help="шагов движения плит вперёд в генераторе (по умолчанию 0)")
+    parser.add_argument("--tectonic-step-my", type=float, default=5.0,
+                        help="длина одного шага тектоники, млн лет")
+    parser.add_argument("--tectonic-resume", default="",
+                        help="каталог со снимками: продолжить тектонику с сохранённого момента")
     parser.add_argument("--polar-plates", choices=["must", "never", "random"], default="random",
                         help="плиты-шапки на полюсах: must - обе, never - ни одной, "
                              "random - по сиду (один режим на оба полюса)")
@@ -1746,6 +1757,9 @@ def main(argv: list[str] | None = None) -> int:
         plate_area_spread_min=args.plate_area_spread[0],
         plate_area_spread_max=args.plate_area_spread[1],
         polar_plates=args.polar_plates,
+        tectonic_steps=args.tectonic_steps,
+        tectonic_step_my=args.tectonic_step_my,
+        tectonic_resume=args.tectonic_resume,
         map_specs=args.map,
         litoform_specs=args.litoforms,
         omega_min=args.omega[0],

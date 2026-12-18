@@ -88,7 +88,7 @@ def build_plates(
     omega_range: tuple[float, float] = OMEGA_RANGE,
     omega_explicit: list[float] | None = None,
     land_fraction: float = 0.30,
-    points_range: tuple[int, int] = (7, 37),
+    points_range: tuple[int, int] = (24, 160),
     radius_range: tuple[float, float] = (6.0, 24.0),
     radius_weight: float = 1.0,
     grid: tuple[int, int] = (720, 360),

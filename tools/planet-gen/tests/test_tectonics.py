@@ -1,0 +1,85 @@
+"""Тектоника во времени: шаги вперёд, чекпойнты, возобновление, история плит."""
+import json
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from planetgen.plates import build_plates
+from planetgen.tectonics import (
+    advance_plates, export_plate_history, latest_snapshot, run_steps,
+)
+
+WIDTH, HEIGHT = 360.0, 180.0
+GRID = (90, 45)
+
+
+def _plates(seed=11, count=8):
+    return build_plates(seed, WIDTH, HEIGHT, count, "pcg32", grid=GRID,
+                        points_range=(12, 40))
+
+
+def test_advance_moves_plates_but_keeps_count():
+    plates = _plates()
+    moved = advance_plates(plates, 5.0, grid=GRID, width=WIDTH, height=HEIGHT,
+                           points_range=(12, 40))
+    assert len(moved) == len(plates)
+    changed = sum(1 for a, b in zip(plates, moved) if abs(a.seed_point[0] - b.seed_point[0]) > 1e-9
+                  or abs(a.seed_point[1] - b.seed_point[1]) > 1e-9)
+    assert changed == len(plates), "все плиты сдвинулись"
+    assert all(sum(p.area_value for p in moved) > 0 for _ in [0])
+    # покрытие сохраняется: сумма площадей ≈ карта
+    total = sum(p.area() for p in moved) / (WIDTH * HEIGHT)
+    assert abs(total - 1.0) < 5e-3, total
+    print("advance ok")
+
+
+def test_steps_snapshots_and_resume():
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        run = run_steps(_plates(), 3, 5.0, td / "run", grid=GRID, width=WIDTH,
+                        height=HEIGHT, points_range=(12, 40))
+        assert run["t_my"] == 15.0, run["t_my"]
+        files = sorted((td / "run").glob("tectonic-step-*.json"))
+        assert len(files) == 4, [f.name for f in files]  # t=0 + 3 шага
+        latest = latest_snapshot(td / "run")
+        assert latest is not None and latest[1] == 15.0
+        # возобновление: продолжаем с 15 до 25
+        resumed = run_steps(latest[0], 2, 5.0, td / "run2", resume_dir=td / "run",
+                            grid=GRID, width=WIDTH, height=HEIGHT, points_range=(12, 40))
+        assert resumed["t_my"] == 25.0, resumed["t_my"]
+        assert resumed["summary"]["resumedFrom"], "источник возобновления записан"
+        assert latest_snapshot(td / "run2")[1] == 25.0
+        # детерминизм: тот же вход и шаги -> те же зёрна
+        again = run_steps(_plates(), 3, 5.0, None, grid=GRID, width=WIDTH,
+                          height=HEIGHT, points_range=(12, 40), export_history=False)
+        first = run_steps(_plates(), 3, 5.0, None, grid=GRID, width=WIDTH,
+                          height=HEIGHT, points_range=(12, 40), export_history=False)
+        assert [p.seed_point for p in again["plates"]] == [p.seed_point for p in first["plates"]]
+    print("steps ok")
+
+
+def test_plate_history_export_is_valid_resource():
+    with tempfile.TemporaryDirectory() as td:
+        out = Path(td) / "ph"
+        frames = [
+            {"t_my": 0.0, "plates": [{"id": "plate-1", "lon": 0.0, "lat": 0.0}]},
+            {"t_my": 5.0, "plates": [{"id": "plate-1", "lon": 1.0, "lat": 0.0}]},
+            {"t_my": 10.0, "plates": [{"id": "plate-1", "lon": 2.0, "lat": 0.0}]},
+        ]
+        report = export_plate_history(out, frames, world_id="test")
+        manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+        assert manifest["schema"] == "planet.plate-history/1"
+        assert manifest["mode"] == "linear" and report["frameCount"] == 3
+        times = [f["t_s"] for f in manifest["frames"]]
+        assert times == sorted(times) and len(set(times)) == 3, times
+        frame = json.loads((out / manifest["frames"][1]["file"]).read_text(encoding="utf-8"))
+        assert frame["t_s"] == times[1] and frame["plates"][0]["lon"] == 1.0
+    print("history ok")
+
+
+if __name__ == "__main__":
+    test_advance_moves_plates_but_keeps_count()
+    test_steps_snapshots_and_resume()
+    test_plate_history_export_is_valid_resource()
