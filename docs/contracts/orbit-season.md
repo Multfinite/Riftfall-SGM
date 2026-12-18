@@ -5,7 +5,7 @@ type: contract
 status: draft
 visibility: internal
 version: "0.1.0"
-updated: "2026-12-17"
+updated: "2026-12-18"
 question: "Как задаются параметры орбиты и сезонов planet-gen, как считаются орбитальные величины (Кеплер, аномалии, солнечная долгота, поток, склонение, суточное/месячное/годовое среднее) и какие поля входят в planet.orbit/1?"
 reader: "Разработчики и ревьюеры planet-gen (орбита, инсоляция, климат), ПУО/ПВУ, владелец"
 source: "docs/design/orbit-seasons-sea-ice/README.md §4.1, §5.1, §5.4; tools/planet-gen/planetgen/orbit.py; tools/planet-gen/planetgen/params.py; tools/planet-gen/planetgen/climate/insolation.py; tools/planet-gen/tests/test_orbit.py; tools/planet-gen/tests/test_params_orbit_ice.py"
@@ -35,16 +35,18 @@ source: "docs/design/orbit-seasons-sea-ice/README.md §4.1, §5.1, §5.4; tools/
   орбитальная математика: календарь месяцев, уравнение Кеплера, аномалии,
   солнечная долгота, расстояние, поток, склонение, суточное, месячное и годовое
   среднее;
+- эмиттер `planet.orbit/1` (Q-ORBIT-03 закрыт): `_orbit_diagnostics`
+  (`planetgen/climate/pipeline.py`), `orbit_payload`
+  (`planetgen/climate/mesh_pipeline.py`), `report.orbit`
+  (`planetgen/cli.py`, блок `orbit_ice_report_blocks`), `state.meta.orbit`
+  (`planetgen/state_export.py`);
+- `planetgen/climate/insolation.py` использует `OrbitConfig` (Q-ORBIT-04
+  закрыт): `monthly_flux_cells_orbit`, `insolation_cells_orbit`,
+  `insolation_mesh_orbit`; в растровом конвейере инсоляция собирается из
+  `OrbitConfig.monthly_mean_flux` (зональная транслировка по долготе),
+  в меш-конвейере — из `insolation_mesh_orbit`; тест
+  `tests/test_climate_insolation_orbit.py` покрывает это;
 - тесты `tests/test_orbit.py` и `tests/test_params_orbit_ice.py`.
-
-Что ещё не реализовано:
-
-- `planet.orbit/1` как сериализованный объект: строка `planet.orbit` в дереве
-  `tools/planet-gen` не встречается, эмиттера в `pipeline.py`/`state_export.py`/
-  `cli.py` нет `[НОРМ]` (Q-ORBIT-03);
-- `planetgen/climate/insolation.py` пока не использует `OrbitConfig`: месяцы
-  считаются 12 равными 30°-секторами солнечной долготы, перигелий не
-  принимается `[КОД]`, что расходится с §5.1 и REQ-O2 (Q-ORBIT-04).
 
 ## 1. Параметры `PlanetParams`
 
@@ -89,7 +91,7 @@ S0 = 1361 · (L / L☉) / (a / а.е.)² · s0_scale          [Вт/м²]
 Число точек квадратуры месяца `samples_per_month` — не поле `PlanetParams`, а
 аргумент методов `OrbitConfig.monthly_mean_flux`/`annual_mean_flux` со
 значением по умолчанию `8` (целое ≥ 1) `[КОД]`; дизайн §5.1 допускает для него
-«параметр/константу численного качества» (Q-ORBIT-05).
+«параметр/константу численного качества» (Q-ORBIT-05, закрыт).
 
 ## 2. Формулы и определения
 
@@ -136,6 +138,28 @@ S̄   = (S/π)·(H0·sin φ·sin δ + cos φ·cos δ·sin H0)   суточное
 - годовое среднее по широте — среднее 12 месячных средних
   (`annual_mean_flux`).
 
+### Д-transport в сезонном EBM (X1)
+
+`transport_d_w_m2_k` (Вт/(м²·К)) — параметр, передаваемый в
+`seasonal_energy_balance_cells`/`seasonal_energy_balance_mesh`; по умолчанию
+`None` (прежняя схема без D; в конвейерах берётся из `PlanetParams`
+`transport_d_w_m2_k`, дефолт 3.0).
+
+- `None`: без D, прежнее поведение 1:1; аномалия климпится к
+  `±SEASONAL_ANOMALY_LIMIT_C = ±120.0` K.
+- Заданное D: включает поясной перенос (пояса по `belt_index(lat, belts)`;
+  `D_h = D·radius²`; ячеечный путь: `dy = MERIDIAN_SCALE·π·radius/b`;
+  меш-путь: `dy = √(2/3)·π·radius/belts`); клэмп аномалии `±120` не
+  применяется; на `t_month` остаётся абсолютный предохранитель
+  `±SEASONAL_T_MONTH_ABS_LIMIT_C = ±200.0` °C.
+
+Числа (`tests/test_ebalance_seasonal.py`):
+- суша, S0=8710: `a_season` 120.0 (raw до клэмпа ~488) → 66.8 при D=3;
+- вода, S0=8710: 37.7 → 24.3 при D=3;
+- суши, S0=1361 (Земля): 86.0 → 10.4 при D=3;
+- меш-путь: max_high `a_season` 32.94 при D=3 против 200.0 при D=1e-6
+  (mean_high: 31.94 против 197.69).
+
 Аналитические тождества (используются как проверки):
 
 - при `ε = 0`: `S̄ = S·cos φ / π`;
@@ -145,8 +169,11 @@ S̄   = (S/π)·(H0·sin φ·sin δ + cos φ·cos δ·sin H0)   суточное
 
 ## 3. Формат `planet.orbit/1`
 
-`[НОРМ]` Формат описан дизайном §5.4 и предназначен для отчёта, диагностики
-или `state.meta`. Эмиттера в коде нет (Q-ORBIT-03).
+Формат описан дизайном §5.4; эмиттеры в коде: `_orbit_diagnostics`
+(`planetgen/climate/pipeline.py`), `orbit_payload`
+(`planetgen/climate/mesh_pipeline.py`), `report.orbit`
+(`planetgen/cli.py`, блок `orbit_ice_report_blocks`) и `state.meta.orbit`
+(`planetgen/state_export.py`, schema `planet.orbit/1`).
 
 Пример payload при дефолтах `ε=0`, `e=0`, `ϖ=0`, `P=365.25`
 (`monthBoundariesDays` и `monthWeights` получены методами `OrbitConfig`):
@@ -179,7 +206,8 @@ S̄   = (S/π)·(H0·sin φ·sin δ + cos φ·cos δ·sin H0)   суточное
 | `solarConstantWm2` | number | `OrbitConfig.solar_constant_wm2` | `S0` на орбите планеты, Вт/м² |
 | `timeWeighted` | boolean | константа | `true`: месяцы и годовое среднее взвешены по времени |
 
-`[НОРМ]` Правила валидации формата (тесты формата ещё не написаны, REQ-C1):
+Правила валидации формата (проверяются в `tests/test_orbit_ice_e2e.py`,
+`tests/test_orbit_ice_reports.py`):
 
 - все числовые поля конечны (`NaN`/`inf` запрещены);
 - `0 ≤ eccentricity < 0.95`; `0 ≤ obliquityDeg ≤ 90`;
@@ -213,6 +241,10 @@ S̄   = (S/π)·(H0·sin φ·sin δ + cos φ·cos δ·sin H0)   суточное
 python tests/test_orbit.py
 python tests/test_params_orbit_ice.py
 python tests/test_climate_insolation.py
+python tests/test_climate_insolation_orbit.py
+python tests/test_ebalance_seasonal.py
+python tests/test_pipeline_orbit_season.py
+python tests/test_mesh_pipeline_orbit_season.py
 ```
 
 `tests/test_orbit.py` `[КОД]` проверяет: валидацию `OrbitConfig` (диапазоны,
@@ -231,27 +263,37 @@ python tests/test_climate_insolation.py
 `e < 0`, `e ≥ 0.95`, `NaN`, `ϖ ∉ [0, 360)`, `P ≤ 0`.
 
 `tests/test_climate_insolation.py` `[КОД]` покрывает текущую инсоляцию
-(12 равных секторов, без перигелия), а не орбитальную модель.
+(формулы, баланс, крайние случаи) и регресс прежних функций.
 
-`tests/test_climate_insolation_orbit.py` в дереве отсутствует (Q-ORBIT-04):
-орбитальная инсоляция с `ϖ`/Кеплером и её сверка с `OrbitConfig` ещё не
-покрыты тестом.
+`tests/test_climate_insolation_orbit.py` `[КОД]` покрывает орбитальную
+инсоляцию: `OrbitConfig` (e=0/ε=0, e=0/ε=23.44, e>0/ϖ), tidal_lock
+(12 одинаковых срезов), формы/валидация, mesh-обёртка, регресс старых
+функций.
+
+`tests/test_ebalance_seasonal.py` `[КОД]` покрывает сезонный линейный EBM
+(`seasonal_energy_balance_cells`/`_mesh`) и D-транспорт (X1): legacy без
+D (клэмп аномалии `±120`) и с D (клэмп аномалии не применяется; на
+`t_month` остаётся абсолютный предохранитель `±200`); числа: суша
+S0=8710 — `a_season` 120.0 (raw ~488) → 66.8 при D=3, вода S0=8710 —
+37.7 → 24.3, суши S0=1361 — 86.0 → 10.4; меш-путь: max_high
+`a_season` 32.94 при D=3 против 200.0 при D=1e-6.
+
+`tests/test_pipeline_orbit_season.py` и
+`tests/test_mesh_pipeline_orbit_season.py` `[КОД]` проверяют конвейерные
+орбитальные сезоны: эмиттер `planet.orbit/1` (`climate["orbit"]`,
+`diagnostics.orbit`), 12 срезов `t_month`, амплитуда при tilt, D-транспорт
+в меш-варианте (D=3 против D=1e-6).
 
 ## 6. Открытые вопросы
 
 - `Q-ORBIT-01` (из дизайна §8): землеподобный пресет `ε=23.44°`, `e=0.0167`,
   `ϖ≈283°`, `P=365.2422` остаётся примером конфигурации, не дефолтом.
-- `Q-ORBIT-02` (закрыт, V06/M5): obliquity/tilt ограничен `[0,90]` в `PlanetParams.validate()` и в `OrbitConfig` (единый контракт).
-  `[0, 180]`, `OrbitConfig` требует `[0, 90]`, дизайн §4.1 задаёт `0…90`.
-  Нужно решение, нормализуется ли `ε > 90°` или отклоняется.
-- `Q-ORBIT-03` (открыт, отложен): отдельный артефакт `planet.orbit/1` не публикуется; orbit доступен как диагностика `climate["orbit"]`, в `report.orbit` и в `state.meta.orbit` (V06/m6).
-  (например, `schema`), точное место в `report`/`diagnostics`/`state.meta`.
-- `Q-ORBIT-04` (закрыт, V06/m1): `climate/insolation.py` использует `OrbitConfig`/mean-anomaly quadrature; старый 30°-секторный путь заменён.
-  равные 30°-сектора солнечной долготы, сигнатуры не принимают `P`/`ϖ`);
-  `tests/test_climate_insolation_orbit.py` отсутствует. REQ-O2 не выполнен.
-- `Q-ORBIT-05` (открыт, низкий приоритет): `samples_per_month` остаётся аргументом OrbitConfig (default 8), не полем `PlanetParams`.
-  поле `PlanetParams`; нужно подтвердить, что это постоянная численного
-  качества, а не вводный параметр.
+- `Q-ORBIT-02` (закрыт, V06/M5): obliquity/tilt ограничен `[0,90]` в `PlanetParams.validate()` и в `OrbitConfig` (единый контракт); значения вне диапазона отклоняются (`ValueError`). Нормализация не предусмотрена.
+- `Q-ORBIT-03` (закрыт, V06/m6): отдельный артефакт `planet.orbit/1` опубликован; эмиттеры — `diagnostics.orbit` и `climate["orbit"]` (pipeline `_orbit_diagnostics`, mesh `orbit_payload`), `report.orbit` (cli блок `orbit_ice_report_blocks`), `state.meta.orbit` (state_export, schema `planet.orbit/1`).
+- `Q-ORBIT-04` (закрыт, V06/m1): `climate/insolation.py` использует `OrbitConfig` (функции `monthly_flux_cells_orbit`, `insolation_cells_orbit`, `insolation_mesh_orbit`; старый 30°-секторный путь заменён в конвейерах). REQ-O2 выполнен; `tests/test_climate_insolation_orbit.py` покрывает орбитальную инсоляцию.
+- `Q-ORBIT-05` (закрыт, низкий приоритет): `samples_per_month` — аргумент
+  методов `OrbitConfig.monthly_mean_flux`/`annual_mean_flux` (целое ≥ 1,
+  default 8), не поле `PlanetParams`; это постоянная численного качества.
 
 ## 7. Источники
 

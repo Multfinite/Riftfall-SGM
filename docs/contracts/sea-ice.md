@@ -5,7 +5,7 @@ type: contract
 status: draft
 visibility: internal
 version: "0.1.0"
-updated: "2026-12-17"
+updated: "2026-12-18"
 question: "Какая форма данных, параметры и правила определяют модель морского льда, fast-ice/ice-bridge и сезонную маску проходимости океана в planet-gen?"
 reader: "исполнитель planet-gen (climate/ice, climate/ocean, pipeline, state/field export) и ревьюер"
 source: "docs/design/orbit-seasons-sea-ice/README.md §4.2, §5.3, §5.4; docs/design/orbit-seasons-sea-ice/04-state-machine.md; tools/planet-gen/planetgen/climate/ice.py; tools/planet-gen/planetgen/climate/ocean.py; tools/planet-gen/planetgen/params.py"
@@ -50,14 +50,19 @@ source: "docs/design/orbit-seasons-sea-ice/README.md §4.2, §5.3, §5.4; docs/d
   проходы — параметры пайплайна в `PlanetParams`.
 - Константа длительности месяца в модели льда: `SEA_ICE_MONTH_DAYS_DEFAULT = 365.25 / 12.0`
   (используется как `month_days` по умолчанию в `sea_ice_fields`).
+- pipeline/mesh: число проходов `_ice_ocean_passes = max(1, int(getattr(params, "ice_ocean_passes", 2)))` — значение по умолчанию 2.
 - Дефолты — только в `PlanetParams`/`SeaIceConfig`, не в отдельных стадиях.
 
 ## Алгоритм (фактическая модель `ice.py`)
 
-Вход `sea_ice_fields(t_month, is_water, cfg, month_days=365.25/12)`:
+Вход `sea_ice_fields(t_month, is_water, cfg, month_days=365.25/12, adjacency=None)`:
 - `t_month`: массив формы `(12, *spatial)`, конечные значения (NaN/inf → `ValueError`).
 - `is_water`: булева маска формы `spatial` (dtype kind `b`), не object.
 - `month_days > 0`, конечное.
+- `adjacency`: `None` (без связи — маска пороговая по ячейке, прежнее
+  поведение), `'grid4'` (4-соседства для 2D `spatial`; используется
+  pipeline grid) или список соседей (mesh: `[mesh.neighbors(i) for
+  i in range(n)]`); длина списка обязана совпадать с размером `spatial`.
 
 Шаг по месяцам `m = 0..11` (последовательно, детерминированно):
 1. Начальная толщина `h_0 = 0` (нули) для каждой ячейки.
@@ -79,9 +84,12 @@ source: "docs/design/orbit-seasons-sea-ice/README.md §4.2, §5.3, §5.4; docs/d
 равны `is_water`.
 
 Семантика bridge (design `04-state-machine.md`): fast-ice — водная ячейка с долей/толщиной
-выше порогов; `ice_bridge` — диагностическая связная компонента fast-ice, соединяющая берега
-(маска связности). В текущем коде `ice_bridge_mask`/`fast_ice_mask` вычисляются по порогам
-на ячейку (без отдельного шага связности); пометка статуса — см. Q-ICE-02.
+выше порогов; `ice_bridge` — связная компонента fast-ice, соединяющая берега.
+Реализация: без `adjacency` (`None`) `ice_bridge_mask`/`fast_ice_mask` вычисляются по
+порогам на ячейку (прежнее поведение). С `adjacency` из маски fast-ice/ice-bridge
+остаются только компоненты, касающиеся ≥2 различных земляных ячеек (BFS по
+adjacency); изолированные fast-ice и fast-ice, касающиеся земли ровно с одной
+стороны, удаляются. Q-ICE-02 закрыт.
 
 ## Форма данных `planet.sea-ice/1`
 
@@ -123,29 +131,62 @@ source: "docs/design/orbit-seasons-sea-ice/README.md §4.2, §5.3, §5.4; docs/d
 для льда; суша не становится водой; `ocean_circulation_mesh/cells` используют ту же
 статическую `is_water` и дополнительную `flow_mask`.
 
-## State / field export (проектное, сверять при реализации)
+## Синхронизация pipeline/mesh с ледом (monthly wiring)
 
-Design §5.4 задаёт цель экспорта (помечать `normative/design` до проведения в код):
+Растровой (grid) pipeline при `sea_ice_enabled` (X3a):
+- MOISTURE: 12 месячных проходов; на месяц `m` передаётся
+  `ice_fraction=ice_fields["ice_fraction"][m]`;
+- OCEAN: месячные проходы через `_run_ocean_monthly` с
+  `flow_mask=ice_fields["flow_mask_month"][m]`; выход содержит месячные
+  ключи (`u_month`, `v_month`, `sst_month`, `current_kind_month` и др.);
+  годовые ключи — агрегаты по 12 месяцам (mean);
+- проходы ice-ocean (`ice_ocean_passes`, default 2): источником t для
+  `sea_ice_fields` служит `sst_month`, если он доступен; при повторных
+  проходах OCEAN перезапускается с обновлённым `flow_mask_month`.
+
+Mesh pipeline (X3b): MOISTURE вызывается через `moisture_budget_mesh`
+с `ice_fraction` (annual), `ice_fraction_month`, `t_month`/`u_month`/
+`v_month`/`flux_month`; OCEAN — через `ocean_circulation_mesh` с
+`flow_mask` (annual), `flow_mask_month`, `u_month`/`v_month`/`t_month`;
+выход имеет нативные месячные `sst_month` и т.п.; ice-проходы
+аналогично используют `sst_month` как источник t.
+
+## State / field export
+
+Факт текущего кода (M5 закрыт):
+
 - `planet.field/1`: `ice.sea_ice_fraction`, `ice.thickness_m`, `ice.bridge_mask`
-  (annual + monthly по `--export-fields all`); `ocean.*` как раньше.
-- `state_export`: `cryosphere.sea_ice_fraction` берётся из модели льда (не proxy),
-  добавляется `cryosphere.ice_bridge_mask` (diagnostic/initial) и `meta.orbit`.
+  (annual + monthly по `--export-fields all`); добавлены `ice.flow_mask`
+  (annual) и `ice.flow_mask.month.{m}` (12 месяцев), источники —
+  `ice.flow_mask_annual` / `ice.flow_mask_month`.
+- `state_export`: `cryosphere.sea_ice_fraction` берётся из модели льда
+  (не proxy) при наличии `ice.ice_fraction_annual`; добавляются
+  `cryosphere.ice_bridge_mask` и `cryosphere.flow_mask` (из
+  `ice.flow_mask_annual`, `proxy: false`).
 - При `sea_ice_enabled=false` — нули/исходные значения по умолчанию; поля отсутствуют
   только там, где экспорт явно условный.
-
-Факт текущего кода на момент контракта: `state_export.py` содержит proxy
-`cryosphere.sea_ice_fraction` по температуре (`_sea_ice_fraction_from_temp_c`) — замена на
-модельное поле является задачей интеграции (см. Q-ICE-03).
+- Без модели льда `cryosphere.sea_ice_fraction` остаётся fallback по температуре
+  (явно помеченный `proxy: true`).
 
 ## Тесты (факт наличия)
 
-- `tools/planet-gen/tests/test_ice.py` — конфиг/валидация, рост/таяние, смешанные ячейки,
-  пороги/enable-disable, формы/типы, годовые агрегаты, `ice_bridge_mask`, детерминизм,
-  валидация входов.
+- `tools/planet-gen/tests/test_ice.py` — конфиг/валидация, рост/таяние, смешенные ячейки,
+  пороги/enable-disable, `adjacency` (`None`/`'grid4'`/list), компонент связности
+  ice-bridge (компоненты, касающиеся ≥2 земляных ячеек), формы/типы, годовые агрегаты,
+  `ice_bridge_mask`, детерминизм, валидация входов.
 - `tools/planet-gen/tests/test_ocean_flow_mask.py` — регрессия `None`/all-true, годовая и
   месячная `flow_mask`, суша/озеро, валидация/NaN/inf/shape, детерминизм, производительность.
 - `tools/planet-gen/tests/test_moisture_ice.py` — связь влаги/осадков с ледовой маской (ice).
 - `tools/planet-gen/tests/test_climate_albedo_ice.py` — связь альбедо/климата с ледовой маской.
+- `tools/planet-gen/tests/test_field_export_ice.py` — экспорт `ice.flow_mask`
+  (annual) и `ice.flow_mask.month.{m}` (12 месяцев).
+- `tools/planet-gen/tests/test_state_export_ice.py` — `cryosphere.sea_ice_fraction`
+  из модели льда, `cryosphere.ice_bridge_mask`, `cryosphere.flow_mask`.
+- `tools/planet-gen/tests/test_pipeline_ice_feedback.py` — monthly wiring растрового
+  pipeline (moisture по месяцам с ice_fraction, ocean с flow_mask_month, sst_month,
+  обновление льда из sst, ice_ocean_passes).
+- `tools/planet-gen/tests/test_mesh_pipeline_ice_feedback.py` — то же для mesh
+  (нативные monthly API, adjacency — список соседей mesh).
 - `tools/planet-gen/tests/test_params_orbit_ice.py` — параметры orbit/ice в `PlanetParams`/CLI
   (наличие в дереве тестов; состав сверять по файлу при изменениях).
 
@@ -153,18 +194,25 @@ Design §5.4 задаёт цель экспорта (помечать `normative
 
 - `Q-ICE-01` (design): калибровка `sea_ice_growth_m_per_day_k`/`sea_ice_melt_m_per_day_k`
   и итоговой толщины (0 см для тёплых зим) — по реальному 1440×720 прогону; параметры вынесены.
-- `Q-ICE-02` (open, V06/m5): `ice_bridge_mask`/`fast_ice_mask` сейчас пороговые по ячейке (совпадают); отдельный шаг связности «через берег» не реализован. Для V06 зафиксировано как ограничение (flow-mask достаточно для OCEAN).
-  `fast_ice_mask`), без отдельного шага компонент связности «берег-берег»; design описывает
-  bridge как связную компоненту. Нужна отдельная реализация/решение: только flow-mask или также
-  маркировка постоянной воды.
-- `Q-ICE-03` (design): синхронизация с `world-sim` слоями `cryosphere_sea_ice`/`snowpack`
-  и замена proxy `cryosphere.sea_ice_fraction` в `state_export` на модельное поле — отдельная задача.
+- `Q-ICE-02` (закрыт, X2/X3a/X3b): `ice_bridge_mask`/`fast_ice_mask` вычисляются по
+  порогам; при `adjacency` из маски fast-ice остаются только компоненты, касающиеся
+  ≥2 различных земляных ячеек. Pipeline grid передаёт `adjacency='grid4'`; mesh —
+  список соседей `mesh.neighbors(i)`; без `adjacency` (`None`) поведение прежнее
+  (пороговая по ячейке).
+- `Q-ICE-03` (design, out of scope): синхронизация с `world-sim` слоями
+  `cryosphere_sea_ice`/`snowpack` и замена proxy `cryosphere.sea_ice_fraction` в
+  `state_export` на модельное поле — отдельная задача.
+
 - `Q-ORBIT-01` (design, контекст): земные дефолты орбиты — пример конфигурации, не дефолт;
   дефолт орбиты сохранён нулевым (связанный контракт орбиты/сезонов вне данного файла).
 
 
 ## V06 fix notes (2026-12-17)
 
-- M3: `ice_ocean_passes` в grid/mesh pipeline теперь реально перезапускает OCEAN с обновлённым `flow_mask_annual` (иначе pass был no-op). Ограничение: monthly `flow_mask_month`/`sst_month` не прокидываются в annual-only OCEAN/MOISTURE вызовы pipeline; API поддерживает маски, wiring отложен.
-- m5: экспорт имён соответствует реализации (`ice.sea_ice_fraction`, `ice.thickness_m`, `ice.bridge_mask` + month.*); `flow_mask_*` не экспортируется как field/state (внутренняя маска океана), что задокументировано как отклонение от раннего текста REQ-I3.
+- M3: monthly wiring реализована (X3a/X3b): grid pipeline MOISTURE по месяцам с
+  `ice_fraction`, OCEAN через `_run_ocean_monthly` с `flow_mask_month`, выход содержит
+  месячные ключи (`u_month`, `v_month`, `sst_month` и др.); mesh — нативные monthly API
+  (`ice_fraction_month`, `flow_mask_month`, `t_month`/`u_month`/`v_month`, `sst_month`).
+- m5: экспорт соответствует реализации: `ice.flow_mask` (annual) и `ice.flow_mask.month.{m}`
+  как поля `planet.field/1`; `state_export` экспортирует `cryosphere.flow_mask`.
 - m6: `state.meta.orbit` добавлен при наличии `climate['orbit']`.

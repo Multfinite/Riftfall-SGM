@@ -5,7 +5,7 @@ type: plan
 status: draft
 visibility: internal
 version: "0.1.0"
-updated: "2026-12-17"
+updated: "2026-12-18"
 question: "Как разбить орбитально-сезонную и ледовую модель на атомарные задачи, максимально распараллелить их и провести через ревью/аудит HYAI?"
 reader: "Владелец (ревью), ПВУ/ПУО, КВУ/КУО, исполнители и ревьюеры"
 source: "docs/design/orbit-seasons-sea-ice/README.md; docs/design/orbit-seasons-sea-ice/01-class.md..05-component.md; tools/planet-gen/planetgen/{params.py,climate/*.py,state_export.py,field_export.py,cli.py}"
@@ -88,16 +88,17 @@ source: "docs/design/orbit-seasons-sea-ice/README.md; docs/design/orbit-seasons-
 | 2 | P9–P12, D1, D2 | `954f5b8` (insolation orbit, 29 ok), `7cf21bd` (field_export ice.*, ok), `5976f8b` (state_export ice+fallback, 26 ok), `253d947` (cli --set/dump-params, ok), `318f321` (orbit-season.md), `c57dadf` (sea-ice.md) |
 | 3 | R1a, R2a, R2b, P6r, R1b, R3 | `1a2997f` (raster orbit/season), `a0560ea` (mesh orbit/season), `081f3be` (mesh ice feedback, 23 ok), `ab8e5fd` (raster ocean flow_mask, 44 ok), `202aab4` (raster ice feedback, 3.0 с), `b653d44` (report.orbit/seaIce + mesh report proxy, 72 ok) |
 | 4 | T1, V06, F04, V06R, A5 | `9684890` (e2e orbit/ice, 72 ok; тестовая правка cloud tolerance), `5f1e2d6` (V06: pass-with-fixes, 1 blocker/6 major/7 minor), `2813f8c` (F04: B1+M1–M6+minor), `3a8debe` (V06R: PASS — B1/M2–M5/m3–m6 closed; M1/M6/m1/m2/m5 partial), `bae8fce` (A5: PASS-WITH-CONDITIONS — B1 закрыт; REQ-O2/O3/I1/I2 закрыты, O1/I3/I4/C1 частично с residual) |
+| X1 | D-transport в сезонном EBM | `a1a84c9` — D-транспорт: суша S0=8710 66.8, вода S0=8710 24.3, суши S0=1361 10.4; меш max_high 32.94 при D=3 против 200.0 при D=1e-6 |
+| X2 | connectivity ice-bridge (adjacency `grid4`/list) + экспорт `ice.flow_mask` | `2d75ee0` |
+| X3a | raster: D, grid4 adjacency, monthly wiring | `915b081` |
+| X3b | mesh: D, belts, adjacency list, monthly wiring | `62303f5` |
+| X4 | обновление docs (orbit-season.md, sea-ice.md, план §2a) | — |
 
 Отложено осознанно (residual, зафиксировано в отчётах V06/F04/V06R/A5, вердикт A5 PASS-WITH-CONDITIONS):
-- физический меридиональный транспорт `D` / безопасная сезонная амплитуда (M1/M7 — сейчас клэмп 120 K / ±200 °C);
-- monthly `flow_mask_month`/`sst_month` не прокинуты в annual-only вызовы OCEAN (M3);
-- замер/бюджет 1440×720 не снят (M6);
-- `flow_mask_*` не экспортируется в field/state (внутренняя маска, m5);
-- подчистить stale-строки `orbit-season.md` (m1) и `ice_ocean_passes` fallback=1 vs params 2 (m2);
-- связность ice-bridge (Q-ICE-02) — порог по ячейке, без компонент связности.
+- физическое значение абсолютного предохранителя на экстремумах — `±SEASONAL_T_MONTH_ABS_LIMIT_C = ±200` °C (если применимо к модели);
+- замер/бюджет 1440×720 не снят (входит к задаче X6).
 
-Условия A5 до продуктового/краевого использования: (1) физический D-транспорт/амплитуда, (2) замер 1440×720, (3) чистка m1/m2, (4) monthly flow_mask wiring при monthly coupling, (5) ice-bridge connectivity/экспорт flow_mask по потребности.
+Условия A5 до продуктового/краевого использования: (1) замер 1440×720.
 
 ## 3. Матрица файлового владения
 
