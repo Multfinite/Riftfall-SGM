@@ -221,8 +221,10 @@ def _chain_to_cloudiness(temperature_c: np.ndarray, height_m: np.ndarray,
                                         radius=radius_m)
     wind_out = _wind.thermal_wind(surf["t_sfc"], water, lat, radius=radius_m,
                                   period_seconds=period_s, gravity=gravity)
+    _t_limit_c = 100.0 if pressure_pa >= 90000.0 else 60.0
+    _t_moist = np.minimum(np.asarray(surf["t_sfc"], dtype=float), _t_limit_c)
     moist = _moisture.moisture_budget(
-        wind_out["u"], wind_out["v"], surf["t_sfc"], height_m, water, lat,
+        wind_out["u"], wind_out["v"], _t_moist, height_m, water, lat,
         pressure_pa=pressure_pa, gravity=gravity, radius=radius_m,
         steps=STEPS_MOISTURE, dt_seconds=MOISTURE_DT_S,
         checkpoint_every=moisture_checkpoint_every,
@@ -597,6 +599,8 @@ def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
                 c_ocean=float(params.heat_capacity_ocean_j_m2_k),
                 c_land=float(params.heat_capacity_land_j_m2_k),
                 transport_b_w_m2_k=transport_b,
+                transport_d_w_m2_k=transport_d,
+                radius=radius_m,
                 month_days=float(orbit.period_days) / 12.0)
             _mon_surf = _surface.surface_corrections_monthly_cells(
                 np.asarray(t_current, dtype=float).ravel(),
@@ -622,7 +626,7 @@ def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
     ice_cfg = _ice.SeaIceConfig.from_params(params)
     ice_fields = _ice.sea_ice_fields(
         surf["t_month"], water, ice_cfg,
-        month_days=float(orbit.period_days) / 12.0)
+        month_days=float(orbit.period_days) / 12.0, adjacency="grid4")
 
     _ice_albedo_passes = int(getattr(params, "ice_albedo_passes", 2))
     if ice_cfg.enabled and _ice_albedo_passes > 1:
@@ -649,6 +653,8 @@ def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
                 c_ocean=float(params.heat_capacity_ocean_j_m2_k),
                 c_land=float(params.heat_capacity_land_j_m2_k),
                 transport_b_w_m2_k=transport_b,
+                transport_d_w_m2_k=transport_d,
+                radius=radius_m,
                 month_days=float(orbit.period_days) / 12.0)
             _mon_surf_ice = _surface.surface_corrections_monthly_cells(
                 np.asarray(t_current, dtype=float).ravel(),
@@ -662,7 +668,7 @@ def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
                                        - surf["t_month"].min(axis=0))).reshape(ny, nx)
             ice_fields = _ice.sea_ice_fields(
                 surf["t_month"], water, ice_cfg,
-                month_days=float(orbit.period_days) / 12.0)
+                month_days=float(orbit.period_days) / 12.0, adjacency="grid4")
 
     # 5. WIND: годовой ветер по T_sfc (§7.5); ретроградность — знак u/v [Г].
     _t = _pst("wind")
@@ -699,12 +705,60 @@ def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
         _pfail("wind", _e)
         raise
 
-    # 6. MOISTURE: годовые P/E по годовому ветру (§7.6).
+    # 6. MOISTURE: P/E from wind+T. When sea ice is enabled run 12 monthly
+    # passes with monthly ice_fraction and aggregate annual fields as mean of
+    # monthly mm/year rates (same unit). When disabled keep the legacy annual
+    # path (and existing checkpoint/resume behavior) unchanged.
     _t = _pst("moisture", steps=STEPS_MOISTURE)
     try:
         _mv = _load_sub_result("moisture") if _sub_done("moisture") else None
         if isinstance(_mv, dict) and "moist" in _mv:
             moist = _mv["moist"]
+        elif ice_cfg.enabled:
+            _precip_m = []
+            _evap_m = []
+            _p_ls_m = []
+            _p_conv_m = []
+            _p_oro_m = []
+            _w_m = []
+            _rh_m = []
+            _cloud_m = []
+            _last_moist = None
+            # guard: Magnus saturation formula is invalid above boiling point at p0.
+            _t_limit_c = 100.0 if p0_pa >= 90000.0 else 60.0
+            for _mi in range(12):
+                _t_m = np.minimum(np.asarray(surf["t_month"][_mi], dtype=float), _t_limit_c)
+                _mm = _moisture.moisture_budget(
+                    wind_month[0][_mi], wind_month[1][_mi], _t_m,
+                    height, water, lat,
+                    pressure_pa=p0_pa, gravity=gravity, radius=radius_m,
+                    steps=STEPS_MOISTURE, dt_seconds=MOISTURE_DT_S,
+                    ice_fraction=ice_fields["ice_fraction"][_mi])
+                _precip_m.append(_mm["precip_mm_year"])
+                _evap_m.append(_mm["evap_mm_year"])
+                _p_ls_m.append(_mm["p_ls_mm_year"])
+                _p_conv_m.append(_mm["p_conv_mm_year"])
+                _p_oro_m.append(_mm["p_oro_mm_year"])
+                _w_m.append(_mm["w"])
+                _rh_m.append(_mm["rh"])
+                _cloud_m.append(_mm["cloudiness"])
+                _last_moist = _mm
+            moist = dict(_last_moist)
+            moist["precip_mm_year"] = np.mean(np.stack(_precip_m), axis=0)
+            moist["evap_mm_year"] = np.mean(np.stack(_evap_m), axis=0)
+            moist["p_ls_mm_year"] = np.mean(np.stack(_p_ls_m), axis=0)
+            moist["p_conv_mm_year"] = np.mean(np.stack(_p_conv_m), axis=0)
+            moist["p_oro_mm_year"] = np.mean(np.stack(_p_oro_m), axis=0)
+            moist["w"] = np.mean(np.stack(_w_m), axis=0)
+            moist["rh"] = np.mean(np.stack(_rh_m), axis=0)
+            moist["cloudiness"] = np.mean(np.stack(_cloud_m), axis=0)
+            moist["precip_mm_year_month"] = np.stack(_precip_m)
+            moist["evap_mm_year_month"] = np.stack(_evap_m)
+            _sum_p = float(np.sum(moist["precip_mm_year"]))
+            _sum_e = float(np.sum(moist["evap_mm_year"]))
+            moist["balance_ratio"] = (abs(_sum_p - _sum_e) / _sum_e
+                                      if _sum_e > 1.0e-12 else 0.0)
+            _save_sub_result("moisture", {"moist": moist})
         else:
             _moist_start, _moist_state = _resume_sub("moisture", STEPS_MOISTURE)
             if _moist_start > 0 and reporter is not None:
@@ -713,8 +767,6 @@ def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
                 except Exception:
                     pass
             _moist_kw: dict[str, Any] = {}
-            if ice_cfg.enabled:
-                _moist_kw["ice_fraction"] = ice_fields["ice_fraction_annual"]
             moist = _moisture.moisture_budget(
                 wind_out["u"], wind_out["v"], surf["t_sfc"], height, water, lat,
                 pressure_pa=p0_pa, gravity=gravity, radius=radius_m,
@@ -734,17 +786,53 @@ def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
         _pfail("moisture", _e)
         raise
 
-    # 7. OCEAN: течения; E − P подключается при интеграции (решение 4 [Г]).
-    #    Ставка мм/год → накопленная за прогон MOISTURE масса, кг/м²:
-    #    (evap − precip)·(время прогона/год); мм ≡ кг/м² воды.
+    # 7. OCEAN: currents/heat transport. E-P uses moisture run window (kg/m^2).
     run_seconds = STEPS_MOISTURE * MOISTURE_DT_S
     e_minus_p = ((moist["evap_mm_year"] - moist["precip_mm_year"])
                  * run_seconds / _moisture.YEAR_S)
+
+    def _run_ocean_monthly(flow_mask_month, e_minus_p_month):
+        """12 monthly ocean passes + annual aggregate (mean + classify)."""
+        _keys_mean = ("u", "v", "u_wind", "v_wind", "u_th", "v_th",
+                      "t_ocean", "t_anomaly", "salinity_ppt", "psi", "zeta_tau")
+        _acc = {k: [] for k in _keys_mean}
+        _acc["sst_month"] = []
+        _acc["current_kind_month"] = []
+        for _mi in range(12):
+            _emp = (e_minus_p_month[_mi]
+                    if isinstance(e_minus_p_month, np.ndarray)
+                    else e_minus_p_month)
+            _om = _ocean.ocean_circulation(
+                wind_month[0][_mi], wind_month[1][_mi], surf["t_month"][_mi],
+                water, lat,
+                height_m=height, radius=radius_m, steps=STEPS_OCEAN,
+                salinity_ppt=SALINITY_DEFAULT_PPT, e_minus_p_kgm2=_emp,
+                flow_mask=flow_mask_month[_mi])
+            for k in _keys_mean:
+                _acc[k].append(_om[k])
+            _acc["sst_month"].append(_om["t_ocean"])
+            _acc["current_kind_month"].append(_om["current_kind"])
+        out_o = {k: np.mean(np.stack(vv), axis=0) for k, vv in _acc.items()
+                 if not k.endswith("_month")}
+        # classify from aggregated currents/anomaly (stable).
+        out_o["current_kind"] = _ocean.classify_current_kind(
+            np.hypot(out_o["u"], out_o["v"]), out_o["t_anomaly"], water)
+        for k in _keys_mean:
+            out_o[f"{k}_month"] = np.stack(_acc[k])
+        out_o["sst_month"] = np.stack(_acc["sst_month"])
+        out_o["current_kind_month"] = np.stack(_acc["current_kind_month"])
+        return out_o
+
     _t = _pst("ocean", steps=STEPS_OCEAN)
     try:
         _ov = _load_sub_result("ocean") if _sub_done("ocean") else None
         if isinstance(_ov, dict) and "ocean_out" in _ov:
             ocean_out = _ov["ocean_out"]
+        elif ice_cfg.enabled:
+            _emp_month = ((moist["evap_mm_year_month"] - moist["precip_mm_year_month"])
+                          * run_seconds / _moisture.YEAR_S)
+            ocean_out = _run_ocean_monthly(ice_fields["flow_mask_month"], _emp_month)
+            _save_sub_result("ocean", {"ocean_out": ocean_out})
         else:
             _ocean_start, _ocean_state = _resume_sub("ocean", STEPS_OCEAN)
             if _ocean_start > 0 and reporter is not None:
@@ -753,8 +841,6 @@ def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
                 except Exception:
                     pass
             _ocean_kw: dict[str, Any] = {}
-            if ice_cfg.enabled:
-                _ocean_kw["flow_mask"] = ice_fields["flow_mask_annual"]
             ocean_out = _ocean.ocean_circulation(
                 wind_out["u"], wind_out["v"], surf["t_sfc"], water, lat,
                 height_m=height, radius=radius_m, steps=STEPS_OCEAN,
@@ -774,11 +860,9 @@ def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
         _pfail("ocean", _e)
         raise
 
-    # 7b. ICE-OCEAN passes: refresh ice fields and (when passes>1) rerun OCEAN
-    # with updated annual flow mask so the pass is not a no-op (V06/M3).
-    # Ограничение: raster ocean вызывается annual-only; месячный flow_mask/sst
-    # в этом конвейере не прокидывается (см. контракт sea-ice.md).
-    _ice_ocean_passes = max(1, int(getattr(params, "ice_ocean_passes", 1)))
+    # 7b. ICE-OCEAN passes: refresh ice fields and rerun monthly ocean when
+    # passes>1 (raster ocean is annual-only in legacy path; monthly here).
+    _ice_ocean_passes = max(1, int(getattr(params, "ice_ocean_passes", 2)))
     if ice_cfg.enabled:
         for _ice_oc in range(_ice_ocean_passes):
             _ice_source_t = surf["t_month"]
@@ -787,18 +871,15 @@ def run_pipeline(params, field, seed: int, rng_algorithm: str = "pcg32",
                 _ice_source_t = _sst
             ice_fields = _ice.sea_ice_fields(
                 _ice_source_t, water, ice_cfg,
-                month_days=float(orbit.period_days) / 12.0)
+                month_days=float(orbit.period_days) / 12.0, adjacency="grid4")
             if _ice_oc < _ice_ocean_passes - 1:
-                ocean_out = _ocean.ocean_circulation(
-                    wind_out["u"], wind_out["v"], surf["t_sfc"], water, lat,
-                    height_m=height, radius=radius_m, steps=STEPS_OCEAN,
-                    salinity_ppt=SALINITY_DEFAULT_PPT, e_minus_p_kgm2=e_minus_p,
-                    flow_mask=ice_fields["flow_mask_annual"])
+                _emp_month = ((moist["evap_mm_year_month"] - moist["precip_mm_year_month"])
+                              * run_seconds / _moisture.YEAR_S)
+                ocean_out = _run_ocean_monthly(ice_fields["flow_mask_month"], _emp_month)
     else:
         ice_fields = _ice.sea_ice_fields(
             surf["t_month"], water, ice_cfg,
-            month_days=float(orbit.period_days) / 12.0)
-
+            month_days=float(orbit.period_days) / 12.0, adjacency="grid4")
     # 8. CLASSIFY: Кёппен/биомы по месячным T и P (§7.8); месячный P —
     #    климатология по весам e_s(T_month), решение 2 [Г].
     _t = _pst("classify")

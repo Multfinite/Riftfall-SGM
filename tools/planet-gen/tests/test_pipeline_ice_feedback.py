@@ -172,13 +172,35 @@ def main() -> int:
             synthetic_field(NX, NY), SEED, rng_algorithm="pcg32"),
         "invalid: bridge_fraction_threshold вне [0,1] -> ValueError")
 
-    # 7. Downstream keys intact.
+    # 7. Downstream keys intact + monthly wiring (A5/X3a).
     for key in ("wind", "moisture", "ocean", "classify", "weather_model", "surface", "insolation"):
-        check(f"downstream: ключ {key} присутствует", key in out and out[key] is not None)
+        check(f"downstream: key {key} present", key in out and out[key] is not None)
     check("downstream: ocean.t_ocean shape (ny,nx)",
           np.asarray(out["ocean"]["t_ocean"]).shape == (NY, NX))
     check("downstream: moisture.precip_mm_year shape (ny,nx)",
           np.asarray(out["moisture"]["precip_mm_year"]).shape == (NY, NX))
+    # monthly outputs present when ice enabled
+    check("monthly: ocean.sst_month shape (12,ny,nx)",
+          np.asarray(out["ocean"]["sst_month"]).shape == (12, NY, NX),
+          f"shape={np.asarray(out['ocean'].get('sst_month')).shape}")
+    check("monthly: ocean.u_month/v_month shape (12,ny,nx)",
+          np.asarray(out["ocean"]["u_month"]).shape == (12, NY, NX)
+          and np.asarray(out["ocean"]["v_month"]).shape == (12, NY, NX))
+    check("monthly: moisture precip/evap month present",
+          np.asarray(out["moisture"]["precip_mm_year_month"]).shape == (12, NY, NX)
+          and np.asarray(out["moisture"]["evap_mm_year_month"]).shape == (12, NY, NX))
+    sst = np.asarray(out["ocean"]["sst_month"])
+    check("monthly: sst finite", np.all(np.isfinite(sst)))
+    # flow_mask_month applied: blocked (non-flow) cells have zero currents in that month
+    fm = np.asarray(ice["flow_mask_month"]).astype(bool)
+    u_m = np.asarray(out["ocean"]["u_month"])
+    v_m = np.asarray(out["ocean"]["v_month"])
+    blocked = ~fm
+    check("monthly: flow_mask_month blocks currents",
+          float(np.max(np.abs(u_m[blocked]))) < 1e-9 and float(np.max(np.abs(v_m[blocked]))) < 1e-9,
+          f"max|u|blocked={float(np.max(np.abs(u_m[blocked]))):.3g}")
+    check("disabled: annual ocean keys intact",
+          all(k in out_off["ocean"] for k in ("u","v","t_ocean","current_kind")))
 
     elapsed = time.time() - t_start
     check("runtime < 90s", elapsed < 90.0, f"{elapsed:.2f}s")

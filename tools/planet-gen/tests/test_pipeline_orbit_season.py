@@ -136,16 +136,35 @@ def main() -> int:
     check("tilt=23.44: a_season == полуамплитуда t_month",
           np.allclose(a23, 0.5 * seasonal_amplitude(tm23), rtol=1e-9, atol=1e-9))
 
-    # --- 3. Сезон зависит от e/ϖ ------------------------------------------
+        # --- 3. e/varpi changes seasonality ----------------------------------
     out_var = run(23.44, 0.1, 180.0)
     tm_var = np.asarray(out_var["surface"]["t_month"], dtype=float)
     a_var = np.asarray(out_var["surface"]["a_season"], dtype=float)
     delta_t = float(np.max(np.abs(tm_var - tm23)))
     delta_a = float(np.max(np.abs(a_var - a23)))
-    check("e/ϖ: смена e=0.1 и ϖ=180 меняет t_month",
-          delta_t > 0.5, f"max |ΔT_month|={delta_t:.3f}")
-    check("e/ϖ: смена e и ϖ меняет a_season",
-          delta_a > 0.1, f"max |Δa_season|={delta_a:.3f}")
+    check("e/varpi: e=0.1 and varpi=180 changes t_month",
+          delta_t > 0.5, f"max |dT_month|={delta_t:.3f}")
+    check("e/varpi: e and varpi change a_season",
+          delta_a > 0.1, f"max |da_season|={delta_a:.3f}")
+
+    # --- 3b. D-transport (X3a): meridional diffusion reduces seasonal amplitude.
+    # Same scenario (tilt=23.44,e=0.0167). Default transport_d is ~2.548 W/m^2/K
+    # (1.1e13/R^2 for Earth radius). Compare to near-zero D (1e-6): with D the
+    # high-lat seasonal amplitude a_season must be smaller.
+    params_d0 = PlanetParams(grid=(NX, NY), rotation_axis_tilt_deg=23.44,
+                             orbit_eccentricity=0.0167,
+                             orbit_perihelion_longitude_deg=0.0,
+                             transport_d_w_m2_k=1e-6)
+    out_d0 = pipeline.run_pipeline(params_d0, synthetic_field(NX, NY), SEED,
+                                   rng_algorithm="pcg32")
+    a_d0 = np.asarray(out_d0["surface"]["a_season"], dtype=float)
+    high = np.abs(lat) >= 45.0
+    mean_hi_default = float(np.mean(a23[high]))
+    mean_hi_d0 = float(np.mean(a_d0[high]))
+    check("D-transport: default D reduces high-lat a_season vs near-zero D",
+          mean_hi_default < mean_hi_d0 - 0.05,
+          f"mean a_season high-lat default={mean_hi_default:.4f} d~0={mean_hi_d0:.4f}")
+
 
     # --- 4. Детерминизм ----------------------------------------------------
     out23b = run(23.44, 0.0167, 0.0)
