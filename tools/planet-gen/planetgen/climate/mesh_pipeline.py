@@ -220,6 +220,93 @@ def _build_pipeline_mesh(params, height: np.ndarray, water: np.ndarray,
     return mesh_obj, info
 
 
+def sample_landform_fields_mesh(mesh, height, *, water=None, slope=None,
+                                landform_class=None, landform_id=None,
+                                height_method: str = "bilinear",
+                                lat_centers=None, lon_centers=None) -> dict:
+    """Перенос полей landforms с растра на ячейки `Mesh` (W-LF4).
+
+    Непрерывные поля (`height`, опционально `slope`) сэмплируются
+    билинейно, категориальные (`landform_class`, `landform_id`) — только
+    nearest: коды классов сохраняются точно, без интерполяции между
+    соседями (как маска воды в `sampling.sample_water_mask`).
+
+    Входы — регулярные растры `(ny, nx)` в конвенции `sampling` (строка 0 —
+    север; `lat_centers`/`lon_centers` можно передать явно). Возврат —
+    словарь массивов длины `N` (индекс = `cell_id`):
+    `height_m` (`float64`), `slope` (`float64`, если задан),
+    `is_water` (`uint8 {0,1}`, если задан `water`),
+    `landform_class` (`int64` коды, если задан),
+    `masks` (`dict` имя класса → `bool (N,)` по всем `schema.IS_MASKS`,
+    если задан класс), `landform_id` (`int64`, если задан), `n_cells`.
+    """
+    from ..landforms.schema import IS_MASKS, LANDFORM_CLASS_BY_NAME
+
+    out: dict[str, Any] = {}
+    out["height_m"] = np.asarray(_sampling.sample_raster(
+        mesh, height, method=height_method,
+        lat_centers=lat_centers, lon_centers=lon_centers), dtype=float)
+    if slope is not None:
+        out["slope"] = np.asarray(_sampling.sample_raster(
+            mesh, slope, method="bilinear",
+            lat_centers=lat_centers, lon_centers=lon_centers), dtype=float)
+    if water is not None:
+        out["is_water"] = _sampling.sample_water_mask(
+            mesh, water, lat_centers=lat_centers, lon_centers=lon_centers)
+    if landform_class is not None:
+        codes = np.asarray(_sampling.sample_raster(
+            mesh, np.asarray(landform_class), method="nearest",
+            lat_centers=lat_centers, lon_centers=lon_centers))
+        if codes.dtype == np.bool_ or not np.issubdtype(codes.dtype, np.number):
+            raise ValueError(
+                f"landform_class: ожидается категориальное поле кодов, "
+                f"получено dtype {codes.dtype}")
+        codes64 = codes.astype(np.int64)
+        if not np.array_equal(codes64, codes):
+            raise ValueError(
+                "landform_class: коды должны быть целыми (nearest-сэмплинг)")
+        if np.any(codes64 < 0):
+            raise ValueError("landform_class: отрицательные коды недопустимы")
+        out["landform_class"] = codes64
+        out["masks"] = {name: codes64 == LANDFORM_CLASS_BY_NAME[name]
+                        for name in IS_MASKS}
+    if landform_id is not None:
+        ids = np.asarray(_sampling.sample_raster(
+            mesh, np.asarray(landform_id), method="nearest",
+            lat_centers=lat_centers, lon_centers=lon_centers))
+        out["landform_id"] = ids.astype(np.int64)
+    out["n_cells"] = int(mesh.n_cells)
+    return out
+
+
+def _landform_fields_for_mesh(mesh, height_raster, water_raster, *,
+                              landform_class_grid=None,
+                              lat_centers, lon_centers,
+                              radius_m: float) -> dict:
+    """Class/mask на Mesh (W-LF4): классификатор W-LF2 + nearest-перенос.
+
+    Если готовая cell-сетка класса не передана, запускается единственный
+    writer `topography.landform_classifier` (`classify_landforms`,
+    cell `[ny][nx]`, без тектоники) по cell-рельефу. Класс и id переносятся
+    на ячейки nearest-сэмплингом, рельеф/вода — обычным переносом
+    `sample_landform_fields_mesh`.
+    """
+    class_grid = landform_class_grid
+    id_grid = None
+    if class_grid is None:
+        from ..landforms.classifier import classify_landforms
+
+        classified = classify_landforms(
+            np.asarray(height_raster, dtype=float).tolist(),
+            width=360.0, height=180.0, radius_m=float(radius_m))
+        class_grid = classified["landform_class"]
+        id_grid = classified["landform_id"]
+    return sample_landform_fields_mesh(
+        mesh, height_raster, water=water_raster,
+        landform_class=class_grid, landform_id=id_grid,
+        lat_centers=lat_centers, lon_centers=lon_centers)
+
+
 def _effective_belts(lat: np.ndarray) -> tuple[int, str]:
     """Число широтных поясов EBM: 36 (5°) или меньше для малого меша.
 
@@ -305,12 +392,16 @@ def _chain_to_cloudiness_mesh(mesh, temperature_c: np.ndarray,
                               radius_m: float, period_s: float,
                               gravity: float, pressure_pa: float,
                               steps_moisture: int,
-                              dt_moisture_s: float) -> tuple:
+                              dt_moisture_s: float,
+                              landform_class: Any | None = None,
+                              terrain_params: Any | None = None) -> tuple:
     """SURFACE -> WIND -> MOISTURE на меше для облачности prepass-итерации."""
     surf = _surface.surface_corrections_mesh(
         mesh, temperature_c, height_m, water)
     wind_out = _wind.thermal_wind_mesh(
-        mesh, surf["t_sfc"], water, period_seconds=period_s, gravity=gravity)
+        mesh, surf["t_sfc"], water, period_seconds=period_s, gravity=gravity,
+        height_m=height_m, landform_class=landform_class,
+        terrain_params=terrain_params)
     moist = _moisture.moisture_budget_mesh(
         mesh, wind_out["u"], wind_out["v"], surf["t_sfc"], height_m, water,
         pressure_pa=pressure_pa, gravity=gravity, steps=steps_moisture,
@@ -399,7 +490,9 @@ def run_pipeline_mesh(params, field, seed: int, rng_algorithm: str = "pcg32",
                       steps_moisture: int | None = None,
                       steps_energy_balance: int | None = None,
                       steps_ocean: int | None = None,
-                      steps: Mapping[str, Any] | None = None) -> dict:
+                      steps: Mapping[str, Any] | None = None,
+                      landform_class_grid: Any | None = None,
+                      terrain_influence: bool = True) -> dict:
     """Полный климатический конвейер на полигональной сетке `Mesh` (T11).
 
     Входы — как у растрового `pipeline.run_pipeline`, плюс:
@@ -408,7 +501,14 @@ def run_pipeline_mesh(params, field, seed: int, rng_algorithm: str = "pcg32",
       генератора сетки (None — авточастота под шаг растра/дефолт);
     - `steps_moisture` / `steps_energy_balance` / `steps_ocean` (или
       `steps={"moisture": ...}`) — переопределение числа шагов итеративных
-      стадий (для e2e/бюджета; фактические значения идут в диагностику).
+      стадий (для e2e/бюджета; фактические значения идут в диагностику);
+    - `landform_class_grid` (W-LF4) — готовая cell-сетка `landform_class`
+      `[ny][nx]` (None — запускается штатный классификатор W-LF2 по
+      cell-рельефу); класс/маски/высота/уклон переносятся на ячейки Mesh
+      (`nearest` для класса, `bilinear` для рельефа);
+    - `terrain_influence` (W-LF4) — применять terrain-flow (drag/blocking/
+      GWD) к mesh wind по cell height/slope/class; `False` отключает
+      рельефный проход ветра (перенос класса в диагностику остаётся).
 
     Выход — словарь полей по ячейкам `(N,)`/`(12,N)`/`(E,)`, `mesh`,
     `config`, `diagnostics`; ключи стадий совместимы по смыслу с растровым
@@ -621,6 +721,16 @@ def run_pipeline_mesh(params, field, seed: int, rng_algorithm: str = "pcg32",
 
     orbit = OrbitConfig.from_params(params)
     radius_m = float(params.planet_radius_km) * 1000.0
+    # W-LF4: class/mask/height/slope landforms на ячейках Mesh. Класс
+    # переносится nearest с cell-сетки классификатора (W-LF2), рельеф —
+    # bilinear; поля идут в mesh wind terrain influence и в диагностику.
+    landform_fields = _landform_fields_for_mesh(
+        mesh_obj, height_raster, water_raster,
+        landform_class_grid=landform_class_grid,
+        lat_centers=_lat_centers(ny), lon_centers=_lon_centers(nx),
+        radius_m=radius_m)
+    landform_class_cells = landform_fields.get("landform_class")
+    terrain_influence = bool(terrain_influence)
     tilt = float(params.rotation_axis_tilt_deg)
     period_s = float(params.rotation_period_seconds)
     gravity = float(getattr(params, "gravity_m_s2", _pl.GRAVITY_DEFAULT_MS2))
@@ -744,7 +854,11 @@ def run_pipeline_mesh(params, field, seed: int, rng_algorithm: str = "pcg32",
                                     radius_m=radius_m, period_s=period_s,
                                     gravity=gravity, pressure_pa=p0_pa,
                                     steps_moisture=steps_moist,
-                                    dt_moisture_s=_pl.MOISTURE_DT_S)
+                                    dt_moisture_s=_pl.MOISTURE_DT_S,
+                                    landform_class=(landform_class_cells
+                                                    if terrain_influence
+                                                    else None),
+                                    terrain_params=params)
                                 _save_sub_result(
                                     "moisture_prepass",
                                     {"chain": chain, "mode": "full"})
@@ -863,7 +977,11 @@ def run_pipeline_mesh(params, field, seed: int, rng_algorithm: str = "pcg32",
         else:
             wind_out = _wind.thermal_wind_mesh(
                 mesh_obj, surf["t_sfc"], water, t_month=surf["t_month"],
-                period_seconds=period_s, gravity=gravity)
+                period_seconds=period_s, gravity=gravity,
+                height_m=(height_cells if terrain_influence else None),
+                landform_class=(landform_class_cells
+                                if terrain_influence else None),
+                terrain_params=params)
             if params.rotation_retrograde:
                 _apply_retrograde_to_wind(wind_out)
             _save_sub_result("wind", {"wind_out": wind_out})
@@ -1048,6 +1166,9 @@ def run_pipeline_mesh(params, field, seed: int, rng_algorithm: str = "pcg32",
               for biome_id in np.unique(cls["biome_id"])}
     solver_wind = wind_out.get("solver") or {}
     solver_ocean = ocean_out.get("solver") or {}
+    terrain_wind_diag = wind_out.get("terrainInfluence") or {}
+    if not isinstance(terrain_wind_diag, dict):
+        terrain_wind_diag = {}
     mesh_diag = {
         "schema": _mesh_mod.SCHEMA,
         "strategy": getattr(mesh_obj, "strategy", None),
@@ -1131,6 +1252,26 @@ def run_pipeline_mesh(params, field, seed: int, rng_algorithm: str = "pcg32",
                 int(v) for v in np.asarray(
                     wind_out.get("clipped_cells_month", []), dtype=int)
             ],
+            "terrain": {
+                "applied": bool(terrain_wind_diag.get("applied", False)),
+                "dragMean": float(terrain_wind_diag.get("dragMean", 1.0)),
+                "blockedFraction": float(
+                    terrain_wind_diag.get("blockedFraction", 0.0)),
+                "maxDragFraction": float(
+                    terrain_wind_diag.get("maxDragFraction", 0.0)),
+                "clippedCells": int(
+                    terrain_wind_diag.get("clippedCells", 0)),
+                "divergencePreProjectionMax": float(
+                    terrain_wind_diag.get("divergencePreProjectionMax", 0.0)),
+                "divergenceProjectedMax": float(
+                    terrain_wind_diag.get("divergenceProjectedMax", 0.0)),
+                "divergenceAfterTerrainMax": float(
+                    terrain_wind_diag.get("divergenceAfterTerrainMax", 0.0)),
+                "divergenceRatio": float(
+                    terrain_wind_diag.get("divergenceRatio", 0.0)),
+                "landformClassApplied": bool(
+                    terrain_wind_diag.get("landformClassApplied", False)),
+            },
         },
         "ocean": {
             "currentKinds": {
@@ -1186,6 +1327,35 @@ def run_pipeline_mesh(params, field, seed: int, rng_algorithm: str = "pcg32",
         },
     }
 
+    # W-LF4: перенос class/mask на Mesh и рельефный проход mesh wind.
+    _class_cells = landform_fields.get("landform_class")
+    _class_counts: dict[str, int] = {}
+    if _class_cells is not None:
+        _values, _counts = np.unique(
+            np.asarray(_class_cells, dtype=np.int64), return_counts=True)
+        _class_counts = {str(int(value)): int(count)
+                         for value, count in zip(_values, _counts)}
+    _masks = landform_fields.get("masks") or {}
+    diagnostics["landforms"] = {
+        "meshClassCounts": _class_counts,
+        "meshClassFraction": {
+            code: float(count) / float(n)
+            for code, count in _class_counts.items()},
+        "maskFractions": {
+            name: float(np.mean(mask))
+            for name, mask in _masks.items() if bool(np.any(mask))},
+        "sampling": {"height": "bilinear", "slope": "mesh-gradient",
+                     "class": "nearest"},
+        "terrainInfluence": {
+            "applied": bool(terrain_wind_diag.get("applied", False)),
+            "dragMean": float(terrain_wind_diag.get("dragMean", 1.0)),
+            "blockedFraction": float(
+                terrain_wind_diag.get("blockedFraction", 0.0)),
+            "maxDragFraction": float(
+                terrain_wind_diag.get("maxDragFraction", 0.0)),
+        },
+    }
+
     orbit_payload = {
         "eccentricity": float(orbit.eccentricity),
         "obliquityDeg": float(orbit.obliquity_deg),
@@ -1216,6 +1386,9 @@ def run_pipeline_mesh(params, field, seed: int, rng_algorithm: str = "pcg32",
         "lon": lon,
         "height_m": height_cells,
         "is_water": water,
+        "landform_class": landform_fields.get("landform_class"),
+        "landform_masks": landform_fields.get("masks"),
+        "landform_id": landform_fields.get("landform_id"),
         "insolation": insol,
         "temperature_c": t_current,
         "surface": surf,

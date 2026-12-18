@@ -1007,7 +1007,20 @@ def solve_planet(seed: int, width: float, height: float, params, algorithm: str,
     # поэтому объект ландшафта меняет и высоты, и контуры на карте.
     applied = _run_plugins(field, *params.grid, width, height, params, extras)
 
+    # Слой landform_class/landform_id — диагностический: материализуется только
+    # в extras (канал диагностики solve_planet/cli). При extras=None классификатор
+    # не вызывается, т.к. внести слой некуда, а возвращаемый контракт
+    # (plates, field) не меняется; production-путь cli.py всегда передаёт extras
+    # (V-LF2-MIN-03, явная фиксация extras-only).
+    # build_field отдаёт node-сетку [ny+1][nx+1]; по контракту (design §4.1,
+    # Q-LF4) слой форм — cell [ny][nx], поэтому вход явно помечается как node:
+    # классификатор усредняет 4 угла каждой ячейки в её центр
+    # (node_grid_to_cell, та же конвенция, что в sampling/preview cli.py).
     if extras is not None:
+        from .landforms.classifier import apply_classifier_to_extras
+
+        apply_classifier_to_extras(field, extras, width=width, height=height,
+                                   input_is_node=True)
         extras["pluginsApplied"] = applied
         if labels is not None:
             extras["labels"] = labels
@@ -1041,24 +1054,36 @@ def _land_mask_from_labels(labels, plates, nx: int, ny: int):
 
 def _run_plugins(field, nx: int, ny: int, width: float, height: float,
                  params, extras: dict | None) -> list[str]:
-    """Загружает и применяет плагины рельефа, возвращая имена сработавших."""
-    from .plugins import PluginContext, apply_plugins, load_plugins, parse_overrides
+    """Load and apply relief landforms; return applied names.
+
+    Uses the landforms system (planetgen.landforms) with legacy plugin
+    compatibility. Provenance is recorded into extras.
+
+    Semantics (LF-F1W1): a falsy `plugin_dir` (None or "") means
+    "no external plugin directory": external plugins are not loaded
+    ("" must not be treated as `Path("")`, i.e. the current directory/CWD).
+    Built-in landforms are still loaded here (`include_builtin=True`);
+    pass `include_builtin=False` to load_landforms to disable built-ins.
+    """
+    from .landforms import LandformContext, apply_landforms, load_landforms, parse_overrides
 
     directory = getattr(params, "plugin_dir", None)
-    if not directory:
-        return []
     overrides = parse_overrides(getattr(params, "plugin_overrides", []) or [])
     try:
-        plugins = load_plugins(directory, overrides)
+        landforms = load_landforms(directory, overrides, include_builtin=True)
     except Exception as error:                 # noqa: BLE001
-        print(f"каталог плагинов недоступен: {error}")
+        print(f"каталог landforms недоступен: {error}")
         return []
-    if not plugins:
+    if not landforms:
         return []
-    context = PluginContext(field=field, nx=nx, ny=ny, width=width, height=height)
-    applied = apply_plugins(plugins, context)
+    context = LandformContext(field=field, nx=nx, ny=ny, width=width, height=height)
+    provenance = apply_landforms(landforms, context)
+    applied = [rec["name"] for rec in provenance if rec.get("status") == "applied"]
     if extras is not None:
-        extras["pluginSummaries"] = [plugin.summary() for plugin in plugins]
+        # Backward-compatible keys
+        extras["pluginSummaries"] = [lf.summary() for lf in landforms]
+        extras["landformProvenance"] = provenance
+        extras["landforms"] = [lf.summary() for lf in landforms]
     return applied
 
 

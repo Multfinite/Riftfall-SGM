@@ -74,6 +74,7 @@ from __future__ import annotations
 from .common import hemisphere_sign
 
 import math
+from typing import Any
 
 import numpy as np
 
@@ -273,28 +274,53 @@ def apply_terrain_flow(u: np.ndarray, v: np.ndarray, height_m: np.ndarray | floa
                        *, drag_coeff: float = 0.35, slope_coeff: float = 0.15,
                        block_height_m: float = 3000.0, channel_coeff: float = 0.10,
                        gwd_coeff: float = 0.015, blocking_coeff: float = 0.8,
-                       stability_n: float = 0.012) -> tuple[np.ndarray, np.ndarray, dict]:
+                       stability_n: float = 0.012,
+                       max_drag_fraction: float = 0.6,
+                       landform_class: Any | None = None,
+                       terrain_config: Any | None = None,
+                       registry: Any | None = None
+                       ) -> tuple[np.ndarray, np.ndarray, dict]:
     """Terrain influence on near-surface flow via pluggable terrain entities.
 
     Terrain entities (mountains/highlands, hills/slopes, basins/depressions)
     and subgrid parameterizations (low-level blocking, orographic GWD) are
     represented as plugins in `terrain_flow.py`.
+
+    `terrain_config` (TerrainFlowConfig, dict или объект с полями) заменяет
+    отдельные коэффициенты; без него конфиг собирается из kwargs с прежними
+    дефолтами. `landform_class` (W-LF3) опционален: None сохраняет прежнее
+    поведение, иначе эффекты плагинов привязываются к классам форм.
+    `registry` позволяет подменить набор terrain-flow плагинов.
+
+    `max_drag_fraction` (V-LF3-MIN-02) доступен и в legacy-kwargs пути
+    (дефолт 0.6 = прежний), и через terrain_config / terrain_params
+    (`terrain_gwd_max_drag_fraction`); до фикса legacy-сигнатура не содержала
+    этого параметра, хотя config-путь его поддерживал, — асимметрия убрана.
     """
     if height_m is None:
         return np.asarray(u, dtype=float), np.asarray(v, dtype=float), {"applied": False}
     from .terrain_flow import (
-        MountainBarrierPlugin, HillSlopeDragPlugin, DepressionBasinChannelPlugin,
-        LowLevelBlockingPlugin, OrographicGravityWaveDragPlugin, apply_terrain_flow_plugins,
+        TerrainFlowConfig, apply_terrain_flow_plugins, default_registry,
     )
 
-    plugins = [
-        MountainBarrierPlugin(block_height_m=block_height_m, drag_coeff=drag_coeff),
-        HillSlopeDragPlugin(slope_coeff=slope_coeff),
-        DepressionBasinChannelPlugin(channel_coeff=channel_coeff),
-        LowLevelBlockingPlugin(stability_n=stability_n, coeff=blocking_coeff),
-        OrographicGravityWaveDragPlugin(stability_n=stability_n, coeff=gwd_coeff),
-    ]
-    return apply_terrain_flow_plugins(u, v, height_m=np.asarray(height_m, dtype=float), lat_deg=np.asarray(lat_deg, dtype=float), radius=radius, plugins=plugins)
+    if terrain_config is None:
+        config = TerrainFlowConfig(
+            block_height_m=block_height_m, drag_coeff=drag_coeff,
+            slope_coeff=slope_coeff, channel_coeff=channel_coeff,
+            stability_n=stability_n, gwd_coeff=gwd_coeff,
+            blocking_coeff=blocking_coeff,
+            max_drag_fraction=max_drag_fraction)
+    elif isinstance(terrain_config, dict):
+        config = TerrainFlowConfig.from_params(terrain_config)
+    else:
+        config = terrain_config
+    reg = default_registry() if registry is None else registry
+    plugins = reg.build(config)
+    return apply_terrain_flow_plugins(
+        u, v, height_m=np.asarray(height_m, dtype=float),
+        lat_deg=np.asarray(lat_deg, dtype=float), radius=radius,
+        plugins=plugins, landform_class=landform_class,
+        class_binding=config.class_binding)
 
 
 def thermal_wind(t_sfc: np.ndarray,
@@ -307,7 +333,9 @@ def thermal_wind(t_sfc: np.ndarray,
                  u0: float = U0_DEFAULT,
                  speed_limit: float = SPEED_LIMIT_MS,
                  height_m: np.ndarray | float | None = None,
-                 terrain_influence: bool = True) -> dict:
+                 terrain_influence: bool = True,
+                 landform_class: Any | None = None,
+                 terrain_params: Any | None = None) -> dict:
     """Стадия WIND (§7.5): зональный и меридиональный ветер на 10 м.
 
     Входы:
@@ -319,6 +347,12 @@ def thermal_wind(t_sfc: np.ndarray,
       (Ω = 2π/T); `gravity` — м/с²; `mode` — `SPHERICAL_PROXY` или `FLAT`
       (manifest pipeline.geometry); `u0` — амплитуда ū; `speed_limit` —
       предел |V|, м/с.
+    - `height_m`, `terrain_influence` — рельефный проход (grid); при
+      `terrain_influence=True` и заданном `height_m` применяются
+      terrain-flow плагины. `landform_class` (W-LF3) — опциональное
+      категориальное поле кодов форм (None = прежнее поведение);
+      `terrain_params` — PlanetParams/маппинг/объект с полями `terrain_*`
+      для конфигурации terrain-flow (None = штатные коэффициенты).
 
     Выход — словарь:
     - `u`, `v` — компоненты ветра, м/с, (ny, nx);
@@ -386,7 +420,13 @@ def thermal_wind(t_sfc: np.ndarray,
 
     terrain_diag = {"applied": False}
     if terrain_influence and height_m is not None:
-        u, v, terrain_diag = apply_terrain_flow(u, v, height_m, lat, radius=radius)
+        terrain_config = None
+        if terrain_params is not None:
+            from .terrain_flow import TerrainFlowConfig
+            terrain_config = TerrainFlowConfig.from_params(terrain_params)
+        u, v, terrain_diag = apply_terrain_flow(
+            u, v, height_m, lat, radius=radius,
+            landform_class=landform_class, terrain_config=terrain_config)
         # Terrain drag/deflection breaks divergence-free field slightly; keep as near-surface proxy.
         speed = np.hypot(u, v)
         limit = np.minimum(1.0, speed_limit / np.maximum(speed, 1.0e-12))
@@ -431,8 +471,10 @@ def thermal_wind(t_sfc: np.ndarray,
 #    тождественно, и совместная проекция даёт бездивергентный суммарный
 #    поток (нужно MOISTURE/OCEAN). На растре ū добавляется после проекции,
 #    потому что там аналитически ∂ū/∂x = 0.
-# 4. Террейновые плагины (`terrain_flow`) в T07 не переносятся: они работают
-#    с 2D-растром; поля меша — только термический ветер, Экман, проекция.
+# 4. Террейновые плагины (`terrain_flow`) перенесены на меш в W-LF4:
+#    `apply_terrain_flow_mesh` считает slope/градиент по графу ячеек и
+#    переиспользует те же плагины/коэффициенты, что растровый путь
+#    (`apply_terrain_flow`); без `height_m` mesh wind прежний.
 
 ZONAL_BINS = 36                 # число широтных поясов зонального среднего
 MESH_MONTHS = 12                # месячных срезов в месячном режиме
@@ -521,6 +563,118 @@ def cells_velocity(lon_deg: np.ndarray, lat_deg: np.ndarray,
     return vel.reshape(shape + (3,))
 
 
+def _mesh_surface_gradient(mesh, height_m: np.ndarray,
+                           lat: np.ndarray, lon: np.ndarray
+                           ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Градиент высоты на ячейках меша: `(dh/dx, dh/dy, slope)`.
+
+    Поток градиента `solver.gradient` + LS-восстановление скорости
+    `solver.flux_to_velocity` дают касательный 3D-вектор `∇h` в центрах
+    ячеек (та же схема, что для геопотенциала в `_mesh_wind_core`); его
+    компоненты вдоль `east`/`north` и модуль уходят в terrain-flow плагины.
+    `slope` безразмерен (м/м), `lat`/`lon` — центры ячеек `(N,)`.
+    """
+    from . import solver
+
+    grad_flux = solver.gradient(mesh, height_m)
+    grad3 = solver.flux_to_velocity(mesh, grad_flux)
+    _x, east, north = _tangent_basis(lon, lat)
+    dh_dx = np.sum(grad3 * east, axis=1)
+    dh_dy = np.sum(grad3 * north, axis=1)
+    return dh_dx, dh_dy, np.hypot(dh_dx, dh_dy)
+
+
+def apply_terrain_flow_mesh(mesh, u: np.ndarray, v: np.ndarray,
+                            height_m: np.ndarray, *,
+                            lat_deg: np.ndarray | None = None,
+                            lon_deg: np.ndarray | None = None,
+                            plugins: list[Any] | None = None,
+                            landform_class: Any | None = None,
+                            terrain_config: Any | None = None,
+                            registry: Any | None = None,
+                            speed_limit: float = SPEED_LIMIT_MS
+                            ) -> tuple[np.ndarray, np.ndarray, dict[str, Any]]:
+    """Terrain influence для mesh wind (W-LF4): drag/blocking/GWD на `(N,)`.
+
+    Повторяет растровый `apply_terrain_flow` по смыслу, но геометрия берётся
+    с `Mesh` контракта `planet.climate-mesh/1`: `slope` и `dh_dx/dh_dy` —
+    из градиента высоты на графе ячеек (`_mesh_surface_gradient`), а не из
+    конечных разностей регулярной сетки. Сами эффекты (5 плагинов, общие
+    коэффициенты `TerrainFlowConfig`) не дублируются: они применяются
+    `terrain_flow.apply_terrain_flow_cells`.
+
+    `landform_class` (коды `(N,)`, W-LF2) опционален: `None`/class_binding
+    False сохраняет привязку только по height/slope. После эффектов
+    применяется предел `|V| ≤ speed_limit` (как в растровом `thermal_wind`);
+    возвращается диагностика с агрегатами `dragMean`/`blockedFraction`/
+    `maxDragFraction`, числом клипнутых ячеек и уклоном.
+    """
+    n, lat, lon, _areas = _mesh_cell_geometry(
+        mesh, lat_deg=lat_deg, lon_deg=lon_deg)
+    uu = np.asarray(u, dtype=float)
+    vv = np.asarray(v, dtype=float)
+    if uu.shape != (n,) or vv.shape != (n,):
+        raise ValueError(
+            f"u/v: ожидается форма ({n},), получено {uu.shape}/{vv.shape}")
+    if not (np.all(np.isfinite(uu)) and np.all(np.isfinite(vv))):
+        raise ValueError("u/v: содержит NaN/inf")
+    if speed_limit <= 0.0:
+        raise ValueError(f"speed_limit {speed_limit} <= 0")
+    h = np.asarray(height_m, dtype=float)
+    if h.ndim == 0:
+        h = np.full(n, float(h))
+    if h.shape != (n,):
+        raise ValueError(
+            f"height_m: ожидается форма ({n},), получено {h.shape}")
+    if not np.all(np.isfinite(h)):
+        raise ValueError("height_m: содержит NaN/inf")
+    from .terrain_flow import (
+        TerrainFlowConfig, apply_terrain_flow_cells, default_registry,
+    )
+
+    if terrain_config is None:
+        config = TerrainFlowConfig()
+    elif isinstance(terrain_config, dict):
+        config = TerrainFlowConfig.from_params(terrain_config)
+    else:
+        config = terrain_config
+    reg = default_registry() if registry is None else registry
+    if plugins is None:
+        plugins = reg.build(config)
+    else:
+        plugins = list(plugins)
+    dh_dx, dh_dy, slope = _mesh_surface_gradient(mesh, h, lat, lon)
+    u_t, v_t, summary = apply_terrain_flow_cells(
+        uu, vv, height_m=h, slope=slope, dh_dx=dh_dx, dh_dy=dh_dy,
+        lat_deg=lat, plugins=plugins, landform_class=landform_class,
+        class_binding=bool(config.class_binding))
+    speed_before = np.hypot(uu, vv)
+    speed = np.hypot(u_t, v_t)
+    limit = np.minimum(1.0, speed_limit / np.maximum(speed, 1.0e-12))
+    clipped = int(np.count_nonzero(speed > speed_limit))
+    u_t = u_t * limit
+    v_t = v_t * limit
+    speed_after = np.hypot(u_t, v_t)
+    drag = np.where(speed_before > 1.0e-12,
+                    speed_after / np.maximum(speed_before, 1.0e-12), 1.0)
+    summary.update({
+        "speedLimitMs": float(speed_limit),
+        "clippedCells": clipped,
+        "maxSpeedBeforeMS": float(np.max(speed_before)),
+        "maxSpeedAfterMS": float(np.max(speed_after)),
+        "dragMean": float(np.mean(drag)),
+        "blockedFraction": float(max(
+            (float(d.get("blockedFraction", 0.0))
+             for d in summary["plugins"]), default=0.0)),
+        "maxDragFraction": float(max(
+            (float(d.get("maxDragFraction", 0.0))
+             for d in summary["plugins"]), default=0.0)),
+        "slopeMax": float(np.max(slope)),
+        "slopeMean": float(np.mean(slope)),
+    })
+    return u_t, v_t, summary
+
+
 def _mesh_cell_geometry(mesh, *, lat_deg=None, lon_deg=None):
     """Ячейки меша: `(N, lat_deg, lon_deg, areas)` с валидацией."""
     cells = getattr(mesh, "cells", None)
@@ -585,7 +739,12 @@ def _mesh_wind_core(mesh, t_sfc: np.ndarray, is_water: np.ndarray,
                     u0: float, speed_limit: float,
                     zonal_bins: int, solver_tol: float,
                     solver_max_iter: int,
-                    solver_preconditioner: str) -> dict:
+                    solver_preconditioner: str,
+                    height_m: Any | None = None,
+                    terrain_influence: bool = True,
+                    landform_class: Any | None = None,
+                    terrain_params: Any | None = None,
+                    terrain_registry: Any | None = None) -> dict:
     """Один срез ветра на ячейках меша (годовой или месяц)."""
     from . import solver
 
@@ -676,6 +835,36 @@ def _mesh_wind_core(mesh, t_sfc: np.ndarray, is_water: np.ndarray,
     v_out = v_out * limit
     vel_out = vel * limit[:, None]
 
+    # Terrain influence (W-LF4): те же drag/blocking/GWD плагины, что на
+    # растре, по cell height/slope/landform_class; после эффектов —
+    # повторный предел |V| и согласование flux с модифицированным полем.
+    terrain_diag: dict[str, Any] = {"applied": False}
+    if terrain_influence and height_m is not None:
+        from .terrain_flow import TerrainFlowConfig
+
+        terrain_config = (TerrainFlowConfig.from_params(terrain_params)
+                          if terrain_params is not None else None)
+        u_out, v_out, terrain_diag = apply_terrain_flow_mesh(
+            mesh, u_out, v_out, height_m, lat_deg=lat, lon_deg=lon,
+            landform_class=landform_class, terrain_config=terrain_config,
+            registry=terrain_registry, speed_limit=speed_limit)
+        clipped += int(terrain_diag.get("clippedCells", 0))
+        vel_out = cells_velocity(lon, lat, u_out, v_out)
+        flux_terrain = solver.velocity_to_flux(mesh, vel_out)
+        div_projected = float(np.max(np.abs(
+            solver.divergence(mesh, flux))))
+        div_after = float(np.max(np.abs(
+            solver.divergence(mesh, flux_terrain))))
+        div_scale = float(div_before_max)
+        terrain_diag.update({
+            "divergencePreProjectionMax": div_scale,
+            "divergenceProjectedMax": div_projected,
+            "divergenceAfterTerrainMax": div_after,
+            "divergenceRatio": (float(div_after / div_scale)
+                                if div_scale > 0.0 else 0.0),
+        })
+        flux = flux_terrain
+
     # Шаг 6: классификация по знаку ū и поясу.
     if mode == MODE_SPHERICAL_PROXY:
         wind_kind = classify_wind_kind(lat, u_zonal)
@@ -697,6 +886,7 @@ def _mesh_wind_core(mesh, t_sfc: np.ndarray, is_water: np.ndarray,
         "u_zonal": u_zonal,
         "wind_kind": wind_kind,
         "clipped_cells": clipped,
+        "terrainInfluence": terrain_diag,
         "solver": {
             "iterations": int(proj["iterations"]),
             "rel_residual": float(proj["rel_residual"]),
@@ -727,7 +917,12 @@ def thermal_wind_cells(mesh, t_sfc: np.ndarray, is_water: np.ndarray,
                        zonal_bins: int = ZONAL_BINS,
                        solver_tol: float = 1e-10,
                        solver_max_iter: int = 2000,
-                       solver_preconditioner: str = "jacobi") -> dict:
+                       solver_preconditioner: str = "jacobi",
+                       height_m: Any | None = None,
+                       terrain_influence: bool = True,
+                       landform_class: Any | None = None,
+                       terrain_params: Any | None = None,
+                       terrain_registry: Any | None = None) -> dict:
     """Стадия WIND на ячейках `Mesh` (T07): поле `(N,)` → поля `(N,)`.
 
     Входы:
@@ -739,13 +934,20 @@ def thermal_wind_cells(mesh, t_sfc: np.ndarray, is_water: np.ndarray,
       растровой `thermal_wind`;
     - `zonal_bins` — число широтных поясов зонального среднего;
     - `solver_tol`, `solver_max_iter`, `solver_preconditioner` — параметры
-      PCG `solver.project_velocity`.
+      PCG `solver.project_velocity`;
+    - `height_m`, `terrain_influence`, `landform_class`, `terrain_params`,
+      `terrain_registry` (W-LF4) — рельефный проход на ячейках: при
+      `terrain_influence=True` и заданном `height_m` применяется
+      `apply_terrain_flow_mesh` (те же drag/blocking/GWD коэффициенты, что
+      на растре); `landform_class` `(N,)` опционален, `terrain_params` —
+      PlanetParams/маппинг с полями `terrain_*`.
 
     Выход (словарь полей):
     - `u`, `v` — компоненты ветра (восток/север), м/с, `(N,)`;
     - `velocity` — касательные 3D-векторы скорости, `(N, 3)`;
-    - `flux` — бездивергентный поток на рёбрах `Mesh.edges`, `(E,)`;
-      знак потока «от a к b»; `solver.divergence(mesh, flux) ≈ 0`;
+    - `flux` — поток на рёбрах `Mesh.edges`, `(E,)`; без terrain-влияния
+      `solver.divergence(mesh, flux) ≈ 0`, с влиянием поток согласован с
+      итоговым полем и его дивергенция зафиксирована в `terrainInfluence`;
     - `phi` — потенциал Гельмгольца, `(N,)` (решение Q-T06-01: вместо
       функции тока; `flux = F_pre − gradient(phi)`);
     - `t_anomaly` — T* = T − T̄(φ), K, `(N,)`;
@@ -753,6 +955,9 @@ def thermal_wind_cells(mesh, t_sfc: np.ndarray, is_water: np.ndarray,
     - `u_zonal` — профиль ū(φ) в центрах ячеек, м/с, `(N,)` (в FLAT нули);
     - `wind_kind` — классификация шага 6, uint8, `(N,)`;
     - `clipped_cells` — число ячеек, где сработал предел |V|;
+    - `terrainInfluence` — диагностика рельефного прохода (`applied`,
+      `dragMean`, `blockedFraction`, `maxDragFraction`, дивергенция до/после)
+      или `{"applied": False}` без него;
     - `solver` — диагностика PCG (`iterations`, `rel_residual`, `converged`,
       `rhs_mean`, `method`, `tol`, `max_iter`) и дивергенции до/после
       проекции (`div_before_max`, `div_after_max`, `div_ratio`).
@@ -766,7 +971,10 @@ def thermal_wind_cells(mesh, t_sfc: np.ndarray, is_water: np.ndarray,
         period_seconds=period_seconds, gravity=gravity, mode=mode, u0=u0,
         speed_limit=speed_limit, zonal_bins=int(zonal_bins),
         solver_tol=float(solver_tol), solver_max_iter=int(solver_max_iter),
-        solver_preconditioner=str(solver_preconditioner))
+        solver_preconditioner=str(solver_preconditioner),
+        height_m=height_m, terrain_influence=bool(terrain_influence),
+        landform_class=landform_class, terrain_params=terrain_params,
+        terrain_registry=terrain_registry)
 
 
 def thermal_wind_mesh(mesh, t_sfc: np.ndarray, is_water: np.ndarray, *,
@@ -779,7 +987,12 @@ def thermal_wind_mesh(mesh, t_sfc: np.ndarray, is_water: np.ndarray, *,
                       zonal_bins: int = ZONAL_BINS,
                       solver_tol: float = 1e-10,
                       solver_max_iter: int = 2000,
-                      solver_preconditioner: str = "jacobi") -> dict:
+                      solver_preconditioner: str = "jacobi",
+                      height_m: Any | None = None,
+                      terrain_influence: bool = True,
+                      landform_class: Any | None = None,
+                      terrain_params: Any | None = None,
+                      terrain_registry: Any | None = None) -> dict:
     """Явный mesh-режим WIND: годовой срез и (опционально) 12 месяцев.
 
     Широты/долготы центров читаются `sampling.mesh_center_latlon`, площади —
@@ -787,14 +1000,21 @@ def thermal_wind_mesh(mesh, t_sfc: np.ndarray, is_water: np.ndarray, *,
     Геометрия меша и входные поля не изменяются.
 
     - `t_sfc` — годовая температура поверхности, °C, `(N,)`;
-    - `t_month` — необязательные месячные срезы, °C, `(12, N)`.
+    - `t_month` — необязательные месячные срезы, °C, `(12, N)`;
+    - `height_m`, `terrain_influence`, `landform_class`, `terrain_params`,
+      `terrain_registry` (W-LF4) — рельефный проход на ячейках (см.
+      `thermal_wind_cells`): при `height_m=None` mesh wind не меняется
+      (регрессия прежнего поведения).
 
     Результат — словарь `thermal_wind_cells` для годового среза; если задан
     `t_month`, добавляются месячные поля формы `(12, N)`: `u_month`,
     `v_month`, `phi_month`, `wind_kind_month` (uint8), `t_anomaly_month`,
     `clipped_cells_month` `(12,)`, `flux_month` `(12, E)` и диагностика
     решателя по месяцам `solver_iterations_month`,
-    `solver_converged_month`, `solver_rel_residual_month`.
+    `solver_converged_month`, `solver_rel_residual_month`. При включённом
+    terrain influence добавляются месячные агрегаты рельефного прохода:
+    `terrainDragMean_month`, `terrainBlockedFraction_month`,
+    `terrainMaxDragFraction_month` `(12,)`.
     """
     _validate_mesh_wind_params(period_seconds, gravity, u0, speed_limit,
                                mode, zonal_bins)
@@ -804,7 +1024,10 @@ def thermal_wind_mesh(mesh, t_sfc: np.ndarray, is_water: np.ndarray, *,
         mode=mode, u0=float(u0), speed_limit=float(speed_limit),
         zonal_bins=int(zonal_bins), solver_tol=float(solver_tol),
         solver_max_iter=int(solver_max_iter),
-        solver_preconditioner=str(solver_preconditioner))
+        solver_preconditioner=str(solver_preconditioner),
+        height_m=height_m, terrain_influence=bool(terrain_influence),
+        landform_class=landform_class, terrain_params=terrain_params,
+        terrain_registry=terrain_registry)
     out = _mesh_wind_core(mesh, t_sfc, is_water, lat, lon, areas, **kw)
     if t_month is None:
         return out
@@ -826,6 +1049,10 @@ def thermal_wind_mesh(mesh, t_sfc: np.ndarray, is_water: np.ndarray, *,
     conv_m = np.empty(MESH_MONTHS, dtype=bool)
     rel_m = np.empty(MESH_MONTHS, dtype=float)
     flux_m = np.empty((MESH_MONTHS, mesh.n_edges), dtype=float)
+    terrain_months = (bool(terrain_influence) and height_m is not None)
+    drag_m = np.empty(MESH_MONTHS, dtype=float) if terrain_months else None
+    blocked_m = np.empty(MESH_MONTHS, dtype=float) if terrain_months else None
+    maxdrag_m = np.empty(MESH_MONTHS, dtype=float) if terrain_months else None
     for m in range(MESH_MONTHS):
         r = _mesh_wind_core(mesh, months[m], is_water, lat, lon, areas, **kw)
         u_m[m] = r["u"]
@@ -838,6 +1065,11 @@ def thermal_wind_mesh(mesh, t_sfc: np.ndarray, is_water: np.ndarray, *,
         conv_m[m] = r["solver"]["converged"]
         rel_m[m] = r["solver"]["rel_residual"]
         flux_m[m] = r["flux"]
+        if drag_m is not None:
+            diag = r.get("terrainInfluence") or {}
+            drag_m[m] = float(diag.get("dragMean", 1.0))
+            blocked_m[m] = float(diag.get("blockedFraction", 0.0))
+            maxdrag_m[m] = float(diag.get("maxDragFraction", 0.0))
     out.update({
         "u_month": u_m,
         "v_month": v_m,
@@ -850,4 +1082,10 @@ def thermal_wind_mesh(mesh, t_sfc: np.ndarray, is_water: np.ndarray, *,
         "solver_rel_residual_month": rel_m,
         "flux_month": flux_m,
     })
+    if drag_m is not None:
+        out.update({
+            "terrainDragMean_month": drag_m,
+            "terrainBlockedFraction_month": blocked_m,
+            "terrainMaxDragFraction_month": maxdrag_m,
+        })
     return out

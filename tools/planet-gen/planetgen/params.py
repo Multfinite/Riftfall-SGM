@@ -297,6 +297,23 @@ class PlanetParams:
     # собираются из `--set` в CLI.
     plugin_overrides: list = field(default_factory=list)
 
+    # ===================== terrain-flow (ветер над рельефом) =====================
+    # Коэффициенты климатических плагинов terrain_flow (W-LF3). Дефолты
+    # совпадают с прежними константами dataclass-плагинов: без override
+    # поведение ветра прежнее. Меняются через --set terrain_*.
+    terrain_flow_enabled: bool = True
+    # Привязка эффектов к категориальному landform_class (W-LF2): False ->
+    # переданный класс игнорируется, работает прежняя привязка по height/slope.
+    terrain_flow_class_binding: bool = True
+    terrain_block_height_m: float = 3000.0
+    terrain_drag_coeff: float = 0.35
+    terrain_slope_coeff: float = 0.15
+    terrain_channel_coeff: float = 0.10
+    terrain_stability_n: float = 0.012
+    terrain_gwd_coeff: float = 0.015
+    terrain_blocking_coeff: float = 0.8
+    terrain_gwd_max_drag_fraction: float = 0.6
+
     # Разрешение расчёта.
     grid: tuple[int, int] = (1440, 720)
     band_step_m: float = 250.0
@@ -501,6 +518,26 @@ class PlanetParams:
             raise ValueError("допуск упрощения векторов задаётся неотрицательным")
         if self.rim_power <= 0 or self.shade_min < 0 or self.shade_gain < 0:
             raise ValueError("освещение: rim_power > 0, остальные — неотрицательные")
+
+        # Terrain-flow (W-LF3): коэффициенты неотрицательны, высота и N > 0.
+        for name, value in (
+                ("terrain_block_height_m", self.terrain_block_height_m),
+                ("terrain_drag_coeff", self.terrain_drag_coeff),
+                ("terrain_slope_coeff", self.terrain_slope_coeff),
+                ("terrain_channel_coeff", self.terrain_channel_coeff),
+                ("terrain_stability_n", self.terrain_stability_n),
+                ("terrain_gwd_coeff", self.terrain_gwd_coeff),
+                ("terrain_blocking_coeff", self.terrain_blocking_coeff),
+                ("terrain_gwd_max_drag_fraction",
+                 self.terrain_gwd_max_drag_fraction)):
+            if not math.isfinite(value) or value < 0.0:
+                raise ValueError(f"{name} должен быть конечным >= 0")
+        if self.terrain_block_height_m <= 0.0:
+            raise ValueError("terrain_block_height_m должен быть > 0")
+        if self.terrain_stability_n <= 0.0:
+            raise ValueError("terrain_stability_n должен быть > 0")
+        if self.terrain_gwd_max_drag_fraction > 1.0:
+            raise ValueError("terrain_gwd_max_drag_fraction должен быть в [0, 1]")
 
         # Орбита/сезоны/лёд (docs/design/orbit-seasons-sea-ice/README.md §4.1-4.2).
         if not math.isfinite(self.orbit_eccentricity) or not (0.0 <= self.orbit_eccentricity < 0.95):
@@ -712,6 +749,18 @@ class PlanetParams:
             "noiseM": self.noise_m,
             "landReliefM": self.land_relief_m,
             "pluginDir": self.plugin_dir,
+            "terrainFlow": {
+                "enabled": self.terrain_flow_enabled,
+                "classBinding": self.terrain_flow_class_binding,
+                "blockHeightM": self.terrain_block_height_m,
+                "dragCoeff": self.terrain_drag_coeff,
+                "slopeCoeff": self.terrain_slope_coeff,
+                "channelCoeff": self.terrain_channel_coeff,
+                "stabilityN": self.terrain_stability_n,
+                "gwdCoeff": self.terrain_gwd_coeff,
+                "blockingCoeff": self.terrain_blocking_coeff,
+                "maxDragFraction": self.terrain_gwd_max_drag_fraction,
+            },
             "grid": list(self.grid),
             "bandStepM": self.band_step_m,
             "bandGeometry": self.band_geometry,
