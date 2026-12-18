@@ -22,6 +22,7 @@ import math
 import re
 from pathlib import Path
 
+from .isobands import build_bands
 from .litoform_maps import LITOFORM_TYPES
 from .state_export import CRUST_TYPE_NAMES, PROVINCE_TYPE_NAMES
 
@@ -240,29 +241,67 @@ def _relief_color(h):
     return f"rgb({int(60 + 130 * t)},{int(120 + 80 * t)},{int(70 + 40 * t)})"
 
 
-def _rows_rle(colors):
-    """Строка цветов -> прогоны (начало, длина, цвет): меньше прямоугольников."""
-    runs = []
-    for i, color in enumerate(colors):
-        if runs and runs[-1][2] == color:
-            runs[-1][1] += 1
-        else:
-            runs.append([i, 1, color])
-    return runs
+def _node_grid(mask):
+    """Клеточная маска -> узловая сетка (ny+1, nx+1): среднее соседних клеток."""
+    ny = len(mask)
+    nx = len(mask[0]) if ny else 0
+    node = [[0.0] * (nx + 1) for _ in range(ny + 1)]
+    for j in range(ny + 1):
+        for i in range(nx + 1):
+            vals = [float(mask[j + dj][i + di])
+                    for dj, di in ((-1, -1), (-1, 0), (0, -1), (0, 0))
+                    if 0 <= j + dj < ny and 0 <= i + di < nx]
+            node[j][i] = sum(vals) / len(vals) if vals else 0.0
+    return node
 
 
-def _grid_rects(values, color_fn, x, y, w, h):
-    ny = len(values)
-    nx = len(values[0]) if ny else 0
-    cw, ch = w / nx, h / ny
-    out = []
-    for j in range(ny):
-        colors = [color_fn(values[j][i]) for i in range(nx)]
-        for start, length, color in _rows_rle(colors):
-            if color is None:
+def _contour_bands(values, levels):
+    """Полигоны области для каждого интервала уровней: [(low, high, polygons)]."""
+    return build_bands(_node_grid(values), len(values[0]), len(values), levels)
+
+
+def _polygons_path(polygons, w, h):
+    """Полигоны (градусы lon/lat) -> один SVG path с правилом evenodd (дырки)."""
+    def px(lon):
+        return (lon + 180.0) / 360.0 * w
+
+    def py(lat):
+        return (90.0 - lat) / 180.0 * h
+
+    parts = []
+    for polygon in polygons:
+        for ring in polygon:
+            if len(ring) < 3:
                 continue
-            out.append(f'<rect x="{x + start * cw:.2f}" y="{y + j * ch:.2f}" '
-                       f'width="{length * cw + 0.06:.2f}" height="{ch + 0.06:.2f}" fill="{color}"/>')
+            pts = [f"{px(x):.2f},{py(y):.2f}" for x, y in ring]
+            parts.append("M " + " L ".join(pts) + " Z")
+    return " ".join(parts)
+
+
+def _mask_paths(mask, color):
+    """Полигоны маски >= 0.5 одним цветом."""
+    bands = _contour_bands(mask, [0.0, 0.5, 1.0])
+    out = []
+    for low, _high, polygons in bands:
+        if low < 0.5 or not polygons:
+            continue
+        path = _polygons_path(polygons, PANEL_W, PANEL_H)
+        if path:
+            out.append(f'<path d="{path}" fill="{color}" fill-rule="evenodd" stroke="{color}" stroke-width="0.4"/>')
+    return out
+
+
+def _band_paths(values, levels, color_fn):
+    """Полигоны по полосам уровней с цветом от середины полосы."""
+    out = []
+    for low, high, polygons in _contour_bands(values, levels):
+        if not polygons:
+            continue
+        path = _polygons_path(polygons, PANEL_W, PANEL_H)
+        if not path:
+            continue
+        color = color_fn((low + high) / 2.0)
+        out.append(f'<path d="{path}" fill="{color}" fill-rule="evenodd" stroke="{color}" stroke-width="0.3"/>')
     return out
 
 
@@ -288,8 +327,17 @@ def render_svg(state, out_path, *, title="Карты планеты", dt_my=1.0)
 
     panels = []
     # 1. рельеф + скорости
+    relief_paths = []
+    if elevation:
+        emin = min(min(r) for r in elevation)
+        emax = max(max(r) for r in elevation)
+        step = max(250.0, (emax - emin) / 12.0)
+        levels = [emin + k * step for k in range(13)]
+        if levels[-1] < emax:
+            levels.append(emax + 1e-6)
+        relief_paths = _band_paths(elevation, levels, _relief_color)
     panels.append({"key": "relief", "title": f"Рельеф и скорости плит (стрелка = {dt_my:g} млн лет)",
-                   "rects": _grid_rects(elevation, _relief_color, 0, 0, PANEL_W, PANEL_H) if elevation else [],
+                   "paths": relief_paths,
                    "arrows": arrows,
                    "legend": "стрелки: конец = положение через 1 млн лет (Эйлеров полюс × ω); "
                              f"масштаб {ARROW_PX_PER_DEG:g} px на градус смещения (преувеличен)",
@@ -302,12 +350,13 @@ def render_svg(state, out_path, *, title="Карты планеты", dt_my=1.0)
             t = min(1.0, max(0.0, (float(v) / 31_557_600_000_000_000) / gmax))
             return f"hsl({int(240 - 240 * t)} 75% 55%)"
 
+        levels = [gmax * 31_557_600_000_000_000 * k / 8.0 for k in range(9)]
         panels.append({"key": "age", "title": f"Возраст коры (макс. {gmax:.2f} Ga) — изохроны",
-                       "rects": _grid_rects(age_s, age_color, 0, 0, PANEL_W, PANEL_H),
+                       "paths": _band_paths(age_s, levels, age_color),
                        "arrows": [], "legend": "цвет: молодой (синий) → древний (красный)",
                        "empty": None})
     else:
-        panels.append({"key": "age", "title": "Возраст коры", "rects": [], "arrows": [],
+        panels.append({"key": "age", "title": "Возраст коры", "paths": [], "arrows": [],
                        "legend": "", "empty": "нет crust_age_s в state"})
     # 3. сводная карта
     combined = [[0] * nx for _ in range(ny)]
@@ -319,8 +368,12 @@ def render_svg(state, out_path, *, title="Карты планеты", dt_my=1.0)
                 for i in range(nx):
                     if masks[name][j][i] and not combined[j][i]:
                         combined[j][i] = code
+    combined_paths = []
+    for code in legend:
+        only = [[code if v == code else 0 for v in row] for row in combined]
+        combined_paths.extend(_mask_paths([[1 if v else 0 for v in row] for row in only], _hsl(code)))
     panels.append({"key": "combined", "title": f"Сводная карта особенностей ({len(legend)} видов)",
-                   "rects": _grid_rects(combined, lambda v: _hsl(v) if v else None, 0, 0, PANEL_W, PANEL_H),
+                   "paths": combined_paths,
                    "arrows": [], "legend": ", ".join(f"{c}={n}" for c, n in list(legend.items())[:8])
                    + (" …" if len(legend) > 8 else ""),
                    "empty": None if legend else "нет особенностей с данными"})
@@ -330,7 +383,7 @@ def render_svg(state, out_path, *, title="Карты планеты", dt_my=1.0)
         cells = sum(sum(r) for r in mask)
         panels.append({
             "key": name, "title": f"{name} ({meta.get('role', '')}) — {cells} клеток",
-            "rects": _grid_rects(mask, lambda v: _hsl(sum(ord(ch) for ch in name)) if v else None, 0, 0, PANEL_W, PANEL_H),
+            "paths": _mask_paths(mask, _hsl(sum(ord(ch) for ch in name))) if cells else [],
             "arrows": [], "legend": notes.get(name, ""),
             "empty": None if cells else notes.get(name, "пусто"),
         })
@@ -365,7 +418,9 @@ def render_svg(state, out_path, *, title="Карты планеты", dt_my=1.0)
         my = y + TITLE_H
         parts.append(f'<rect x="{x}" y="{my}" width="{PANEL_W}" height="{PANEL_H}" '
                      f'fill="#eef1f4" stroke="#c8d0d8"/>')
-        parts.extend(_shift_rects(panel["rects"], x, my))
+        parts.append(f'<g transform="translate({x},{my})">')
+        parts.extend(panel["paths"])
+        parts.append('</g>')
         if panel["empty"]:
             parts.append(_text(x + PANEL_W / 2, my + PANEL_H / 2, panel["empty"], size=14,
                                anchor="middle", extra='fill="#8a94a0"'))
@@ -384,20 +439,6 @@ def render_svg(state, out_path, *, title="Карты планеты", dt_my=1.0)
         "litoforms_with_data": sorted(k for k, v in masks.items() if any(any(r) for r in v)),
         "arrows": len(arrows), "bytes": path.stat().st_size,
     }
-
-
-def _shift_rects(rects, dx, dy):
-    """Сдвиг прямоугольников панели в её координаты (без пересборки геометрии)."""
-    if dx == 0 and dy == 0:
-        return rects
-    x_re = re.compile(r'x="([-\d.]+)"')
-    y_re = re.compile(r'y="([-\d.]+)"')
-    out = []
-    for rect in rects:
-        rect = x_re.sub(lambda m: f'x="{float(m.group(1)) + dx:.2f}"', rect, count=1)
-        rect = y_re.sub(lambda m: f'y="{float(m.group(1)) + dy:.2f}"', rect, count=1)
-        out.append(rect)
-    return out
 
 
 def _arrow_svg(arrow, ox, oy):
