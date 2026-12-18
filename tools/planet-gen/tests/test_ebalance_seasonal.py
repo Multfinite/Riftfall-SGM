@@ -12,6 +12,15 @@
 - детерминизм и отсутствие мутации входов;
 - старые функции energy_balance/energy_balance_cells не изменены (smoke).
 
+D-транспорт (A5/M1/M7, `transport_d_w_m2_k`):
+- постоянный форсинг -> аномалия ~0 и при D;
+- реальная орбитальная инсоляция: D уменьшает сезонную амплитуду (суша/вода),
+  монотонно по D; Earth-like S0 даёт разумную амплитуду;
+- e=0/tilt=0 -> аномалия ~0;
+- ключи/формы/a_season, детерминизм, отсутствие мутации, валидация;
+- малая сетка N=8: fallback числа поясов; непокрываемые пояса -> ValueError;
+- mesh с D совпадает с cells (площади/радиус) и меньше по амплитуде, чем без D.
+
 Запуск: python tests/test_ebalance_seasonal.py
 """
 
@@ -31,6 +40,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from planetgen.climate import ebalance  # noqa: E402
 from planetgen.climate.mesh import build_mesh  # noqa: E402
 from planetgen.climate.sampling import mesh_center_latlon  # noqa: E402
+from planetgen.orbit import OrbitConfig  # noqa: E402
 
 FAILURES = 0
 
@@ -310,6 +320,209 @@ def main() -> int:
     check("alpha (N,) эквивалентен (12,N) с одинаковыми значениями",
           np.allclose(r_vec["t_month"], r_mat["t_month"], atol=1e-12, rtol=0.0),
           f"max diff={float(np.max(np.abs(r_vec['t_month'] - r_mat['t_month']))):.3e}")
+
+    # --- 11. D-транспорт в сезонной EBM (A5/M1/M7) ---
+    # Сетка по широтам: 180 ячеек, 36 поясов по 5° (N >= belts).
+    lat180 = np.linspace(-89.0, 89.0, 180)
+    n180 = int(lat180.size)
+    t_ann180 = np.zeros(n180, dtype=float)
+    land180 = np.zeros(n180, dtype=bool)
+    water180 = np.ones(n180, dtype=bool)
+
+    def orbit_flux(s0: float, tilt: float = 23.44) -> np.ndarray:
+        cfg = OrbitConfig(eccentricity=0.0, obliquity_deg=tilt,
+                          perihelion_longitude_deg=0.0,
+                          period_days=365.25, solar_constant_wm2=s0)
+        return cfg.monthly_mean_flux(lat180)
+
+    def season180(flux, water, alpha=0.2, **kwargs):
+        return ebalance.seasonal_energy_balance_cells(
+            t_ann180, flux, alpha, water, lat180,
+            c_ocean=c_ocean, c_land=c_land, transport_b_w_m2_k=b_coeff,
+            month_days=month_days, cycles=2, **kwargs)
+
+    # Постоянный форсинг -> аномалия 0 и при D.
+    flux_const180 = np.full((12, n180), 300.0, dtype=float)
+    r_const_d = season180(flux_const180, water180, transport_d_w_m2_k=3.0)
+    check("D: const flux -> аномалия ~0",
+          float(np.max(np.abs(r_const_d["t_anomaly_month"]))) < 1e-12,
+          f"max|anom|={float(np.max(np.abs(r_const_d['t_anomaly_month']))):.3e}")
+    check("D: const flux -> a_season ~0",
+          float(np.max(np.abs(r_const_d["a_season"]))) < 1e-12,
+          f"max a={float(np.max(np.abs(r_const_d['a_season']))):.3e}")
+
+    # Реальная орбитальная инсоляция S0=8710: D уменьшает амплитуду.
+    flux_hi = orbit_flux(8710.0)
+    amp_land_base = float(np.max(season180(flux_hi, land180)["a_season"]))
+    amp_water_base = float(np.max(season180(flux_hi, water180)["a_season"]))
+    amp_land_d3 = float(np.max(
+        season180(flux_hi, land180, transport_d_w_m2_k=3.0)["a_season"]))
+    amp_water_d3 = float(np.max(
+        season180(flux_hi, water180, transport_d_w_m2_k=3.0)["a_season"]))
+    check("D: суша S0=8710, D=3 меньше legacy-клэмпа",
+          amp_land_d3 < amp_land_base,
+          f"D3={amp_land_d3:.2f} base={amp_land_base:.2f}")
+    check("D: вода S0=8710, D=3 меньше legacy",
+          amp_water_d3 < amp_water_base,
+          f"D3={amp_water_d3:.2f} base={amp_water_base:.2f}")
+    check("D: суша S0=8710, D=3: a_season ~66 K (40..90)",
+          40.0 <= amp_land_d3 <= 90.0, f"a={amp_land_d3:.2f}")
+    check("D: вода S0=8710, D=3: a_season ~24 K (10..40)",
+          10.0 <= amp_water_d3 <= 40.0, f"a={amp_water_d3:.2f}")
+    check("D: вода имеет меньшую амплитуду, чем суша",
+          amp_water_d3 < amp_land_d3,
+          f"water={amp_water_d3:.2f} land={amp_land_d3:.2f}")
+
+    # Монотонное уменьшение амплитуды с ростом D (D=1, 3, 6).
+    amps_land = [float(np.max(
+        season180(flux_hi, land180, transport_d_w_m2_k=d)["a_season"]))
+        for d in (1.0, 3.0, 6.0)]
+    amps_water = [float(np.max(
+        season180(flux_hi, water180, transport_d_w_m2_k=d)["a_season"]))
+        for d in (1.0, 3.0, 6.0)]
+    check("D: монотонное уменьшение амплитуды по D (суша)",
+          amps_land[0] > amps_land[1] > amps_land[2], str(amps_land))
+    check("D: монотонное уменьшение амплитуды по D (вода)",
+          amps_water[0] > amps_water[1] > amps_water[2], str(amps_water))
+
+    # Earth-like S0=1361: с D амплитуда разумная, без D — прежняя.
+    flux_earth = orbit_flux(1361.0)
+    amp_earth_land_d3 = float(np.max(
+        season180(flux_earth, land180, transport_d_w_m2_k=3.0)["a_season"]))
+    amp_earth_water_d3 = float(np.max(
+        season180(flux_earth, water180, transport_d_w_m2_k=3.0)["a_season"]))
+    amp_earth_land_base = float(np.max(season180(flux_earth, land180)["a_season"]))
+    check("D: Earth-like S0=1361, суша D=3: a_season ~10 K (5..20)",
+          5.0 <= amp_earth_land_d3 <= 20.0, f"a={amp_earth_land_d3:.2f}")
+    check("D: Earth-like S0=1361, вода D=3: a_season мала (< 10 K)",
+          amp_earth_water_d3 < 10.0, f"a={amp_earth_water_d3:.2f}")
+    check("D: Earth-like без D — прежняя (большая) амплитуда",
+          amp_earth_land_base > 2.0 * amp_earth_land_d3,
+          f"base={amp_earth_land_base:.2f} D3={amp_earth_land_d3:.2f}")
+
+    # e=0/tilt=0 -> нет сезонного форсинга -> аномалия ~0 и при D.
+    r_no_tilt = season180(orbit_flux(8710.0, tilt=0.0), land180,
+                          transport_d_w_m2_k=3.0)
+    check("D: e=0/tilt=0 -> аномалия ~0",
+          float(np.max(np.abs(r_no_tilt["t_anomaly_month"]))) < 1e-9,
+          f"max|anom|={float(np.max(np.abs(r_no_tilt['t_anomaly_month']))):.3e}")
+
+    # Ключи/формы/a_season при D.
+    check("D: ключи результата",
+          set(r_const_d.keys()) == {"t_month", "t_anomaly_month", "a_season"},
+          str(sorted(r_const_d.keys())))
+    r_land_d3 = season180(flux_hi, land180, transport_d_w_m2_k=3.0)
+    check("D: формы",
+          r_land_d3["t_month"].shape == (12, n180)
+          and r_land_d3["t_anomaly_month"].shape == (12, n180)
+          and r_land_d3["a_season"].shape == (n180,),
+          f"t_month={r_land_d3['t_month'].shape} a={r_land_d3['a_season'].shape}")
+    a_from_t = 0.5 * (np.max(r_land_d3["t_month"], axis=0)
+                     - np.min(r_land_d3["t_month"], axis=0))
+    check("D: a_season = 0.5*(max-min) t_month",
+          np.allclose(r_land_d3["a_season"], a_from_t, atol=1e-12, rtol=0.0),
+          f"max diff={float(np.max(np.abs(r_land_d3['a_season'] - a_from_t))):.3e}")
+
+    # Детерминизм и отсутствие мутации входов при D.
+    flux_copy_d = flux_hi.copy()
+    alpha_d = np.full((12, n180), 0.2)
+    alpha_copy_d = alpha_d.copy()
+    water_d = np.zeros(n180, dtype=bool)
+    water_d[::3] = True
+    water_copy_d = water_d.copy()
+    lat_copy_d = lat180.copy()
+    areas_d = np.ones(n180, dtype=float)
+    areas_copy_d = areas_d.copy()
+    r_d1 = season180(flux_copy_d, water_copy_d, alpha=alpha_copy_d,
+                     transport_d_w_m2_k=3.0, areas=areas_copy_d)
+    r_d2 = season180(flux_copy_d, water_copy_d, alpha=alpha_copy_d,
+                     transport_d_w_m2_k=3.0, areas=areas_copy_d)
+    check("D: детерминизм (t_month побитово)",
+          np.array_equal(r_d1["t_month"], r_d2["t_month"]))
+    check("D: входы не мутированы (flux)",
+          np.array_equal(flux_copy_d, flux_hi))
+    check("D: входы не мутированы (alpha)",
+          np.array_equal(alpha_copy_d, alpha_d))
+    check("D: входы не мутированы (water)",
+          np.array_equal(water_copy_d, water_d))
+    check("D: входы не мутированы (areas)",
+          np.array_equal(areas_copy_d, areas_d))
+    check("D: None эквивалентен отсутствию аргумента",
+          np.array_equal(season180(flux_hi, land180)["t_month"],
+                         season180(flux_hi, land180,
+                                   transport_d_w_m2_k=None)["t_month"]))
+
+    # Валидация D-параметров.
+    expect_error("ошибка D: transport_d_w_m2_k = 0",
+                 lambda: season180(flux_hi, land180, transport_d_w_m2_k=0.0))
+    expect_error("ошибка D: transport_d_w_m2_k < 0",
+                 lambda: season180(flux_hi, land180, transport_d_w_m2_k=-2.0))
+    expect_error("ошибка D: transport_d_w_m2_k = NaN",
+                 lambda: season180(flux_hi, land180,
+                                   transport_d_w_m2_k=float("nan")))
+    expect_error("ошибка D: belts < 2",
+                 lambda: season180(flux_hi, land180, transport_d_w_m2_k=3.0,
+                                   belts=1))
+    expect_error("ошибка D: пустые пояса (все широты 0)",
+                 lambda: ebalance.seasonal_energy_balance_cells(
+                     t_ann180, flux_hi, 0.2, land180, np.zeros(n180),
+                     c_ocean=c_ocean, c_land=c_land,
+                     transport_b_w_m2_k=b_coeff,
+                     transport_d_w_m2_k=3.0))
+    expect_error("ошибка D: areas плохая форма",
+                 lambda: season180(flux_hi, land180, transport_d_w_m2_k=3.0,
+                                   areas=np.ones(n180 - 1)))
+    expect_error("ошибка D: areas <= 0",
+                 lambda: season180(flux_hi, land180, transport_d_w_m2_k=3.0,
+                                   areas=np.zeros(n180)))
+    expect_error("ошибка D: radius <= 0",
+                 lambda: season180(flux_hi, land180, transport_d_w_m2_k=3.0,
+                                   radius=0.0))
+
+    # Малая сетка N=8: fallback числа поясов до допустимого.
+    lat8 = np.array([-80.0, -60.0, -40.0, -20.0, 20.0, 40.0, 60.0, 80.0])
+    flux8 = np.broadcast_to(
+        200.0 + 100.0 * np.sin(2.0 * np.pi * months / 12.0)[:, None], (12, 8)).copy()
+    water8 = np.array([True, False] * 4)
+
+    def season8(belts_req: int):
+        return ebalance.seasonal_energy_balance_cells(
+            np.zeros(8), flux8, 0.2, water8, lat8,
+            c_ocean=c_ocean, c_land=c_land, transport_b_w_m2_k=b_coeff,
+            transport_d_w_m2_k=3.0, belts=belts_req)
+
+    r8_36 = season8(36)
+    r8_6 = season8(6)
+    check("D: N=8, belts=36 fallback -> belts=6 (те же значения)",
+          np.array_equal(r8_36["t_month"], r8_6["t_month"]),
+          f"max diff={float(np.max(np.abs(r8_36['t_month'] - r8_6['t_month']))):.3e}")
+    check("D: N=8 формы (12,8)/(8,)",
+          r8_36["t_month"].shape == (12, 8) and r8_36["a_season"].shape == (8,),
+          f"t_month={r8_36['t_month'].shape}")
+
+    # Mesh с D: совпадает с cells (площади/радиус) и слабее по амплитуде.
+    r_mesh_d = ebalance.seasonal_energy_balance_mesh(
+        mesh, t_ann_m, flux_m, alpha_m, water_m,
+        c_ocean=c_ocean, c_land=c_land, transport_b_w_m2_k=b_coeff,
+        transport_d_w_m2_k=3.0, month_days=month_days, cycles=2)
+    areas_m = np.array([float(c.area_m2) for c in mesh.cells], dtype=float)
+    r_cells_d = ebalance.seasonal_energy_balance_cells(
+        t_ann_m, flux_m, alpha_m, water_m, m_lat,
+        c_ocean=c_ocean, c_land=c_land, transport_b_w_m2_k=b_coeff,
+        transport_d_w_m2_k=3.0, areas=areas_m,
+        radius=float(mesh.radius_m), month_days=month_days, cycles=2)
+    check("mesh с D: формы",
+          r_mesh_d["t_month"].shape == (12, mn)
+          and r_mesh_d["a_season"].shape == (mn,),
+          f"t_month={r_mesh_d['t_month'].shape}")
+    check("mesh с D: совпадает с cells (площади/радиус)",
+          np.array_equal(r_mesh_d["t_month"], r_cells_d["t_month"])
+          and np.array_equal(r_mesh_d["a_season"], r_cells_d["a_season"]))
+    check("mesh с D: амплитуда меньше, чем без D",
+          float(np.max(r_mesh_d["a_season"]))
+          < float(np.max(r_mesh["a_season"])),
+          f"D={float(np.max(r_mesh_d['a_season'])):.3f} "
+          f"base={float(np.max(r_mesh['a_season'])):.3f}")
 
     print(f"\nитого: {'всё прошло' if FAILURES == 0 else f'провалов {FAILURES}'}")
     return 0 if FAILURES == 0 else 1

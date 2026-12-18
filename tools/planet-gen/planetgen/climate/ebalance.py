@@ -545,12 +545,15 @@ def energy_balance_mesh(mesh, annual_flux, alpha, is_water, *,
 
 # ── сезонная линейная надстройка EBM (P8, §5.2 дизайна) ─────────────────────
 # V06/M1: линейная сезонная аномалия (без меридионального переноса D)
-# может давать нефизичные сотни градусов при больших S0/наклоне. Ограничиваем
-# амплитуду аномалии именованной константой (диагностический/численный предел),
-# сохраняя фазу и детерминизм; t_month остаётся t_annual + anomaly.
+# может давать нефизичные сотни градусов при больших S0/наклоне. Для пути без
+# D (legacy) амплитуда аномалии ограничена именованной константой
+# (диагностический/численный предел), фаза и детерминизм сохранены;
+# t_month остаётся t_annual + anomaly. При заданном D (A5/M1/M7) клэмп
+# аномалии не применяется: амплитуду определяет меридиональный перенос.
 SEASONAL_ANOMALY_LIMIT_C = 120.0
 # Абсолютный предел месячной T для численной безопасности downstream
-# (насыщение/классификация) при экстремальных параметрах (V06/M1,m4).
+# (насыщение/классификация) при экстремальных параметрах (V06/M1,m4);
+# применяется и при заданном D как предохранитель нижнего слоя.
 SEASONAL_T_MONTH_ABS_LIMIT_C = 200.0
 
 
@@ -596,11 +599,50 @@ def _seasonal_alpha(value, n: int) -> np.ndarray:
     return arr
 
 
+def _effective_seasonal_belts(lat: np.ndarray, belts: int) -> int:
+    """Допустимое число широтных поясов для D-транспорта: не больше `belts`.
+
+    Пояса должны быть непустыми (как в `energy_balance_cells`). Если на
+    запрошенном числе поясов есть пустые, берётся наибольшее из
+    `(DEFAULT_BELTS, 24, 18, 12, 6, 4)`, меньшее запрошенного, при котором все
+    пояса заняты; иначе `ValueError` с понятным текстом.
+    """
+    requested = _belt_count(belts)
+    candidates = [requested]
+    candidates += [c for c in (int(DEFAULT_BELTS), 24, 18, 12, 6, 4)
+                   if 2 <= c < requested]
+    for b in candidates:
+        idx = belt_index(lat, b)
+        if bool(np.all(np.bincount(idx, minlength=b) > 0)):
+            return int(b)
+    raise ValueError(
+        f"широтные пояса без ячеек: сетка из {lat.size} ячеек не покрывает "
+        f"ни один вариант belts из {candidates}; уменьшите belts или "
+        f"передайте более равномерную по широте сетку")
+
+
+def _pseudo_spectral_laplacian(belts: int, k2: np.ndarray) -> np.ndarray:
+    """Плотный оператор Лапласа на поясах с собственными числами `−k²`.
+
+    Это тот же оператор, что диагонализует FFT в формуле шага EBM: при
+    постоянном коэффициенте решение системы совпадает с `rfft/irfft`-схемой,
+    при переменной по поясам теплоёмкости `C_belt` даёт точное решение
+    неявного шага `(C_belt/dt + B + D_h·k²)·T = rhs`.
+    """
+    eye = np.eye(belts, dtype=float)
+    return np.fft.irfft(np.fft.rfft(eye, axis=0) * (-k2)[:, None],
+                       n=belts, axis=0)
+
+
 def seasonal_energy_balance_cells(t_annual, flux_month, alpha_month, is_water,
                                   lat_deg, *, c_ocean, c_land,
                                   transport_b_w_m2_k,
+                                  transport_d_w_m2_k: float | None = None,
                                   month_days=365.25 / 12.0,
-                                  cycles: int = 2) -> dict:
+                                  cycles: int = 2,
+                                  belts: int = DEFAULT_BELTS,
+                                  areas=None,
+                                  radius: float = EARTH_RADIUS_M) -> dict:
     """Сезонная линейная надстройка EBM по ячейкам `(N,)`.
 
     Входы:
@@ -611,16 +653,38 @@ def seasonal_energy_balance_cells(t_annual, flux_month, alpha_month, is_water,
     - `lat_deg` — широты центров ячеек, градусы `(N,)`, `[-90, 90]`;
     - `c_ocean`, `c_land` — теплоёмкости, Дж/(м²·К), > 0;
     - `transport_b_w_m2_k` — чувствительность OLR/релаксации, Вт/(м²·К), > 0;
+    - `transport_d_w_m2_k` — меридиональный транспорт D, Вт/(м²·К):
+      конечное > 0 или None. None — прежняя схема без D (с численным
+      клэмпом аномалии `SEASONAL_ANOMALY_LIMIT_C`); заданное D включает
+      поясной перенос и снимает клэмп аномалии (остаётся абсолютный
+      предохранитель `SEASONAL_T_MONTH_ABS_LIMIT_C` на `t_month`);
     - `month_days` — длина месяца в сутках, > 0;
-    - `cycles` — число годовых циклов релаксации, целое >= 1.
+    - `cycles` — число годовых циклов релаксации, целое >= 1;
+    - `belts` — число широтных поясов для D-переноса, целое >= 2
+      (`DEFAULT_BELTS = 36`); если пояса пусты, число уменьшается до
+      наибольшего допустимого из `(36, 24, 18, 12, 6, 4)` (как
+      `_effective_belts` в mesh_pipeline), иначе `ValueError`;
+    - `areas` — площади ячеек, м², `(N,)`, для взвешивания поясных средних
+      (None — равные веса);
+    - `radius` — радиус планеты, м, для метрики меридионального переноса.
 
-    Расчёт (детерминированный, линейная аномалия от годового среднего):
+    Расчёт без D (None; прежнее поведение, 1:1):
     `F_abs = max(0, flux_month * (1 - clip(alpha_month,0,1)))`,
     `dF = F_abs - mean(F_abs, axis=0)`,
     `C = where(is_water, c_ocean, c_land)`,
     неявный Эйлер `T_new = (C/dt * T_prev + dF[m]) / (C/dt + B)` с
     `dt = month_days*86400`, повтор `cycles` циклов (старт с 0),
-    берутся последние 12 месяцев.
+    берутся последние 12 месяцев, затем клэмп аномалии.
+
+    Расчёт с D: пояс `belt_index(lat, belts)`; на поясе
+    площадь-взвешенные средние `dF_belt` и `C_belt` (по `is_water`);
+    в поясном пространстве неявный шаг
+    `(C_belt/dt + B + D_h·k²)·T̂ = (C_belt/dt)·T̂_prev + rfft(dF_belt)`,
+    `D_h = D·radius²`, `k = 2π·rfftfreq(belts, d=dy)`,
+    `dy = √(2/3)·π·radius/belts` (метрика годового EBM). При постоянной
+    `C_belt` это ровно FFT-схема; при разной `C_belt` по поясам тот же шаг
+    решается линейной системой с FFT-оператором D. Аномалия раздаётся
+    ячейкам по `belt_index`.
 
     Возврат dict: `t_month` (12,N), `t_anomaly_month` (12,N), `a_season` (N,).
     Входы не мутируются.
@@ -635,6 +699,7 @@ def seasonal_energy_balance_cells(t_annual, flux_month, alpha_month, is_water,
         raise ValueError(f"lat_deg: широты вне [-90, 90]: "
                          f"[{float(lat.min())}, {float(lat.max())}]")
     n = int(lat.size)
+    b_req = _belt_count(belts)
 
     t_ann = _seasonal_vector(t_annual, n, "t_annual")
     flux = np.asarray(flux_month, dtype=float)
@@ -669,22 +734,105 @@ def seasonal_energy_balance_cells(t_annual, flux_month, alpha_month, is_water,
     f_mean = np.mean(f_abs, axis=0)
     d_f = f_abs - f_mean[None, :]
 
-    c = np.where(water, c_ocean, c_land).astype(float)
+    if transport_d_w_m2_k is None:
+        # ── legacy-путь без D: прежнее поведение 1:1 ────────────────────
+        c = np.where(water, c_ocean, c_land).astype(float)
+        dt_s = month_days * 86400.0
+        c_over_dt = c / dt_s
+        denom = c_over_dt + b_coeff
+
+        t_prev = np.zeros(n, dtype=float)
+        t_anom = np.zeros((12, n), dtype=float)
+        for _cycle in range(cycles_i):
+            for m in range(12):
+                t_prev = (c_over_dt * t_prev + d_f[m]) / denom
+                if _cycle == cycles_i - 1:
+                    t_anom[m] = t_prev
+
+        # M1: численный предел сезонной аномалии (см. константу выше).
+        t_anom = np.clip(t_anom, -SEASONAL_ANOMALY_LIMIT_C, SEASONAL_ANOMALY_LIMIT_C)
+        t_month = t_ann[None, :] + t_anom
+        a_season = 0.5 * (np.max(t_month, axis=0) - np.min(t_month, axis=0))
+        return {
+            "t_month": np.asarray(t_month, dtype=float),
+            "t_anomaly_month": np.asarray(t_anom, dtype=float),
+            "a_season": np.asarray(a_season, dtype=float),
+        }
+
+    # ── D-транспорт: поясная схема EBM с неявным шагом ──────────────────
+    try:
+        d_wm2k = float(transport_d_w_m2_k)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            f"transport_d_w_m2_k: ожидается конечное > 0 или None, "
+            f"получено {transport_d_w_m2_k!r}") from exc
+    if not (np.isfinite(d_wm2k) and d_wm2k > 0.0):
+        raise ValueError(
+            f"transport_d_w_m2_k: ожидается конечное > 0, "
+            f"получено {transport_d_w_m2_k!r}")
+    r = float(radius)
+    if not (np.isfinite(r) and r > 0.0):
+        raise ValueError(f"radius {radius} должен быть конечным > 0")
+
+    if areas is None:
+        weights = np.ones(n, dtype=float)
+    else:
+        weights = np.asarray(areas, dtype=float)
+        if weights.shape != (n,):
+            raise ValueError(f"areas: ожидается форма ({n},), получено "
+                             f"{weights.shape}")
+        if not np.all(np.isfinite(weights)):
+            raise ValueError("areas: содержит NaN/inf")
+        if float(weights.min()) <= 0.0:
+            raise ValueError(f"areas: площади должны быть > 0 "
+                             f"(min={float(weights.min())})")
+
+    b = _effective_seasonal_belts(lat, b_req)
+    idx = belt_index(lat, b)
+    wsums = np.bincount(idx, weights=weights, minlength=b)
+    c_belt = (np.bincount(idx, weights=weights * np.where(water, c_ocean, c_land),
+                          minlength=b) / wsums)
+    d_f_belt = np.empty((12, b), dtype=float)
+    for m in range(12):
+        d_f_belt[m] = (np.bincount(idx, weights=weights * d_f[m],
+                                  minlength=b) / wsums)
+
     dt_s = month_days * 86400.0
-    c_over_dt = c / dt_s
-    denom = c_over_dt + b_coeff
+    d_h = d_wm2k * r * r
+    dy = MERIDIAN_SCALE * math.pi * r / b
+    k2 = (2.0 * np.pi * np.fft.rfftfreq(b, d=dy)) ** 2
+    t_anom_belt = np.zeros((12, b), dtype=float)
+    if np.allclose(c_belt, c_belt[0], rtol=1e-12, atol=0.0):
+        # Постоянная C по поясам: ровно формула шага EBM в Фурье-пространстве.
+        c_over_dt = float(c_belt[0]) / dt_s
+        denom = c_over_dt + b_coeff + d_h * k2   # > 0 всегда
+        t_hat = np.zeros(b // 2 + 1, dtype=np.complex128)
+        for _cycle in range(cycles_i):
+            for m in range(12):
+                t_hat = (c_over_dt * t_hat + np.fft.rfft(d_f_belt[m])) / denom
+                if _cycle == cycles_i - 1:
+                    t_anom_belt[m] = np.fft.irfft(t_hat, n=b)
+    else:
+        # C_belt различается по поясам: тот же неявный шаг точно решается
+        # линейной системой (FFT-оператор D + диагональ C_belt/dt + B).
+        lap = _pseudo_spectral_laplacian(b, k2)
+        # lap имеет собственные числа −k², поэтому знак перед D_h обратный.
+        mat = np.diag(c_belt / dt_s + b_coeff) - d_h * lap
+        t_prev = np.zeros(b, dtype=float)
+        for _cycle in range(cycles_i):
+            for m in range(12):
+                t_prev = np.linalg.solve(
+                    mat, (c_belt / dt_s) * t_prev + d_f_belt[m])
+                if _cycle == cycles_i - 1:
+                    t_anom_belt[m] = t_prev
 
-    t_prev = np.zeros(n, dtype=float)
-    t_anom = np.zeros((12, n), dtype=float)
-    for _cycle in range(cycles_i):
-        for m in range(12):
-            t_prev = (c_over_dt * t_prev + d_f[m]) / denom
-            if _cycle == cycles_i - 1:
-                t_anom[m] = t_prev
-
-    # M1: численный предел сезонной аномалии (см. константу выше).
-    t_anom = np.clip(t_anom, -SEASONAL_ANOMALY_LIMIT_C, SEASONAL_ANOMALY_LIMIT_C)
+    t_anom = t_anom_belt[:, idx]
     t_month = t_ann[None, :] + t_anom
+    # При заданном D клэмп аномалии не применяется: амплитуду определяет D.
+    # Остаётся абсолютный предохранитель нижнего слоя на t_month.
+    t_month = np.clip(t_month, -SEASONAL_T_MONTH_ABS_LIMIT_C,
+                      SEASONAL_T_MONTH_ABS_LIMIT_C)
+    t_anom = t_month - t_ann[None, :]
     a_season = 0.5 * (np.max(t_month, axis=0) - np.min(t_month, axis=0))
     return {
         "t_month": np.asarray(t_month, dtype=float),
@@ -696,12 +844,17 @@ def seasonal_energy_balance_cells(t_annual, flux_month, alpha_month, is_water,
 def seasonal_energy_balance_mesh(mesh, t_annual, flux_month, alpha_month,
                                  is_water, *, c_ocean, c_land,
                                  transport_b_w_m2_k,
+                                 transport_d_w_m2_k: float | None = None,
                                  month_days=365.25 / 12.0,
-                                 cycles: int = 2) -> dict:
+                                 cycles: int = 2,
+                                 belts: int = DEFAULT_BELTS) -> dict:
     """Mesh-обёртка сезонной линейной надстройки EBM.
 
-    Широты центров читаются `sampling.mesh_center_latlon(mesh)`. Проверяет
-    соответствие числа ячеек `N` и форм входов; возвращает тот же dict, что
+    Широты центров читаются `sampling.mesh_center_latlon(mesh)`, площади
+    ячеек (`Cell.area_m2`) и радиус (`mesh.radius_m`) передаются в
+    `seasonal_energy_balance_cells` только при заданном
+    `transport_d_w_m2_k` (D-транспорт). Проверяет соответствие числа ячеек
+    `N` и форм входов; возвращает тот же dict, что
     `seasonal_energy_balance_cells`.
     """
     from .sampling import mesh_center_latlon
@@ -722,8 +875,24 @@ def seasonal_energy_balance_mesh(mesh, t_annual, flux_month, alpha_month,
     flux = np.asarray(flux_month, dtype=float)
     if flux.shape != (12, n):
         raise ValueError(f"flux_month: ожидается форма (12, {n}), получено {flux.shape}")
+    areas = None
+    radius = EARTH_RADIUS_M
+    if transport_d_w_m2_k is not None:
+        areas = np.empty(n, dtype=float)
+        for i, cell in enumerate(cells):
+            try:
+                area = float(cell.area_m2)
+            except (TypeError, ValueError, AttributeError) as exc:
+                raise ValueError(f"mesh.cells[{i}].area_m2 некорректна") from exc
+            if not math.isfinite(area) or area <= 0.0:
+                raise ValueError(
+                    f"mesh.cells[{i}].area_m2={area}: ожидается конечное > 0")
+            areas[i] = area
+        radius = float(mesh.radius_m)
     return seasonal_energy_balance_cells(
         t_annual, flux_month, alpha_month, is_water, lat,
         c_ocean=c_ocean, c_land=c_land,
         transport_b_w_m2_k=transport_b_w_m2_k,
-        month_days=month_days, cycles=cycles)
+        transport_d_w_m2_k=transport_d_w_m2_k,
+        month_days=month_days, cycles=cycles, belts=belts,
+        areas=areas, radius=radius)
