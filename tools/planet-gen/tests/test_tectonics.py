@@ -79,7 +79,46 @@ def test_plate_history_export_is_valid_resource():
     print("history ok")
 
 
+def _two_plates(omega_a, omega_b, crust_a="continental", crust_b="continental"):
+    from planetgen.plates import Plate
+    return [
+        Plate(plate_id=1, seed_point=(90.0, 90.0), crust=crust_a, pole_lat=90.0,
+              pole_lon=0.0, omega_deg_my=omega_a, radius_deg=40.0, weight=1.0),
+        Plate(plate_id=2, seed_point=(270.0, 90.0), crust=crust_b, pole_lat=90.0,
+              pole_lon=0.0, omega_deg_my=omega_b, radius_deg=40.0, weight=1.0),
+    ]
+
+
+def _labels(rows=8, cols=16):
+    return [[1 if i < cols // 2 else 2 for i in range(cols)] for _ in range(rows)]
+
+
+def test_boundary_classification():
+    from planetgen.tectonics import boundary_summary, classify_boundaries
+    # A движется на восток (к B) -> конвергенция; обе континентальные -> коллизия
+    converged = classify_boundaries(_two_plates(0.5, 0.0), _labels())
+    kinds = {r["kind"] for r in converged}
+    assert kinds == {"convergent"}, converged[:2]
+    assert all(r["style"] == "collision" for r in converged)
+    # одна океаническая -> субдукция
+    subd = classify_boundaries(_two_plates(0.5, 0.0, crust_a="oceanic"), _labels())
+    assert all(r["style"] == "subduction" for r in subd)
+    # A движется на запад (от B) -> дивергенция/спрединг
+    diverged = classify_boundaries(_two_plates(-0.5, 0.0), _labels())
+    assert {r["kind"] for r in diverged} == {"divergent"}, diverged[:2]
+    assert all(r["style"] == "spreading" for r in diverged)
+    # одинаковая скорость -> относительного движения нет -> трансформ
+    same = classify_boundaries(_two_plates(0.5, 0.5), _labels())
+    assert {r["kind"] for r in same} == {"transform"}, same[:2]
+    summary = boundary_summary(converged)
+    assert summary["kinds"].get("convergent") == len(converged)
+    assert summary["total"] == len(converged)
+    print("boundaries ok")
+
+
+
 if __name__ == "__main__":
     test_advance_moves_plates_but_keeps_count()
     test_steps_snapshots_and_resume()
     test_plate_history_export_is_valid_resource()
+    test_boundary_classification()

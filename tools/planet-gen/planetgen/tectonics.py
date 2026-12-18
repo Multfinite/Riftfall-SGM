@@ -37,8 +37,13 @@ def _rotate(v, axis, angle):
 
 def advance_plates(plates: list[Plate], dt_my: float, *, grid=(720, 360),
                    width: float = 360.0, height: float = 180.0,
-                   points_range: tuple[int, int] = (24, 160)) -> list[Plate]:
-    """Сдвинуть все плиты на `dt_my` млн лет и пересчитать их геометрию."""
+                   points_range: tuple[int, int] = (24, 160),
+                   labels_out: list | None = None) -> list[Plate]:
+    """Сдвинуть все плиты на `dt_my` млн лет и пересчитать их геометрию.
+
+    Если передан `labels_out`, в него копируется карта меток шага —
+    она нужна классификатору границ.
+    """
     count = len(plates)
     seeds = []
     for plate in plates:
@@ -53,6 +58,8 @@ def advance_plates(plates: list[Plate], dt_my: float, *, grid=(720, 360),
     radii = [plate.radius_deg for plate in plates]
     cols, rows = grid
     labels = _label_grid(seeds, weights, cols, rows, radii)
+    if labels_out is not None:
+        labels_out.extend(labels)
     areas = _areas(labels, count, width, height)
     areas = _rescue_small_plates(labels, seeds, radii, areas, count, width, height)
     cells = _cells_from_labels(labels, count, width, height)
@@ -70,11 +77,125 @@ def advance_plates(plates: list[Plate], dt_my: float, *, grid=(720, 360),
     return out
 
 
-def to_snapshot(plates: list[Plate], t_my: float, grid) -> dict:
-    return {
+def _labels_of(plates: list[Plate], grid, width: float, height: float):
+    """Карта меток текущего положения плит (для снимка t0)."""
+    seeds = [_unit_of(x, y, width, height) for x, y in (p.seed_point for p in plates)]
+    weights = [p.weight for p in plates]
+    radii = [p.radius_deg for p in plates]
+    return _label_grid(seeds, weights, grid[0], grid[1], radii)
+
+
+def classify_boundaries(plates: list[Plate], labels, *, width: float = 360.0,
+                        height: float = 180.0) -> list[dict]:
+    """Типы границ между соседними плитами по относительной скорости.
+
+    Скорость точки границы от вращения плиты: ``v = omega × r`` (ω в радианах за
+    млн лет). Нормаль границы направлена от плиты A к плите B, поэтому
+    положительная нормальная составляющая относительной скорости означает
+    сближение (конвергенция), отрицательная — расхождение (дивергенция),
+    а малая нормальная при большой касательной — трансформный сдвиг.
+
+    Для конвергенции уточняется вид: субдукция (хотя бы одна плита
+    океаническая), коллизия (обе континентальные); для дивергенции на
+    океанической коре это спрединг. Это классификация кинематики, НЕ модель
+    изъятия/создания коры.
+    """
+    if not labels or not labels[0]:
+        return []
+    rows, cols = len(labels), len(labels[0])
+    pairs: dict[tuple[int, int], dict] = {}
+    for j in range(rows):
+        lat = 90.0 - 180.0 * (j + 0.5) / rows
+        for i in range(cols):
+            a = int(labels[j][i])
+            for dj, di in ((0, 1), (1, 0)):
+                jj, ii = j + dj, (i + di) % cols
+                if jj >= rows:
+                    continue
+                b = int(labels[jj][ii])
+                if a == b:
+                    continue
+                lon = -180.0 + 360.0 * (i + 0.5) / cols
+                key = (min(a, b), max(a, b))
+                rec = pairs.setdefault(key, {"cells": 0, "lon": 0.0, "lat": 0.0})
+                rec["cells"] += 1
+                rec["lon"] += lon
+                rec["lat"] += lat
+    by_id = {int(p.plate_id): p for p in plates}
+    out = []
+    for (a, b), rec in sorted(pairs.items()):
+        if a not in by_id or b not in by_id:
+            continue
+        lon = rec["lon"] / rec["cells"]
+        lat = rec["lat"] / rec["cells"]
+        r = _unit_of(lon + 180.0, 90.0 - lat, width, height)
+        pa, pb = by_id[a], by_id[b]
+
+        def vel(plate):
+            axis = _unit_of(plate.pole_lon + 180.0, 90.0 - plate.pole_lat, width, height)
+            omega = math.radians(plate.omega_deg_my)
+            cross = (axis[1] * r[2] - axis[2] * r[1],
+                     axis[2] * r[0] - axis[0] * r[2],
+                     axis[0] * r[1] - axis[1] * r[0])
+            return tuple(omega * c for c in cross)
+
+        va, vb = vel(pa), vel(pb)
+        rel = tuple(x - y for x, y in zip(va, vb))
+        # нормаль: от A к B в касательной плоскости
+        ca = _unit_of(pa.seed_point[0], pa.seed_point[1], width, height)
+        cb = _unit_of(pb.seed_point[0], pb.seed_point[1], width, height)
+        d = tuple(y - x for x, y in zip(ca, cb))
+        dot = sum(x * y for x, y in zip(d, r))
+        n = tuple(x - dot * y for x, y in zip(d, r))
+        norm = math.sqrt(sum(x * x for x in n)) or 1.0
+        n = tuple(x / norm for x in n)
+        normal = sum(x * y for x, y in zip(rel, n))
+        total = math.sqrt(sum(x * x for x in rel))
+        tangential = math.sqrt(max(0.0, total * total - normal * normal))
+        if total < 1e-9:
+            kind = "transform"
+        elif abs(normal) >= 0.5 * total:
+            kind = "convergent" if normal > 0 else "divergent"
+        else:
+            kind = "transform"
+        style = None
+        if kind == "convergent":
+            if pa.crust == "continental" and pb.crust == "continental":
+                style = "collision"
+            else:
+                style = "subduction"
+        elif kind == "divergent":
+            style = "spreading"
+        out.append({
+            "plateA": a, "plateB": b, "kind": kind, "style": style,
+            "cells": rec["cells"], "lat": round(lat, 3), "lon": round(lon, 3),
+            "relativeDegMy": round(math.degrees(total), 6),
+            "normalDegMy": round(math.degrees(normal), 6),
+            "tangentialDegMy": round(math.degrees(tangential), 6),
+        })
+    return out
+
+
+def boundary_summary(boundaries: list[dict]) -> dict:
+    """Счёт по видам и стилям границ для отчёта/снимка."""
+    kinds: dict[str, int] = {}
+    styles: dict[str, int] = {}
+    cells: dict[str, int] = {}
+    for rec in boundaries:
+        kinds[rec["kind"]] = kinds.get(rec["kind"], 0) + 1
+        if rec.get("style"):
+            styles[rec["style"]] = styles.get(rec["style"], 0) + 1
+        cells[rec["kind"]] = cells.get(rec["kind"], 0) + int(rec["cells"])
+    return {"kinds": kinds, "styles": styles, "cells": cells, "total": len(boundaries)}
+
+
+def to_snapshot(plates: list[Plate], t_my: float, grid, boundaries=None) -> dict:
+    doc = {
         "schema": STEP_SCHEMA,
         "t_my": round(float(t_my), 6),
         "grid": [int(grid[0]), int(grid[1])],
+        "boundaries": boundaries or [],
+        "boundarySummary": boundary_summary(boundaries or []),
         "plates": [
             {
                 "plateId": int(p.plate_id),
@@ -93,6 +214,7 @@ def to_snapshot(plates: list[Plate], t_my: float, grid) -> dict:
             for p in plates
         ],
     }
+    return doc
 
 
 def from_snapshot(doc: dict) -> tuple[list[Plate], float]:
@@ -121,11 +243,13 @@ def snapshot_name(t_my: float) -> str:
     return f"tectonic-step-{int(round(t_my * 1000)):012d}.json"
 
 
-def save_snapshot(directory, plates: list[Plate], t_my: float, grid) -> str:
+def save_snapshot(directory, plates: list[Plate], t_my: float, grid,
+                  boundaries=None) -> str:
     out = Path(directory)
     out.mkdir(parents=True, exist_ok=True)
     path = out / snapshot_name(t_my)
-    path.write_text(json.dumps(to_snapshot(plates, t_my, grid), ensure_ascii=False) + "\n",
+    path.write_text(json.dumps(to_snapshot(plates, t_my, grid, boundaries),
+                               ensure_ascii=False) + "\n",
                     encoding="utf-8", newline="\n")
     return str(path)
 
@@ -165,18 +289,22 @@ def run_steps(plates: list[Plate], steps: int, dt_my: float, out_dir, *,
             plates, t_my, resumed_from = loaded
             if out is None:
                 out = Path(resume_dir)
+    bounds = classify_boundaries(plates, _labels_of(plates, grid, width, height),
+                                 width=width, height=height)
     if out is not None:
-        save_snapshot(out, plates, t_my, grid)
+        save_snapshot(out, plates, t_my, grid, boundaries=bounds)
 
     history_frames = []
     if export_history:
         history_frames.append(_history_frame(plates, t_my, width, height))
     for _ in range(steps):
+        labels: list = []
         plates = advance_plates(plates, dt_my, grid=grid, width=width, height=height,
-                                points_range=points_range)
+                                points_range=points_range, labels_out=labels)
         t_my = round(t_my + dt_my, 6)
+        bounds = classify_boundaries(plates, labels, width=width, height=height)
         if out is not None:
-            save_snapshot(out, plates, t_my, grid)
+            save_snapshot(out, plates, t_my, grid, boundaries=bounds)
         if export_history:
             history_frames.append(_history_frame(plates, t_my, width, height))
 
@@ -184,6 +312,7 @@ def run_steps(plates: list[Plate], steps: int, dt_my: float, out_dir, *,
         "status": "ok", "steps": steps, "stepMy": dt_my, "tMy": t_my,
         "resumedFrom": resumed_from, "dir": str(out) if out else None,
         "plateCount": len(plates),
+        "boundarySummary": boundary_summary(bounds),
     }
     if export_history and history_frames and out is not None:
         summary["history"] = export_plate_history(out / "plate-history", history_frames, world_id=world_id)
