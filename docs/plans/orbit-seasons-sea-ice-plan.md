@@ -94,6 +94,14 @@ source: "docs/design/orbit-seasons-sea-ice/README.md; docs/design/orbit-seasons-
 | X3b | mesh: D, belts, adjacency list, monthly wiring | `62303f5` |
 | X4 | Обновление docs (orbit-season.md, sea-ice.md, план §2a) | `0c7c7da` (контракты) |
 | X4b | `meta.orbit` из camelCase `planet.orbit/1` (state_export) | `0f26f6c` |
+| X5b | Закрытие 3 minor V07 (docs/comments, годовой E−P в mesh monthly ocean, fallback `ice_ocean_passes`) | `0553f56` |
+| A6 | Аудит верхнего уровня A6: остаточные условия A5 после X1–X5b | `1318f32` — PASS-WITH-CONDITIONS; 1440×720 polygon rc=0, wall-clock 1021.527 с, perf total 472.168 с (moisture 212.9 / ocean 95.3 / wind 8.8); currents 55 линий (warm 17 / cold 30 / neutral 8) |
+
+Остаточные условия после A6 (не блокеры уже смерженного кода, см. `docs/audits/A6-orbit-seaice-residuals-audit.md` §8):
+- числовой бюджет 1440 не зафиксирован: wall-clock 1021.527 с против perf total 472.168 с (разрыв — неотаймированные сезонно-ледовые проходы и CLI-стадии);
+- замеры grid 1440×720 и ice-off 1440 не сняты;
+- пиковый RSS 1440 не измерен;
+- абсолютный предохранитель `±200 °C` на экстремумах D-пути оставлен осознанно.
 
 Отложено осознанно (residual, зафиксировано в отчётах V06/F04/V06R/A5, вердикт A5 PASS-WITH-CONDITIONS):
 - физическое значение абсолютного предохранителя на экстремумах — `±SEASONAL_T_MONTH_ABS_LIMIT_C = ±200` °C (если применимо к модели);

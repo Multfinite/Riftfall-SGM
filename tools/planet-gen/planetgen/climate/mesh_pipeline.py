@@ -638,8 +638,7 @@ def run_pipeline_mesh(params, field, seed: int, rng_algorithm: str = "pcg32",
     if moisture_prepass_mode not in ("full", "fast", "skip"):
         moisture_prepass_mode = "full"
     transport_d = float(getattr(
-        params, "transport_d_w_m2_k",
-        1.1e13 / max(radius_m * radius_m, 1.0)))
+        params, "transport_d_w_m2_k", 3.0))
     transport_b = float(getattr(params, "transport_b_w_m2_k",
                                 _ebalance.B_CONSTANT))
     greenhouse_forcing = float(getattr(
