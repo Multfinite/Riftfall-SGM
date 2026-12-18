@@ -33,7 +33,7 @@ source: "docs/contracts/phenomenon-plugin-system.md [А]; tools/planet-gen/plane
 
 ## 2. Каталог landform-плагинов (процесс / форма)
 
-Единица каталога = плагин с манифестом (`ID`, `SPHERE=lithosphere/topography` или `surface` по контракту «Манифест плагина (новый)»; для форм рельефа канон: `lithosphere`/`topography`) [А]. Класс хранится как enum+`other` (расширяемо) [Г, по аналогии с Q6 geology].
+Единица каталога = плагин с манифестом (`ID`, `SPHERE=lithosphere`, домен `topography` в метаданных; контракт «Манифест плагина (новый)»: сфера `lithosphere`, поддомен `topography`) [А]. Класс хранится как enum+`other` (расширяемо) [Г, по аналогии с Q6 geology]. Канон именования: `sphere="lithosphere"`, `id prefix="topography.*"` (Q-LF5 resolved).
 
 | ID (предлож.) | Форма/процесс | Тип операции | База (существующее) | Фаза | Приоритет внедрения |
 | --- | --- | --- | --- | --- | --- |
@@ -102,7 +102,7 @@ Grid layout должен быть явным (`nodeGrid`/cell) как в geology
 
 ### 4.2 Enum `landform_class` (расширяемый)
 
-Коды enum согласованы с исследованием `docs/research/landforms-study.md` §5: `0=none`, `1=mountain`, `2=hill`, `3=plateau`, `4=basin`, `5=ridge`, `6=canyon`, `7=volcano`, `8=abyssal_hill`, … (расширяемо). Плюс булевы маски `is_mountain`, `is_volcano` и т.д. [И]. Значение `other` обязательно для расширяемости (аналогично Q6); коды для форм каталога без кода в исследовании (impact_crater, dune_field, …) назначаются при утверждении каталога [Г/И].
+Коды enum согласованы с исследованием `docs/research/landforms-study.md` §5 и утверждены владельцем (2026-12-18): `0=none`, `1=mountain`, `2=hill`, `3=plateau`, `4=basin`, `5=ridge`, `6=canyon`, `7=volcano`, `8=abyssal_hill`, `9=impact_crater`, `10=dune_field`, `11=mid_ocean_ridge`, `12=trench`, `13=rift`, `14=shelf` (расширяемо, новые коды — только через утверждение). Плюс булевы маски `is_mountain`, `is_volcano` и т.д. [И]. Значение `other` обязательно для расширяемости (аналогично Q6). Коды зафиксированы owner-approved (Q-LF1 закрыт).
 
 ### 4.3 Правило записи маски
 
@@ -113,7 +113,7 @@ Grid layout должен быть явным (`nodeGrid`/cell) как в geology
 ## 5. Регистрация и выполнение
 
 - Реестр по контракту phenomenon-plugin-system [А] («Registry»): фактический API `PhenomenonRegistry` (`tools/planet-gen/planetgen/phenomenon_plugins.py:54-102`) — `register(plugin) / get(id) / list(sphere, phase) / resolve_order() / validate_write_conflicts()`. `discover` и `run_phase` из контракта-описания отсутствуют в коде; выполнение фаз — через handlers (`init_state`/`step`) плагинов и `run_generation_plugins` [И].
-- Sphere: `lithosphere` (или `topography` подсфера — уточнить именование; в контракте пример `lithosphere/topography`) [А «Манифест плагина (новый)»]. Рекомендация: `sphere="lithosphere"`, `domain="topography"` в метаданных [Г].
+- Sphere: `lithosphere` (канон), domain=`topography` в метаданных, id prefix=`topography.*` [А «Манифест плагина (новый)»]. Рекомендация реализована: `sphere="lithosphere"`, `domain="topography"`, `id prefix="topography.*"` [Г]. Q-LF5 resolved.
 - Phases: `generation_initial` (обязательно), `simulation_tick` (опционально для эрозии/вулканического события — позже, не в P0).
 - Порядок: depends_on (`topography.height_base`/field готов) + topo-sort, tie-break по ID [А].
 - Provenance: id, version, sphere, phase, params, status, diagnostics, duration_ms, reads, writes [А].
@@ -180,11 +180,11 @@ native rf_plugin_* -> тот же adapter (kind=native)
 
 | # | Риск/вопрос | Метка | Митигация |
 | --- | --- | --- | --- |
-| Q-LF1 | исследование `docs/research/landforms-study.md` существует (L1); каталог сверен с ним; формы вне исследования (impact_crater, dune_field) — открыты | `[?]` | владелец утвердить коды/приоритеты для форм без кода в исследовании |
+| Q-LF1 | resolved: коды enum утверждены владельцем (2026-12-18): 0=none,1=mountain,2=hill,3=plateau,4=basin,5=ridge,6=canyon,7=volcano,8=abyssal_hill,9=impact_crater,10=dune_field,11=mid_ocean_ridge,12=trench,13=rift,14=shelf; расширяемо через утверждение | `[?]` | Q-LF1 закрыт (owner-approved); impact_crater/dune_field получили коды 9/10 |
 | Q-LF2 | Конфликт WRITES при нескольких height-плагинах/классификаторе | `[Г]` | height-плагины пишут только height_m по порядку; class — отдельный classifier; маска — merge-режим только явно |
 | Q-LF3 | Mesh terrain influence сейчас отсутствует | `[И]` | отдельная задача W-LF4; не ломать текущий mesh wind |
 | Q-LF4 | resolved: новые геополя (`topography.*`) — cell `[ny][nx]`; `elevation_m` — node `[ny+1][nx+1]` (G14) | `[И/А]` | layout зафиксирован в §4.1 |
-| Q-LF5 | Именование sphere (`lithosphere` vs `topography`) | `[А/Г]` | следовать контракту: sphere=`lithosphere`, id prefix `topography.*` |
+| Q-LF5 | resolved: именование sphere — `lithosphere` (канон), domain=`topography`, id prefix=`topography.*` | `[А/Г]` | зафиксировано (owner-approved 2026-12-18); двусмысленность снята |
 | Q-LF6 | Пороги slope/height для class | `[Г]` | параметры с дефолтами + provenance; калибровка после тестов |
 
 ## 11. Артефакты/изменения (планируемые, не в этом PR)

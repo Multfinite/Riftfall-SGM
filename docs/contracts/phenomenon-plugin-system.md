@@ -28,7 +28,7 @@ source: "Требование владельца 2026-12-09; существую�
 - Overrides: `plugin.<name>.<key>=value`.
 - Поведение: детерминированный порядок, ошибка плагина логируется, прогон не падает молча.
 
-Новый API расширяет его; старые relief-плагины работают через `ReliefPluginAdapter` (sphere=`lithosphere`, phase=`generation_initial`).
+Новый API расширяет его; старые relief-плагины работают через `from_legacy_relief_plugin` (фактический адаптер в `tools/planet-gen/planetgen/phenomenon_plugins.py`, sphere=`lithosphere`, phase=`generation_initial`, id=`lithosphere.relief.<name>`, READS/WRITES=`("relief.height",)`). API реестра (фактический): `register`, `get`, `list`, `resolve_order`, `validate_write_conflicts`; `discover`/`run_phase` в коде отсутствуют.
 
 ## Манифест плагина (новый)
 
