@@ -18,6 +18,9 @@ import math
 from dataclasses import dataclass, field
 
 
+POLAR_PLATE_MODES = frozenset({"must", "never", "random"})
+
+
 @dataclass
 class PlanetParams:
     """Полный набор параметров генерации планеты."""
@@ -28,10 +31,13 @@ class PlanetParams:
     plates_min: int = 67
     plates_max: int = 123
 
-    # Отдельные плиты-шапки на полюсах: зерно ставится точно в полюс, и
-    # ячейка на сфере получается круговой шапкой вокруг него.
-    plate_north_pole: bool = False
-    plate_south_pole: bool = False
+    # Плиты-шапки на полюсах: одно решение на ОБА полюса, три состояния [А]:
+    # "must"   - шапки обязательно на обоих полюсах;
+    # "never"  - шапок нет ни на одном полюсе;
+    # "random" - как сгенерируется по сиду (детерминированная жеребьёвка).
+    # Зерно шапки ставится точно в полюс, и ячейка на сфере получается
+    # круговой шапкой вокруг него.
+    polar_plates: str = "random"
 
     # Целевое число точек в контуре плиты. Пол — число углов ячейки: меньше
     # точек, чем углов, нельзя, иначе плита перестанет покрывать карту.
@@ -364,9 +370,10 @@ class PlanetParams:
             raise ValueError("точек в полигоне: минимум ≥ 3 и не больше максимума")
         if not 0.0 < self.plate_area_spread_min <= self.plate_area_spread_max:
             raise ValueError("разброс площадей задаётся положительным, минимум не больше максимума")
-        caps = int(self.plate_north_pole) + int(self.plate_south_pole)
-        if caps and self.plates_max < caps + 1:
-            raise ValueError("для плиты-шапки нужна хотя бы ещё одна плита на карту")
+        if self.polar_plates not in POLAR_PLATE_MODES:
+            raise ValueError(f"полюсные плиты: режим из {sorted(POLAR_PLATE_MODES)}")
+        if self.polar_plates == "must" and self.plates_min < 3:
+            raise ValueError("режим must: нужно минимум 3 плиты (две шапки и ещё одна)")
         if not 0.0 < self.land_fraction < 1.0:
             raise ValueError("доля суши должна быть между 0 и 1")
         if self.rotation_period_seconds <= 0:
@@ -595,8 +602,7 @@ class PlanetParams:
             "plates": {
                 "min": self.plates_min,
                 "max": self.plates_max,
-                "northPoleCap": self.plate_north_pole,
-                "southPoleCap": self.plate_south_pole,
+                "polarPlates": self.polar_plates,
             },
             "platePoints": {
                 "min": self.plate_points_min,

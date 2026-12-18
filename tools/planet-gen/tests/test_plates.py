@@ -148,7 +148,7 @@ def main() -> int:
     check("сферические площади нормированы на карту",
           abs(spherical_total - 1.0) < 5e-3, f"отношение {spherical_total:.6f}")
 
-    caps = build_plates(seed, WIDTH, HEIGHT, 12, north_pole=True, south_pole=True,
+    caps = build_plates(seed, WIDTH, HEIGHT, 12, polar_plates="must",
                         cap_crust=("land", "water"), grid=(180, 90))
     poles = [plate.seed_point for plate in caps]
     check("плита северного полюса стоит в полюсе",

@@ -16,6 +16,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field
 
+from .params import POLAR_PLATE_MODES
 from .rng import DEFAULT_ALGORITHM, create
 
 CRUST_TYPES = ("continental", "oceanic", "mixed")
@@ -91,8 +92,7 @@ def build_plates(
     radius_range: tuple[float, float] = (6.0, 24.0),
     radius_weight: float = 1.0,
     grid: tuple[int, int] = (720, 360),
-    north_pole: bool = False,
-    south_pole: bool = False,
+    polar_plates: str = "random",
     cap_min_plates: int = 2,
     crust_bonus: float = 0.03,
     cap_crust: tuple[str, str] = ("land", "land"),
@@ -113,11 +113,20 @@ def build_plates(
     low, high = (count, count) if isinstance(count, int) else (count[0], count[1])
     plate_count = max(1, rng.randint(low, high))
 
+    # Одно решение на оба полюса [А]: must - обе шапки, never - ни одной,
+    # random - жеребьёвка по сиду (детерминированная).
     cap_signs: list[int] = []
-    if north_pole and plate_count >= cap_min_plates:
-        cap_signs.append(+1)
-    if south_pole and plate_count > len(cap_signs) + 1:
-        cap_signs.append(-1)
+    if polar_plates not in POLAR_PLATE_MODES:
+        raise ValueError(f"polar_plates must be one of {sorted(POLAR_PLATE_MODES)}, got {polar_plates!r}")
+    if polar_plates == "must":
+        if plate_count < cap_min_plates + 1:
+            raise ValueError("polar_plates=must needs at least 3 plates (two caps plus one)")
+        cap_signs = [+1, -1]
+    elif polar_plates == "random":
+        if plate_count >= cap_min_plates and rng.uniform_range(0.0, 1.0) < 0.5:
+            cap_signs.append(+1)
+        if plate_count > len(cap_signs) + 1 and rng.uniform_range(0.0, 1.0) < 0.5:
+            cap_signs.append(-1)
     cap_index = set(range(len(cap_signs)))
 
     # --- радиусы: сначала шапки, затем остальные из диапазона -----------------

@@ -1569,10 +1569,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--plate-area-spread", type=float, nargs=2, default=[0.1, 10.0],
                         metavar=("MIN", "MAX"),
                         help="разброс площадей плит: 1 1 — все равны")
-    parser.add_argument("--plate-north-pole", action="store_true",
-                        help="отдельная плита-шапка на северном полюсе")
-    parser.add_argument("--plate-south-pole", action="store_true",
-                        help="отдельная плита-шапка на южном полюсе")
+    parser.add_argument("--polar-plates", choices=["must", "never", "random"], default="random",
+                        help="плиты-шапки на полюсах: must - обе, never - ни одной, "
+                             "random - по сиду (один режим на оба полюса)")
     parser.add_argument("--omega", type=float, nargs=2, default=[0.05, 0.60],
                         metavar=("MIN", "MAX"), help="диапазон скоростей плит, °/Myr")
     parser.add_argument("--omega-explicit", type=float, nargs="+", default=[],
@@ -1690,8 +1689,7 @@ def main(argv: list[str] | None = None) -> int:
         plate_points_max=args.plate_points[1],
         plate_area_spread_min=args.plate_area_spread[0],
         plate_area_spread_max=args.plate_area_spread[1],
-        plate_north_pole=args.plate_north_pole,
-        plate_south_pole=args.plate_south_pole,
+        polar_plates=args.polar_plates,
         omega_min=args.omega[0],
         omega_max=args.omega[1],
         omega_explicit=list(args.omega_explicit),
