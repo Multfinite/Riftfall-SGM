@@ -801,6 +801,7 @@ def build_t0_state(*, seed: int, epoch: str, params: Any, field: list[list[float
     sea_ice = None
     sea_ice_proxy = True
     ice_bridge_mask = None
+    flow_mask = None
     ice_source = climate.get("ice") if isinstance(climate.get("ice"), dict) else None
     if ice_source is not None and _nonempty(ice_source.get("ice_fraction_annual")) is not None:
         ice_frac = _ice_grid(ice_source.get("ice_fraction_annual"), dtype=np.float32, name="ice.ice_fraction_annual")
@@ -810,6 +811,9 @@ def build_t0_state(*, seed: int, epoch: str, params: Any, field: list[list[float
         if _nonempty(ice_source.get("ice_bridge_mask_annual")) is not None:
             ice_bridge = _ice_grid(ice_source.get("ice_bridge_mask_annual"), dtype=np.uint8, name="ice.ice_bridge_mask_annual")
             ice_bridge_mask = (np.asarray(ice_bridge) > 0).astype(np.uint8)
+        if _nonempty(ice_source.get("flow_mask_annual")) is not None:
+            flow = _ice_grid(ice_source.get("flow_mask_annual"), dtype=np.uint8, name="ice.flow_mask_annual")
+            flow_mask = (np.asarray(flow) > 0).astype(np.uint8)
 
     snow_swe = None
     # MVP proxies (explicitly marked as proxy in metadata): derive from annual T.
@@ -894,6 +898,9 @@ def build_t0_state(*, seed: int, epoch: str, params: Any, field: list[list[float
                 **({
                     "cryosphere.ice_bridge_mask": {"kind": "mask", "units": "1", "data": _ice_data(ice_bridge_mask), "proxy": False, "source": "generated"}
                 } if ice_bridge_mask is not None else {}),
+                **({
+                    "cryosphere.flow_mask": {"kind": "mask", "units": "1", "data": _ice_data(flow_mask), "proxy": False, "source": "generated"}
+                } if flow_mask is not None else {}),
                 "cryosphere.snow_swe_m": {"kind": "scalar", "units": "m", "data": _f32_grid(snow_swe) if snow_swe is not None else [], "proxy": True},
                 "hydrology.soil_moisture_m": {"kind": "scalar", "units": "m", "data": _f32_grid(soil) if soil is not None else [], "proxy": True},
             },

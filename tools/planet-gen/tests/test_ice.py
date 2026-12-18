@@ -231,6 +231,66 @@ def test_input_validation():
     expect_value_error("cfg wrong type", sea_ice_fields, np.zeros((12, 2)), water, object())
 
 
+def test_bridge_connectivity_adjacency():
+    cfg = SeaIceConfig()
+    # 2D grid: chain across middle row touches land on both sides -> bridge
+    ny, nx = 3, 3
+    water = np.ones((ny, nx), dtype=bool)
+    water[:, 0] = False
+    water[:, -1] = False
+    frac = np.zeros((ny, nx)); thick = np.zeros((ny, nx))
+    for c in range(1, nx - 1):
+        frac[1, c] = 1.0; thick[1, c] = 1.0
+    m = ice_bridge_mask(frac, thick, water, cfg, adjacency="grid4")
+    check("grid4: chain is bridge", int(m.sum()) == (nx - 2), str(m))
+
+    # isolated fast-ice in open water -> not bridge
+    water2 = np.ones((3, 3), dtype=bool)
+    frac2 = np.zeros((3, 3)); thick2 = np.zeros((3, 3))
+    frac2[1, 1] = 1.0; thick2[1, 1] = 1.0
+    m2 = ice_bridge_mask(frac2, thick2, water2, cfg, adjacency="grid4")
+    check("grid4: isolated not bridge", int(m2.sum()) == 0, str(m2))
+
+    # touch one side only -> not bridge
+    water3 = np.ones((3, 3), dtype=bool)
+    water3[:, 0] = False
+    frac3 = np.zeros((3, 3)); thick3 = np.zeros((3, 3))
+    frac3[1, 1] = 1.0; thick3[1, 1] = 1.0
+    m3 = ice_bridge_mask(frac3, thick3, water3, cfg, adjacency="grid4")
+    check("grid4: one side not bridge", int(m3.sum()) == 0, str(m3))
+
+    # no adjacency keeps old per-cell behaviour
+    m0 = ice_bridge_mask(frac, thick, water, cfg)
+    check("no adjacency old behaviour", int(m0.sum()) == (nx - 2), str(m0))
+
+    # 1D list adjacency
+    adj = [[1], [0, 2], [1]]
+    w1 = np.array([False, True, False], dtype=bool)
+    f1 = np.array([0.0, 1.0, 0.0]); h1 = np.array([0.0, 1.0, 0.0])
+    m1 = ice_bridge_mask(f1, h1, w1, cfg, adjacency=adj)
+    check("1D adjacency bridge", np.array_equal(m1, np.array([0, 1, 0], dtype=np.uint8)), str(m1))
+
+    w2 = np.array([False, True, True], dtype=bool)
+    f2 = np.array([0.0, 1.0, 1.0]); h2 = np.array([0.0, 1.0, 1.0])
+    m2b = ice_bridge_mask(f2, h2, w2, cfg, adjacency=adj)
+    check("1D adjacency one side not bridge", np.array_equal(m2b, np.array([0, 0, 0], dtype=np.uint8)), str(m2b))
+
+    # sea_ice_fields with adjacency
+    is_water_g = np.ones((3, 3), dtype=bool)
+    t = np.full((12, 3, 3), -10.0)
+    out = sea_ice_fields(t, is_water_g, cfg, adjacency="grid4")
+    check("sea_ice_fields adjacency returns flow_mask", out["flow_mask_annual"].shape == (3, 3))
+    out2 = sea_ice_fields(t, is_water_g, cfg)
+    # determinism with adjacency
+    out3 = sea_ice_fields(t, is_water_g, cfg, adjacency="grid4")
+    check("adjacency determinism", all(np.array_equal(out[k], out3[k]) for k in out), "mismatch")
+
+    # grid_adjacency helper
+    from planetgen.climate.ice import grid_adjacency
+    g = grid_adjacency((2, 2))
+    check("grid_adjacency length", len(g) == 4, str(len(g)))
+
+
 def main():
     test_config_validation_and_from_params()
     test_cold_growth_and_bridge()
@@ -241,6 +301,7 @@ def main():
     test_ice_bridge_mask_function()
     test_inputs_not_mutated_and_determinism()
     test_input_validation()
+    test_bridge_connectivity_adjacency()
     if FAILURES:
         print(f"ICE TESTS FAILED: {FAILURES}")
         raise SystemExit(1)

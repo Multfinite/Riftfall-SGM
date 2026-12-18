@@ -203,6 +203,46 @@ def main() -> int:
     check("annual None: unavailable", field_export._is_unavailable(ctx_nf, "ice.sea_ice_fraction"))
     check("annual None: ready False", not field_export._field_is_ready(ctx_nf, "ice.sea_ice_fraction"))
 
+    # --- flow_mask annual/monthly ---
+    check("registry: ice.flow_mask in annual selection", "ice.flow_mask" in annual_ids)
+    check("registry: ice.flow_mask in all selection", "ice.flow_mask" in all_ids)
+    e_flow = field_export.registry_entry("ice.flow_mask")
+    check("registry_entry ice.flow_mask: kind scalar", e_flow.get("kind") == "scalar", str(e_flow))
+    check("registry_entry ice.flow_mask: source ICE", e_flow.get("source") == "ICE", str(e_flow))
+    check("registry_entry ice.flow_mask: scope always", e_flow.get("scope") == "always", str(e_flow))
+    check("registry_entry ice.flow_mask: units code/1", e_flow.get("units") in ("code", "1"), str(e_flow))
+
+    flow_monthly_ids = [f"ice.flow_mask.month.{m}" for m in range(1, 13)]
+    for fid in flow_monthly_ids:
+        check(f"registry: {fid} in all selection", fid in all_ids)
+        e = field_export.registry_entry(fid)
+        check(f"registry_entry {fid}: scope months", e.get("scope") == "months", str(e))
+        check(f"registry_entry {fid}: units code/1", e.get("units") in ("code", "1"), str(e))
+
+    climate_flow = make_climate(nx, ny, with_ice=True)
+    climate_flow["ice"]["flow_mask_annual"] = np.ones((ny, nx), dtype=np.uint8)
+    climate_flow["ice"]["flow_mask_month"] = np.array(
+        [np.full((ny, nx), 1 if (m % 2 == 0) else 0, dtype=np.uint8) for m in range(12)]
+    )
+    ctx_flow = field_export.FieldContext(climate_flow, params, None, 0x5EED, rng_algorithm="pcg32")
+    doc_flow = field_export.build_field_document(ctx_flow, "ice.flow_mask")
+    rows = doc_flow["data"]["v"]
+    flat = [float(v) for r in rows for v in r]
+    check("annual flow_mask: value 1", all(abs(v - 1.0) < 1e-6 for v in flat))
+    doc_f1 = field_export.build_field_document(ctx_flow, "ice.flow_mask.month.1")
+    rows = doc_f1["data"]["v"]
+    flat = [float(v) for r in rows for v in r]
+    check("month.1 flow_mask: value 1", all(abs(v - 1.0) < 1e-6 for v in flat))
+    doc_f2 = field_export.build_field_document(ctx_flow, "ice.flow_mask.month.2")
+    rows = doc_f2["data"]["v"]
+    flat = [float(v) for r in rows for v in r]
+    check("month.2 flow_mask: value 0", all(abs(v - 0.0) < 1e-6 for v in flat))
+
+    # fallback without ice includes flow_mask
+    for fid in ("ice.flow_mask", "ice.flow_mask.month.1"):
+        check(f"ready False without ice: {fid}", not field_export._field_is_ready(ctx_no, fid))
+        check(f"unavailable without ice: {fid}", field_export._is_unavailable(ctx_no, fid))
+
     # --- old fields smoke (registry unchanged includes known ids) ---
     check("smoke: temperature.annual in annual", "temperature.annual" in annual_ids)
     check("smoke: wind.annual in annual", "wind.annual" in annual_ids)

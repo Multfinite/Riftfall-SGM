@@ -68,9 +68,16 @@ def main() -> int:
         [1, 1, 0, 0, 0, 0, 0, 0],
         [0, 0, 0, 0, 0, 0, 0, 0],
     ], dtype=np.uint8)
+    flow = np.array([
+        [1, 1, 0, 0, 0, 1, 1, 1],
+        [1, 0, 0, 0, 0, 0, 1, 1],
+        [0, 0, 0, 0, 0, 0, 0, 1],
+        [1, 1, 1, 0, 0, 1, 1, 1],
+    ], dtype=np.uint8)
     climate["ice"] = {
         "ice_fraction_annual": ice_frac,
         "ice_bridge_mask_annual": bridge,
+        "flow_mask_annual": flow,
     }
     state = _build_state(climate)
     init = state["layers"]["initial"]
@@ -91,6 +98,15 @@ def main() -> int:
     failures += check("ice present: bridge mask units", bridge_field.get("units") == "1", bridge_field.get("units"))
     failures += check("ice present: bridge mask not proxy", bridge_field.get("proxy") is False, bridge_field.get("proxy"))
     failures += check("ice present: bridge mask grid shape", bridge_data.shape == bridge.shape, bridge_data.shape)
+
+    flow_field = init.get("cryosphere.flow_mask")
+    failures += check("ice present: flow mask exists", isinstance(flow_field, dict), flow_field)
+    flow_data = np.asarray(flow_field.get("data"), dtype=np.uint8)
+    failures += check("ice present: flow mask equals annual mask uint8", np.array_equal(flow_data, flow.astype(np.uint8)), flow_data.dtype)
+    failures += check("ice present: flow mask kind mask/scalar", flow_field.get("kind") in ("mask", "scalar"), flow_field.get("kind"))
+    failures += check("ice present: flow mask units", flow_field.get("units") == "1", flow_field.get("units"))
+    failures += check("ice present: flow mask not proxy", flow_field.get("proxy") is False, flow_field.get("proxy"))
+    failures += check("ice present: flow mask grid shape", flow_data.shape == flow.shape, flow_data.shape)
 
     # meta/grid not broken
     failures += check("meta schema", state.get("schema") == "planet.state/1", state.get("schema"))
