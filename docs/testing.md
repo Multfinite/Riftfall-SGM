@@ -123,6 +123,21 @@ python -m planetgen.climate.point --export Q:\Temp\Multfinite\riftfall_export_14
 Полигональные слои климата обрезаны по суше; для океана/морей ответ даёт
 `maps/climate/climate-points.json` (см. docs/contracts/climate-map-format.md).
 
+## Служба импорта дельт (delta_watch)
+
+Наблюдатель можно поставить как постоянную задачу Windows (журналы
+`deltas/*.jsonl` сервиса -> PostgreSQL):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/install_delta_watch_task.ps1 `
+  -DataDir <dataDir SGM> -Dsn '<DSN>' `
+  -PythonExe 'E:\Sessions\service_sim_topology\venv-sgm\Scripts\python.exe'
+Start-ScheduledTask -TaskName 'Riftfall-SGM-DeltaWatch'
+```
+
+Задача стартует при загрузке, перезапускается при сбое; водяной знак и
+`deltaId` делают повторный проход идемпотентным.
+
 ## C++ сервис
 
 Сборка и тесты — на машине с MSVC (`scripts/build_env.ps1`):
