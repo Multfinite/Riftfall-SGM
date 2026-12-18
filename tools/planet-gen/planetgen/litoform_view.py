@@ -230,7 +230,7 @@ def _arrow_segments(x0, y0, x1, y1, w):
 
 def _hsl(code):
     hue = (int(code) * 47) % 360
-    return f"hsl({hue} 70% 55%)"
+    return f"hsl({hue}, 70%, 55%)"
 
 
 def _relief_color(h):
@@ -348,7 +348,7 @@ def render_svg(state, out_path, *, title="Карты планеты", dt_my=1.0)
 
         def age_color(v, gmax=gmax):
             t = min(1.0, max(0.0, (float(v) / 31_557_600_000_000_000) / gmax))
-            return f"hsl({int(240 - 240 * t)} 75% 55%)"
+            return f"hsl({int(240 - 240 * t)}, 75%, 55%)"
 
         levels = [gmax * 31_557_600_000_000_000 * k / 8.0 for k in range(9)]
         panels.append({"key": "age", "title": f"Возраст коры (макс. {gmax:.2f} Ga) — изохроны",
