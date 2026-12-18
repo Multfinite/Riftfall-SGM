@@ -184,6 +184,80 @@ def main() -> int:
         loaded = json.loads(p.read_text(encoding="utf-8"))
         failures += check("json roundtrip with ice", loaded["layers"]["initial"]["cryosphere.ice_bridge_mask"]["kind"] == "mask")
 
+    # 7) meta.orbit reflects camelCase planet.orbit/1 payload
+    boundaries = [i * 365.2422 / 12.0 for i in range(13)]
+    weights = [1.0 / 12.0] * 12
+    orbit_payload = {
+        "eccentricity": 0.0167,
+        "obliquityDeg": 23.44,
+        "perihelionLongitudeDeg": 283,
+        "periodDays": 365.2422,
+        "solarConstantWm2": 1361.0,
+        "months": 12,
+        "monthBoundariesDays": np.asarray(boundaries, dtype=np.float64),
+        "monthWeights": np.asarray(weights, dtype=np.float64),
+        "timeWeighted": True,
+    }
+    climate_o = _base_climate()
+    climate_o["orbit"] = dict(orbit_payload)
+    state_o = _build_state(climate_o)
+    meta_o = state_o.get("meta", {})
+    failures += check("orbit: meta['orbit'] present", "orbit" in meta_o, meta_o.get("orbit"))
+    mo = meta_o.get("orbit", {})
+    failures += check("orbit: schema", mo.get("schema") == "planet.orbit/1", mo.get("schema"))
+    failures += check("orbit: eccentricity", abs(float(mo.get("eccentricity")) - 0.0167) < 1e-12, mo.get("eccentricity"))
+    failures += check("orbit: obliquityDeg", abs(float(mo.get("obliquityDeg")) - 23.44) < 1e-12, mo.get("obliquityDeg"))
+    failures += check("orbit: perihelionLongitudeDeg", abs(float(mo.get("perihelionLongitudeDeg")) - 283.0) < 1e-12, mo.get("perihelionLongitudeDeg"))
+    failures += check("orbit: periodDays", abs(float(mo.get("periodDays")) - 365.2422) < 1e-12, mo.get("periodDays"))
+    failures += check("orbit: solarConstantWm2", abs(float(mo.get("solarConstantWm2")) - 1361.0) < 1e-12, mo.get("solarConstantWm2"))
+    failures += check("orbit: months is int 12", type(mo.get("months")) is int and mo.get("months") == 12, mo.get("months"))
+    mb = mo.get("monthBoundariesDays")
+    mw = mo.get("monthWeights")
+    failures += check("orbit: monthBoundariesDays list of numbers", isinstance(mb, list) and len(mb) == 13 and all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in mb), type(mb))
+    failures += check("orbit: monthWeights list of numbers", isinstance(mw, list) and len(mw) == 12 and all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in mw), type(mw))
+    failures += check("orbit: monthBoundariesDays values", all(abs(float(mb[i]) - boundaries[i]) < 1e-9 for i in range(13)), mb)
+    failures += check("orbit: monthWeights values", all(abs(float(mw[i]) - weights[i]) < 1e-12 for i in range(12)), mw)
+    failures += check("orbit: timeWeighted bool True", mo.get("timeWeighted") is True, mo.get("timeWeighted"))
+    # input not mutated
+    failures += check("orbit: input payload not mutated", orbit_payload["monthBoundariesDays"] is not mb, None)
+
+    # 8) snake_case fallback works
+    orbit_snake = {
+        "eccentricity": 0.0167,
+        "obliquity_deg": 23.44,
+        "perihelion_longitude_deg": 283,
+        "period_days": 365.2422,
+        "s0_wm2": 1361.0,
+    }
+    climate_s = _base_climate()
+    climate_s["orbit"] = dict(orbit_snake)
+    state_s = _build_state(climate_s)
+    ms = state_s.get("meta", {}).get("orbit", {})
+    failures += check("snake fallback: present", "orbit" in state_s.get("meta", {}), None)
+    failures += check("snake fallback: eccentricity", abs(float(ms.get("eccentricity")) - 0.0167) < 1e-12, ms.get("eccentricity"))
+    failures += check("snake fallback: obliquityDeg", abs(float(ms.get("obliquityDeg")) - 23.44) < 1e-12, ms.get("obliquityDeg"))
+    failures += check("snake fallback: perihelionLongitudeDeg", abs(float(ms.get("perihelionLongitudeDeg")) - 283.0) < 1e-12, ms.get("perihelionLongitudeDeg"))
+    failures += check("snake fallback: periodDays", abs(float(ms.get("periodDays")) - 365.2422) < 1e-12, ms.get("periodDays"))
+    failures += check("snake fallback: solarConstantWm2", abs(float(ms.get("solarConstantWm2")) - 1361.0) < 1e-12, ms.get("solarConstantWm2"))
+
+    # 9) without orbit -> meta['orbit'] absent
+    climate_no = _base_climate()
+    state_no = _build_state(climate_no)
+    failures += check("no orbit: meta['orbit'] absent", "orbit" not in state_no.get("meta", {}), state_no.get("meta", {}).get("orbit"))
+
+    # 10) JSON roundtrip with orbit
+    climate_j = _base_climate()
+    climate_j["orbit"] = dict(orbit_payload)
+    state_j = _build_state(climate_j)
+    with tempfile.TemporaryDirectory() as td:
+        p = Path(td) / "state.t000000.json"
+        write_t0_state(p, state_j)
+        loaded = json.loads(p.read_text(encoding="utf-8"))
+        lo = loaded.get("meta", {}).get("orbit", {})
+        failures += check("json roundtrip orbit present", isinstance(lo, dict) and lo.get("schema") == "planet.orbit/1", lo)
+        failures += check("json roundtrip orbit eccentricity", abs(float(lo.get("eccentricity")) - 0.0167) < 1e-12, lo.get("eccentricity"))
+        failures += check("json roundtrip monthBoundariesDays numbers", isinstance(lo.get("monthBoundariesDays"), list) and all(isinstance(x, (int, float)) for x in lo.get("monthBoundariesDays", [])), lo.get("monthBoundariesDays"))
+
     print(f"\nИтог: {'все прошло' if failures == 0 else f'провалов {failures}'}")
     return 0 if failures == 0 else 1
 

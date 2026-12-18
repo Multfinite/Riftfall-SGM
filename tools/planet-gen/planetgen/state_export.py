@@ -866,16 +866,47 @@ def build_t0_state(*, seed: int, epoch: str, params: Any, field: list[list[float
             "pipelineVersion": str(climate.get("version")),
         }
     # V06/m6: экспортируем orbit-диагностику в meta, если pipeline её вычислил.
+    # Контракт planet.orbit/1 использует camelCase-ключи; старые payload могли
+    # содержать snake_case (period_days/obliquity_deg/perihelion_longitude_deg/
+    # s0_wm2) — читаем их как fallback. Отсутствующие ключи не подставляем нулями.
     orbit = climate.get("orbit") if isinstance(climate, dict) else None
     if isinstance(orbit, dict):
-        meta["orbit"] = {
-            "schema": "planet.orbit/1",
-            "period_days": float(orbit.get("period_days", 0.0)),
-            "eccentricity": float(orbit.get("eccentricity", 0.0)),
-            "obliquity_deg": float(orbit.get("obliquity_deg", 0.0)),
-            "perihelion_longitude_deg": float(orbit.get("perihelion_longitude_deg", 0.0)),
-            "s0_wm2": float(orbit.get("s0_wm2", 0.0)),
+        orbit_meta = {"schema": "planet.orbit/1"}
+        # camelCase-ключи контракта planet.orbit/1.
+        camel_keys = ("eccentricity", "obliquityDeg", "perihelionLongitudeDeg",
+                      "periodDays", "solarConstantWm2", "months",
+                      "monthBoundariesDays", "monthWeights", "timeWeighted")
+        # fallback: прежние snake_case -> camelCase.
+        snake_fallback = {
+            "obliquityDeg": "obliquity_deg",
+            "perihelionLongitudeDeg": "perihelion_longitude_deg",
+            "periodDays": "period_days",
+            "solarConstantWm2": "s0_wm2",
         }
+        for key in camel_keys:
+            if key in orbit:
+                raw = orbit.get(key)
+            elif key in snake_fallback and snake_fallback[key] in orbit:
+                raw = orbit.get(snake_fallback[key])
+            else:
+                continue
+            if key in ("monthBoundariesDays", "monthWeights"):
+                if raw is None:
+                    continue
+                orbit_meta[key] = [float(x) for x in (list(raw) if not isinstance(raw, (str, bytes)) else [raw])]
+            elif key == "months":
+                if raw is None:
+                    continue
+                orbit_meta[key] = int(raw)
+            elif key == "timeWeighted":
+                if raw is None:
+                    continue
+                orbit_meta[key] = bool(raw)
+            else:
+                if raw is None:
+                    continue
+                orbit_meta[key] = float(raw)
+        meta["orbit"] = orbit_meta
     state = {
         "schema": SCHEMA,
         "meta": meta,
