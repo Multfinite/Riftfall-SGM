@@ -438,6 +438,187 @@ def _geo_field(*, kind: str, units: str, data: Any, tier: str, **extra: Any) -> 
     return obj
 
 
+# --- литосферные особенности (litoform): маски из геовходов GEN -----------------
+
+def _mix2(x, y, salt: int = 0):
+    """Детерминированный целочисленный хэш координат (векторно, numpy)."""
+    x = np.asarray(x, dtype=np.int64)
+    y = np.asarray(y, dtype=np.int64)
+    h = (x * np.int64(0x9E3779B1)) ^ (y * np.int64(0x85EBCA77)) ^ np.int64(salt * 0xC2B2AE3D)
+    h = h & np.int64(0xFFFFFFFF)
+    h = h ^ (h >> np.int64(15))
+    h = (h * np.int64(0x2545F491)) & np.int64(0xFFFFFFFF)
+    h = h ^ (h >> np.int64(13))
+    return h
+
+
+def _shift2(a, dj: int, di: int):
+    """Сдвиг сетки с замыканием по долготе и зажимом по широте."""
+    out = np.roll(a, di, axis=1)
+    if dj == 1:
+        out = np.vstack([out[1:], out[-1:]])
+    elif dj == -1:
+        out = np.vstack([out[:1], out[:-1]])
+    return out
+
+
+def _neighbour_any(mask):
+    out = np.zeros_like(mask, dtype=bool)
+    for dj, di in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+        out |= _shift2(mask, dj, di)
+    return out
+
+
+def _unit_ll(lat: float, lon: float):
+    la, lo = math.radians(lat), math.radians(lon)
+    return (math.cos(la) * math.cos(lo), math.cos(la) * math.sin(lo), math.sin(la))
+
+
+def _rotate_unit(v, axis, angle: float):
+    ax, ay, az = axis
+    cross = (ay * v[2] - az * v[1], az * v[0] - ax * v[2], ax * v[1] - ay * v[0])
+    dot = ax * v[0] + ay * v[1] + az * v[2]
+    c, sn = math.cos(angle), math.sin(angle)
+    return (v[0] * c + cross[0] * sn + ax * dot * (1 - c),
+            v[1] * c + cross[1] * sn + ay * dot * (1 - c),
+            v[2] * c + cross[2] * sn + az * dot * (1 - c))
+
+
+def _cell_of_unit(v, ny: int, nx: int):
+    lat = math.degrees(math.asin(max(-1.0, min(1.0, v[2]))))
+    lon = math.degrees(math.atan2(v[1], v[0]))
+    j = min(ny - 1, max(0, int((90.0 - lat) / 180.0 * ny)))
+    i = min(nx - 1, max(0, int(((lon + 180.0) % 360.0) / 360.0 * nx)))
+    return j, i
+
+
+def _lithosphere_features(ny: int, nx: int, real: dict, water: Any = None) -> dict:
+    """Маски литосферных особенностей (litoform) из геовходов GEN.
+
+    Все маски — cell `[ny][nx]`, uint8, 0 = нет особенности. Источники:
+    plate_id/crust_type/province_type/boundary_type и таблица плит (полюса
+    Эйлера для хот-спот треков). Отсутствующие входы дают пустую маску, а не
+    ошибку: набор особенностей аддитивен к прежнему каркасу.
+    """
+    def arr(key):
+        value = real.get(key)
+        if value is None:
+            return None
+        a = np.asarray(value)
+        return a if a.shape == (ny, nx) else None
+
+    plate = arr("plate_id")
+    crust = arr("crust_type")
+    prov = arr("province_type")
+    bound = arr("boundary_type")
+    if bound is None:
+        bound = np.zeros((ny, nx), dtype=np.uint8)
+    if crust is None:
+        crust = np.full((ny, nx), 1, dtype=np.uint8)
+    water_a = None
+    if water is not None:
+        w = np.asarray(water)
+        if w.shape == (ny, nx):
+            water_a = w
+    poles: dict[int, tuple[float, float, float]] = {}
+    for rec in real.get("plates_table") or []:
+        try:
+            poles[int(rec["plateId"])] = (float(rec.get("poleLat", 0.0)),
+                                         float(rec.get("poleLon", 0.0)),
+                                         float(rec.get("omegaDegMy", 0.0)))
+        except (KeyError, TypeError, ValueError):
+            continue
+
+    zeros = np.zeros((ny, nx), dtype=np.uint8)
+    jj, ii = np.mgrid[0:ny, 0:nx]
+    continental = crust == CRUST_TYPE_NAMES.index("continental")
+    oceanic = crust == CRUST_TYPE_NAMES.index("oceanic")
+    subduction = bound == BOUNDARY_TYPE_NAMES.index("subduction")
+    collision = bound == BOUNDARY_TYPE_NAMES.index("collision")
+    divergent = bound == BOUNDARY_TYPE_NAMES.index("divergent")
+    convergent = np.isin(bound, (BOUNDARY_TYPE_NAMES.index("convergent"),
+                                 BOUNDARY_TYPE_NAMES.index("subduction"),
+                                 BOUNDARY_TYPE_NAMES.index("collision")))
+    out: dict[str, np.ndarray] = {}
+
+    # контур зоны субдукции и дуга на перекрывающем краю
+    out["slab_edge"] = (subduction & _neighbour_any(~subduction)).astype(np.uint8)
+    out["island_arc_id"] = ((~subduction) & continental & _neighbour_any(subduction)).astype(np.uint8)
+    # офсет океанической коры у коллизии (обдукция как прокси)
+    out["ophiolite_id"] = (oceanic & _neighbour_any(collision)).astype(np.uint8)
+    # подводная продолженная континентальная кора (шельф)
+    out["extended_continental_crust"] = (
+        (continental & (water_a > 0)).astype(np.uint8) if water_a is not None else zeros.copy())
+    # асейсмический хребет = дивергентная граница
+    out["aseismic_ridge"] = divergent.astype(np.uint8)
+    # граница террейнов: провинция terrane и островные дуги (дуга — тоже террейн)
+    terrane = (prov == PROVINCE_TYPE_NAMES.index("terrane")) if prov is not None \
+        else np.zeros((ny, nx), dtype=bool)
+    terrane = terrane | (out["island_arc_id"] > 0)
+    out["terrane_boundary"] = (terrane & _neighbour_any(~terrane)).astype(np.uint8)
+
+    # вулканы: детерминированная выборка на конвергентных границах
+    roll = np.abs(_mix2(ii, jj, 7)) % 100
+    volc = convergent & (roll < 25)
+    volcano_id = np.zeros((ny, nx), dtype=np.uint8)
+    volcano_id[volc] = (np.arange(1, int(volc.sum()) + 1) % 255 + 1).astype(np.uint8)
+    out["volcano_id"] = volcano_id
+    # плутоны: соседи вулканов в континентальной коре
+    pluton = _neighbour_any(volc) & continental
+    pluton_id = np.zeros((ny, nx), dtype=np.uint8)
+    pluton_id[pluton] = 1
+    out["pluton_id"] = pluton_id
+
+    # крупная магматическая провинция: плотное пятно вулканизма
+    lip = zeros.copy()
+    volc_count = int(volc.sum())
+    if volc_count >= 4:
+        density = np.zeros((ny, nx), dtype=np.int32)
+        for dj in range(-2, 3):
+            for di in range(-2, 3):
+                density = density + _shift2(volc.astype(np.int32), dj, di)
+        cj, ci = np.unravel_index(int(np.argmax(density)), density.shape)
+        for dj in range(-3, 4):
+            for di in range(-3, 4):
+                if dj * dj + di * di <= 9:
+                    j2 = cj + dj
+                    if 0 <= j2 < ny:
+                        lip[j2, (ci + di) % nx] = 1
+    out["large_igneous_province_id"] = lip
+
+    # хот-споты: K точек по хэшу + трек назад по движению плиты
+    hotspot = zeros.copy()
+    trail = zeros.copy()
+    seamount = zeros.copy()
+    k_count = 3
+    terrane_age_my = 10.0
+    for k in range(k_count):
+        flat = int(np.abs(_mix2(k, 17, 99)) % (ny * nx))
+        j, i = divmod(flat, nx)
+        hotspot[j, i] = (k + 1) % 255
+        pos_u = _unit_ll(90.0 - 180.0 * (j + 0.5) / ny, -180.0 + 360.0 * (i + 0.5) / nx)
+        for _step in range(6):
+            cj, ci = _cell_of_unit(pos_u, ny, nx)
+            pid = int(plate[cj, ci]) if plate is not None else 1
+            pole = poles.get(pid)
+            if pole is None or abs(pole[2]) < 1e-9:
+                break
+            axis = _unit_ll(pole[0], pole[1])
+            # трек остаётся позади плиты: вращаем назад
+            pos_u = _rotate_unit(pos_u, axis, -math.radians(pole[2] * terrane_age_my))
+            tj, ti = _cell_of_unit(pos_u, ny, nx)
+            trail[tj, ti] = (k + 1) % 255
+            if water_a is not None and water_a[tj, ti] > 0:
+                seamount[tj, ti] = (k + 1) % 255
+    out["hot_spot_id"] = hotspot
+    out["hot_spot_trail_id"] = trail
+    out["seamount_id"] = seamount
+    return {f"lithosphere.{name}": _geo_field(
+        kind="mask", units="code", data=grid.tolist(), tier="should",
+        producer="lithosphere.features@0.1.0", legend={"0": "none"})
+        for name, grid in out.items()}
+
+
 def build_geology_scaffold(*, ny: int, nx: int, water: Any = None,
                            real: dict[str, Any] | None = None) -> dict[str, dict[str, dict]]:
     """Геополя `t=0`: реальные входы GEN, где они есть, иначе валидный каркас [Г].
@@ -477,6 +658,7 @@ def build_geology_scaffold(*, ny: int, nx: int, water: Any = None,
             "proxy": True, "source": "generated", "producer": "lithosphere.plates@0.1.0",
         }]
     river_network = real.get("river_network", [])
+    features = _lithosphere_features(ny, nx, real, water)
 
     return {
         "static": {
@@ -536,6 +718,7 @@ def build_geology_scaffold(*, ny: int, nx: int, water: Any = None,
                 kind="table", units="1", data=faults_table, tier="must", proxy=False,
                 producer="lithosphere.faults@0.1.0",
                 recordSchema=GEO_RECORD_SCHEMA, appendOnly=False),
+            **features,
         },
         "initial": {
             "lithosphere.sediment_thickness_m": _geo_field(

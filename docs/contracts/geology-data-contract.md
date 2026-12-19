@@ -630,3 +630,25 @@ Follow-up 3 (diagnostic proxy, [Г]): все river-клетки как reach о�
 | `diagnostic.cryosphere.active_layer_depth_m` | `cryosphere.permafrost` | m | глубина деятельного слоя |
 | `diagnostic.cryosphere.glacier_mask` | `cryosphere.permafrost` | mask | ледники (мерзлота и высота) |
 | `diagnostic.cryosphere.permafrost_meta` | `cryosphere.permafrost` | meta | сводка мерзлоты |
+
+### 10.1 Литосферные особенности (static, `lithosphere.features@0.1.0`)
+
+Генерируются из геовходов GEN (`plate_id`, `crust_type`, `province_type`, `boundary_type`,
+таблица плит); маски `[ny][nx]`, uint8, `0` = нет особенности, `proxy=True`.
+
+| Поле | Смысл |
+| --- | --- |
+| `lithosphere.extended_continental_crust` | подводная продолженная континентальная кора (шельф) |
+| `lithosphere.island_arc_id` | островная дуга у зоны субдукции (на перекрывающей плите) |
+| `lithosphere.slab_edge` | контур зоны субдукции (край слэба) |
+| `lithosphere.ophiolite_id` | океаническая кора у коллизии (прокси обдукции) |
+| `lithosphere.volcano_id` | вулканические центры на конвергентных границах |
+| `lithosphere.pluton_id` | интрузии под вулканами (прокси) |
+| `lithosphere.large_igneous_province_id` | крупная магматическая провинция (плотное пятно вулканизма) |
+| `lithosphere.aseismic_ridge` | асейсмический хребет (дивергентная граница) |
+| `lithosphere.terrane_boundary` | граница террейнов (провинции terrane и островные дуги) |
+| `lithosphere.hot_spot_id` | хот-споты (K детерминированных точек) |
+| `lithosphere.hot_spot_trail_id` | трек хот-спота назад по движению плиты |
+| `lithosphere.seamount_id` | симаунты на треках/хот-спотах в океане |
+
+Соответствующие срезы `planet.field/1`: `geo.<имя без префикса>` (реестр в `field_export.py`).

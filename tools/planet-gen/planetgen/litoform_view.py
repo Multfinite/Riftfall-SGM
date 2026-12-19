@@ -132,6 +132,26 @@ def derive_litoform_masks(state) -> tuple[dict[str, list[list[int]]], dict[str, 
         fill("Isochron", lambda j, i: (band[j][i] != band[j][(i + 1) % nx]
                                       or band[j][i] != band[min(ny - 1, j + 1)][i]))
 
+    # Особенности, у которых есть собственное поле в state (генератор §features).
+    for name, field in {
+        "ExtendedContinentalCrust": "lithosphere.extended_continental_crust",
+        "IslandArc": "lithosphere.island_arc_id",
+        "SlabEdge": "lithosphere.slab_edge",
+        "Ophiolite": "lithosphere.ophiolite_id",
+        "Volcano": "lithosphere.volcano_id",
+        "Pluton": "lithosphere.pluton_id",
+        "LargeIgneousProvince": "lithosphere.large_igneous_province_id",
+        "AseismicRidge": "lithosphere.aseismic_ridge",
+        "TerraneBoundary": "lithosphere.terrane_boundary",
+        "HotSpot": "lithosphere.hot_spot_id",
+        "HotSpotTrail": "lithosphere.hot_spot_trail_id",
+        "Seamount": "lithosphere.seamount_id",
+    }.items():
+        grid = _to_ny_nx(_grid(state, ("static", field)), ny, nx)
+        if grid is not None:
+            fill(name, lambda j, i, g=grid: float(g[j][i]) > 0)
+            notes.pop(name, None)
+
     for name in LITOFORM_TYPES:
         if name not in notes and not any(any(r) for r in masks[name]):
             notes[name] = "нет данных в state"
