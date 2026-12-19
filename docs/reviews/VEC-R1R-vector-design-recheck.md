@@ -72,3 +72,35 @@
 ## От кого адресована доработка
 
 Блокирующие замечания — исполнителю VEC-0 (puo1 / Planner) и владельцу (КВУ/ПУО).
+
+## VEC-R1R2 — финальная повторная проверка (2026-12-20)
+
+Вход: `docs/reviews/VEC-F2-fixes.md`, обновлённые `docs/research/vector-regions-study.md`, `docs/plans/vector-regions-design.md`, `docs/plans/vector-regions-journal.md`.
+
+### Проверка пунктов VEC-R1R (grep/read по коду)
+
+| № | Пункт | Статус | Доказательства |
+|---|---|---|---|
+| 1 | фантомы study | закрыто | grep по study/design: нет `_cell_polygon`, `edge_flux`, `wind._effective_belts`, bare `antimeridian_safe_pieces`; замены корректны: `Cell.polygon` + `_polygon_to_json` (`climate/mesh.py:1340`), per-edge flux `(E,)` (знак «от a к b»), `mesh_pipeline._effective_belts` (`climate/mesh_pipeline.py:310`), `_antimeridian_safe_pieces` (`climate/polygons.py:243`) |
+| 2 | study:36 | не закрыто | preconditioner `"jacobi"` (по умолчанию) или `"none"` (`solver.py:393`) ✓; собственный CG на numpy без scipy ✓ (`solver.py:5`, `solver.py:345`); но фраза «Neumann/discrete compatibility» всё ещё присутствует в study:36 (последнее предложение: «Слова «Neumann/discrete compatibility» в коде отсутствуют») — не удалена |
+| 3 | диапазоны study:38/44/54/57/60/66/70 | закрыто, к минору | 38 ✓ (`## 0` 16, `## 1` 36, `## 2` 101, `### 2.3` 143, `## 3` 154; §0-§1 = 16-100, §3 = 154-280); 44 ✓ (483-1411; следующая top-level def на 1412); 54 ✓ (ocean_mask 49, priority_flood 84, find_lakes 117-192; следующая def на 193); 57 ✓ (545-591, 592-725, conservation_report с 765); 60 ✓ (заголовки `## 4` 88, `### 4.1` 90, `### 4.2` 103, `### 4.3` 107, `## 5` 113, `## 6` 132, `## 7` 140, `## 8` 147, `## 9` 162, `## 10` 179, `## 11` 190, `## 12` 196, `## 13` 204); 66 ✓ (78, 111, 129; диапазон 78-222; следующая def на 223); 70 ✓ (310, wind.py:483, 223) — но «диапазон 223-282» off-by-one: фактически 223-281 (следующая top-level def на 282) |
+| 4 | design пути/стратегии | закрыто | design:42/43/67/69 пути `climate/mesh.py:61/86/102/325/1404/148/181` ✓; design:83 «Стратегия A — эволюция (историческая альтернатива, не выбрана)»; design:99 «Выбрана стратегия B (§11 D1)»; «Выбрать A» отсутствует; дизайн:95 устарелая формулировка удалена; равноправие mesh production отсутствует (design:99, design:153) |
+| 5 | design:131 | закрыто | global conservation moisture/heat смягчен: цель V3/V4, не существующий факт (grep "conserv" в moisture.py/ocean.py пуст; тестов нет); реальные инварианты сохранены: Σ_i A_i div_i = 0 (solver.py:278-287), divergence(gradient(phi)) = weighted_laplacian (solver.py:308-322), project_flux бездивергентный (div ≈ 0) |
+| 6 | числа | закрыто | study:50 и design:134 содержат koppen=10, biomes=12, precip=8; 12022 rings/155848 points; отдельный koppen 5/63/779 с source (lead-зонд 2026-12-20; geojson) |
+
+### Вердикт
+
+`доработать`.
+
+### Блокирующие замечания
+
+| Место | Дефект | Основание | Что исправить |
+|---|---|---|---|
+| `docs/research/vector-regions-study.md:36` | Фраза «Neumann/discrete compatibility» всё ещё присутствует (в последнем предложении: «Слова «Neumann/discrete compatibility» в коде отсутствуют») | Задача VEC-R1R2 требует её удаления; grep подтверждает, что в `solver.py` слово Neumann отсутствует | Убрать это последнее предложение из study:36 |
+
+### Неблокирующие замечания
+
+| Ид | Тема | Место | Комментарий |
+|---|---|---|---|
+| VEC-R1R2-M1 | описание «по спискам рёдей» неточное | `docs/research/vector-regions-study.md:36` | `weighted_laplacian` принимает graph через `mesh_or_ops`, а не «список рёдей» |
+| VEC-R1R2-M2 | off-by-one «диапазон 223-282» | `docs/research/vector-regions-study.md:69`, `:70` | `sample_landform_fields_mesh`: 223-281 (следующая top-level def на 282) |
