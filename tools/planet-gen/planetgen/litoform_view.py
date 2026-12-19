@@ -153,6 +153,11 @@ def derive_litoform_masks(state) -> tuple[dict[str, list[list[int]]], dict[str, 
         "HotSpot": "lithosphere.hot_spot_id",
         "HotSpotTrail": "lithosphere.hot_spot_trail_id",
         "Seamount": "lithosphere.seamount_id",
+        "ContinentalFragment": "lithosphere.terrane_id",
+        "TransitionalCrust": "lithosphere.transitional_crust",
+        "Transform": "lithosphere.transform_boundary",
+        "OrogenicBelt": "lithosphere.orogenic_belt",
+        "PassiveContinentalBoundary": "lithosphere.passive_margin",
     }.items():
         grid = _to_ny_nx(_grid(state, ("static", field)), ny, nx)
         if grid is not None:

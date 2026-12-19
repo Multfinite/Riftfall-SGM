@@ -650,5 +650,10 @@ Follow-up 3 (diagnostic proxy, [Г]): все river-клетки как reach о�
 | `lithosphere.hot_spot_id` | хот-споты (K детерминированных точек) |
 | `lithosphere.hot_spot_trail_id` | трек хот-спота назад по движению плиты |
 | `lithosphere.seamount_id` | симаунты на треках/хот-спотах в океане |
+| `lithosphere.terrane_id` | террейны: провинция terrane, островные дуги, кора у коллизии |
+| `lithosphere.transitional_crust` | переходная кора: континентальная клетка у океанической |
+| `lithosphere.transform_boundary` | трансформные границы по относительному движению плит |
+| `lithosphere.orogenic_belt` | орогенный пояс: конвергенция континентальной коры у континентальной |
+| `lithosphere.passive_margin` | пассивная окраина: континент у океана без активного сближения |
 
 Соответствующие срезы `planet.field/1`: `geo.<имя без префикса>` (реестр в `field_export.py`).

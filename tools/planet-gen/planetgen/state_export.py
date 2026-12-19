@@ -492,6 +492,57 @@ def _cell_of_unit(v, ny: int, nx: int):
     return j, i
 
 
+def _relative_motion_cells(ny: int, nx: int, plate, crust, poles):
+    """Классификация границ по относительному движению соседних плит (numpy).
+
+    Скорость точки плиты ``v = ω × r`` (ω из полюсов), у пары соседей
+    ``v_rel = v_a − v_b``; нормаль — направление a→b в касательной плоскости.
+    Возвращает маски клеток: convergent, divergent, transform.
+    """
+    if plate is None or not poles:
+        z = np.zeros((ny, nx), dtype=bool)
+        return {"convergent": z, "divergent": z.copy(), "transform": z.copy()}
+    jj, ii = np.mgrid[0:ny, 0:nx]
+    lat = np.radians(90.0 - 180.0 * (jj + 0.5) / ny)
+    lon = np.radians(-180.0 + 360.0 * (ii + 0.5) / nx)
+    r = np.stack([np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)])
+
+    pole_lat = np.zeros((ny, nx)); pole_lon = np.zeros((ny, nx)); omega = np.zeros((ny, nx))
+    for pid, (plat, plon, w) in poles.items():
+        m = plate == pid
+        pole_lat[m] = plat; pole_lon[m] = plon; omega[m] = np.radians(w)
+    plat = np.radians(pole_lat); plon = np.radians(pole_lon)
+    axis = np.stack([np.cos(plat) * np.cos(plon), np.cos(plat) * np.sin(plon), np.sin(plat)])
+    v = omega[None, :, :] * np.cross(axis, r, axisa=0, axisb=0, axisc=0)
+
+    conv = np.zeros((ny, nx), dtype=bool)
+    div = np.zeros((ny, nx), dtype=bool)
+    trans = np.zeros((ny, nx), dtype=bool)
+    for dj, di in ((0, 1), (1, 0)):
+        rn = _shift2(r[0], dj, di), _shift2(r[1], dj, di), _shift2(r[2], dj, di)
+        pn = _shift2(plate, dj, di)
+        diff = plate != pn
+        if not diff.any():
+            continue
+        vn = (_shift2(v[0], dj, di), _shift2(v[1], dj, di), _shift2(v[2], dj, di))
+        rel = [v[k] - vn[k] for k in range(3)]
+        d = [rn[k] - r[k] for k in range(3)]
+        radial = d[0] * r[0] + d[1] * r[1] + d[2] * r[2]
+        nvec = [d[k] - radial * r[k] for k in range(3)]
+        nnorm = np.sqrt(sum(c * c for c in nvec)) + 1e-12
+        nvec = [c / nnorm for c in nvec]
+        normal = rel[0] * nvec[0] + rel[1] * nvec[1] + rel[2] * nvec[2]
+        total = np.sqrt(sum(c * c for c in rel)) + 1e-12
+        tangential = np.sqrt(np.maximum(0.0, total * total - normal * normal))
+        c_mask = diff & (np.abs(normal) >= 0.5 * total) & (normal > 0)
+        d_mask = diff & (np.abs(normal) >= 0.5 * total) & (normal < 0)
+        t_mask = diff & (np.abs(normal) < 0.5 * total)
+        for k, (mask, acc) in enumerate(((c_mask, conv), (d_mask, div), (t_mask, trans))):
+            acc |= mask
+            acc |= _shift2(mask, -dj, -di) if (dj or di) else mask
+    return {"convergent": conv, "divergent": div, "transform": trans}
+
+
 def _lithosphere_features(ny: int, nx: int, real: dict, water: Any = None) -> dict:
     """Маски литосферных особенностей (litoform) из геовходов GEN.
 
@@ -551,11 +602,21 @@ def _lithosphere_features(ny: int, nx: int, real: dict, water: Any = None) -> di
         (continental & (water_a > 0)).astype(np.uint8) if water_a is not None else zeros.copy())
     # асейсмический хребет = дивергентная граница
     out["aseismic_ridge"] = divergent.astype(np.uint8)
-    # граница террейнов: провинция terrane и островные дуги (дуга — тоже террейн)
+    # террейны: провинция terrane, островные дуги и кора у коллизии (аккреция)
     terrane = (prov == PROVINCE_TYPE_NAMES.index("terrane")) if prov is not None \
         else np.zeros((ny, nx), dtype=bool)
-    terrane = terrane | (out["island_arc_id"] > 0)
+    terrane = terrane | (out["island_arc_id"] > 0) | (continental & _neighbour_any(collision))
+    out["terrane_id"] = terrane.astype(np.uint8)
     out["terrane_boundary"] = (terrane & _neighbour_any(~terrane)).astype(np.uint8)
+    # переходная кора: континентальная клетка у океанической (окраина континента)
+    out["transitional_crust"] = (continental & _neighbour_any(oceanic)).astype(np.uint8)
+
+    # классификация границ по относительному движению плит (полюса из таблицы)
+    rel = _relative_motion_cells(ny, nx, plate, crust, poles)
+    out["transform_boundary"] = rel["transform"].astype(np.uint8)
+    out["orogenic_belt"] = (rel["convergent"] & continental & _neighbour_any(continental)).astype(np.uint8)
+    # пассивная окраина: континент у океана без активного сближения
+    out["passive_margin"] = (continental & _neighbour_any(oceanic) & ~rel["convergent"]).astype(np.uint8)
 
     # вулканы: детерминированная выборка на конвергентных границах
     roll = np.abs(_mix2(ii, jj, 7)) % 100
