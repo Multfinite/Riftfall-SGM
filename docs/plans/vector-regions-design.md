@@ -1,0 +1,145 @@
+---
+id: plans.vector-regions-design
+title: "Дизайн/план: vector-first климат по рельеф-якорным полигонам (VEC-0)"
+type: plan
+status: draft
+authority: none
+visibility: internal
+version: "0.1.0"
+updated: "2026-12-19"
+question: "Как перевести климат planet-gen на произвольные векторные полигоны, якоренные рельефом суши/океана, сохранив mesh/grid как адаптеры и не ломая существующие контракты?"
+reader: "ПУО/КУО/КВУ, исполнители V1-V4, владелец"
+source: "docs/research/vector-regions-study.md [И/Г]; docs/contracts/climate-mesh-contract.md [А]; docs/contracts/climate-map-format.md [А]; docs/plans/landforms-design.md [А/Г]; tools/planet-gen/planetgen/climate/mesh.py,solver.py,regions.py,polygons.py,wind.py,moisture.py,ocean.py,mesh_pipeline.py,sampling.py [И]; tools/planet-gen/planetgen/field.py,hydro.py,isobands.py,vector.py [И]"
+---
+
+# VEC-0 дизайн/план: vector-first климат
+
+Метки: `[А]` контракт/решение, `[И]` факт кода, `[Г]` проектное предложение, `[?]` открытый вопрос.
+
+## 0. Статус и рамки
+
+- Документ — дизайн/план (`draft`, `authority: none`). Код/контракты не меняются в VEC-0. `approved` не ставится.
+- **Тектоническая симуляция запрещена**: нет движения плит, нет генерации/эволюции плит во времени, нет solver'а тектоники. Используются только итоговые/заданные рельефные поля и их геометрия (высота, берег, вода, бассейны/шельф, хребты) `[ограничение задачи]`.
+- Mesh/grid **не удаляются** и остаются адаптерами/reference/comparison `[задача]`.
+
+## 1. Семантическая цель
+
+Целевой владелец семантики — **произвольный векторный домен** (полигон/мультиполигональный кусок) с физико-географическим смыслом, а не ячейка регулярной сетки/соты.
+
+Якоря домена (приоритет):
+1. Береговая линия / вода-суша (`sea_level`, ocean mask, lakes) `[И hydro.py]`.
+2. Высотные пояса/изолинии (`isobands`/contours) `[И isobands.py]`.
+3. Рельефные формы: хребты, бассейны/впадины, шельф, плато, крупные склоны (через height/slope/landform_class) `[Г, landforms-design]`.
+4. Климатическая неоднородность (опционально, поздняя волна) — только как вторичное разбиение, не первичный владелец `[Г]`.
+
+## 2. Честная модель «FVM без регулярной сетки»
+
+**Нельзя** обещать «без дискретизации вообще». Честная формулировка:
+
+> Климат считается по произвольным векторным доменам. Регулярная сетка/соты не являются владельцами смысла. Для консервативного переноса тепла/влаги/импульса/поверхностных течений используется finite-volume дискретизация по доменам: состояние хранится в домене, поток считается через общую границу соседних доменов по нормали. Это vector-first дискретизация; `planet.climate-mesh/1` и raster grid — адаптеры/референсы сравнения.
+
+Минимальные численные сущности (переиспользуют `solver.py` инварианты):
+- `Domain`: `id`, `area_m2`, `centroid_lon/lat`, `representative_xyz`, `polygon`/`multipolygon pieces`, `kind` (ocean/land/lake/shelf/etc), `elevation_*`, `landform_class`, `neighbors`.
+- `BoundaryEdge`: `a<b`, `shared_length_m`, `length_m` (centroid distance), `normal`/azimuth a→b, `kind` (coast/ridge/isoband/internal).
+- Инварианты: `Σ area = 4πR²` (в пределах допуска), симметрия соседства, `a<b`, неотрицательные длины/площади, валидные полигоны после antimeridian-safe split `[Г, по образцу mesh.validate]`.
+
+## 3. Целевой контракт (проектно, НЕ вводится в VEC-0)
+
+Имя: `planet.vector-regions/1` (draft). Совместимость: `planet.climate-mesh/1` остаётся валидным адаптером; raster grid — debug/reference.
+
+| Поле | Тип | Смысл |
+|---|---|---|
+| `schema` | str | `planet.vector-regions/1` |
+| `strategy` | str | `relief-anchored` (не `icosphere-hex-dual`) |
+| `radius_m` | float | радиус сферы |
+| `domains[]` | list | произвольные домены (id, centroid, area_m2, kind, elevation stats, polygon/multipolygon, neighbors) |
+| `edges[]` | list | границы/интерфейсы (a,b,shared_length_m,length_m,normal_azimuth_deg_a_to_b,boundary_kind) |
+| `anchors` | dict | происхождение: sea_level, contour_levels, landform_sources, coastline_source |
+| `provenance` | dict | seed/inputs digest/build params/versions |
+| `validate` | dict | площади/соседство/рёбра/покрытие/дыры/перекрытия |
+
+`climate-map-format` в будущем получает source=`vector-regions`; текущие поля koppen/biomes/precipitation становятся dissolve по доменным атрибутам, а не по mesh cell pieces `[Г]`.
+
+## 4. Переиспользование / адаптация / замена
+
+| Компонент | Файл:строки (якорь) | Решение | План |
+|---|---|---|---|
+| Mesh data model | `climate/mesh.py:106-185` | **Адаптировать** | Выделить общий интерфейс `DomainGraph` (cells/domains + edges + area/centroid/neighbors). Mesh остаётся реализацией. |
+| Icosahedral builder | `climate/mesh.py:218-320` | **Оставить адаптером** | Не владелец. Использовать для reference/comparison/fallback. |
+| Mesh validate/index | `mesh.py:829-1155` | **Переиспользовать/обобщить** | Вынести проверку графа/площадей/рёбер; polygon index обобщить на arbitrary polygons. |
+| FVM solver | `climate/solver.py:44-640` | **Переиспользовать напрямую** | Уже работает по generic `mesh.edges/cells/neighbors/area_m2`. Нужен thin adapter `domain_graph -> solver input`. |
+| WIND | `climate/wind.py:412-771` | **Адаптировать** | Сохранить математику; заменить `mesh`/lat bins на domain graph + latitude of centroid; terrain influence брать из height/slope/class. |
+| MOISTURE | `climate/moisture.py` | **Адаптировать** | Edge-flux transport/CFL уже подходит; источник flux — generic edge flux. Уточнить CFL по min domain scale. |
+| OCEAN | `climate/ocean.py` | **Адаптировать** | Аналогично moisture/wind: по edge graph + water mask домена. |
+| Regions | `climate/regions.py:100-210` | **Заменить семантику** | Для vector-first домены УЖЕ регионы-якоря; `build_regions` остаётся для mesh-adapter/классовой агрегации. |
+| Polygons export | `climate/polygons.py:186-360` | **Заменить/адаптировать** | В vector mode feature geometry = dissolved domain polygon (или сам домен), не список cell pieces. Dissolve/union по `(layer,code)` обязателен. |
+| Mesh pipeline | `climate/mesh_pipeline.py:490-1068` | **Адаптировать** | Развести `build_domain_graph()` и `run_climate_on_graph()`. Mesh path вызывает тот же climate core через adapter. |
+| Sampling raster→mesh | `climate/sampling.py:335-590` | **Адаптировать** | Нужен `sample_inputs_to_domains` (centroid sampling + area-weighted aggregation / raster stats per polygon). |
+| Relief anchors | `field.py`, `hydro.py`, `isobands.py`, `vector.py` | **Переиспользовать как источник** | Из height+water строить берег/изопояса/бассейны → candidate polygons. Без тектоники. |
+| Landforms | `landforms/*` (план) | **Интегрировать** | class/slope/roughness домена = вход wind/moisture/orography rules. |
+
+## 5. Две стратегии перехода
+
+### Стратегия A — эволюция (рекомендуемая)
+
+Суть: вводим `vector-regions` как новый domain graph рядом с mesh/grid; climate core работает по общему графовому интерфейсу; mesh остаётся adapter/reference.
+
+Плюсы: низкий риск, сравнимость с mesh (golden diff), обратная совместимость контрактов, можно включать по флагу/режиму.
+Минусы: временно две геометрии и адаптерный слой.
+
+### Стратегия B — радикальная замена
+
+Суть: сделать vector-regions единственным владельцем сразу; mesh/grid оставить только как экспорт/отладку.
+
+Плюсы: нет двойной семантики.
+Минусы: высокий риск регрессий/стоимости; ломает ожидания `planet.climate-mesh/1`; трудно валидировать физику без baseline; конфликт с «mesh/grid не удалять/оставить адаптером».
+
+### Рекомендация
+
+**Выбрать A (эволюция)**. Причины: существующий FVM/transfer уже работает на mesh graph (`solver/wind/moisture/ocean`) `[И]`; проблема в владельце геометрии/регионов, а не в transport math. A позволяет доказать эквивалентность на mesh-adapter и затем переключить ownership на relief-anchored domains.
+
+## 6. Волны V1–V4
+
+| Волна | Цель | Выход | Зависимости | Риск |
+|---|---|---|---|---|
+| V1 | DomainGraph adapter + контракт-драфт | `planet.vector-regions/1` draft, общий интерфейс для solver/transfer, mesh adapter реализует интерфейс | VEC-0, climate-mesh-contract | низкий |
+| V2 | Relief-anchored domain builder (MVP) | построение доменов из берег+высотных поясов+крупных бассейнов; area/edges/neighbors; validate | V1, field/hydro/isobands/landforms | средний (геометрия/швы) |
+| V3 | Climate-on-domains + export | sampling/stats на домены; wind/moisture/ocean/classify по graph; dissolved polygons export | V1,V2 | средний (CFL/качество) |
+| V4 | Сравнение, переключение ownership, cleanup semantics | A/B diff mesh-vs-vector, perf/quality gates, режим по умолчанию по решению владельца; mesh/grid как adapters | V3 | средний |
+
+## 7. План реализации (без кода в VEC-0)
+
+1. **V1 (контракт+адаптер):** специфицировать `DomainGraph`/`vector-regions` schema; обернуть `Mesh` как adapter; smoke: текущий mesh pipeline работает через adapter без изменения чисел.
+2. **V2 (геометрия):** извлечь anchor polygons: ocean/land by `ocean_mask+sea_level`, height bands by `isobands` (coarse), lake basins by `priority_flood/find_lakes`; упростить/нормализовать полигоны, построить соседство по shared boundary.
+3. **V2b (атрибуты):** для каждого домена посчитать area, centroid, min/max/mean elevation, slope proxy, water fraction, landform_class majority.
+4. **V3 (перенос):** `sample_inputs_to_domains` (area-weighted raster stats); запустить wind/moisture/ocean через edge graph; классификацию по domain attributes.
+5. **V3b (экспорт):** categorical/numeric export = dissolve domains by class/band (одна геометрия на region), antimeridian-safe; сохранить points-table режимы.
+6. **V4 (валидация):** сравнить с mesh reference на фиксированных seed'ах (energy/water balance, koppen distribution, coastline consistency, perf).
+
+## 8. Риски
+
+- **Сферическая геометрия полигонов:** площадь/пересечение/общая граница на сфере сложнее planar `[?]`. Митигация: начать с существующих antimeridian-safe утилит + сферические формулы/триангуляция по сфере; валидировать `Σarea`.
+- **CFL/малые домены:** узкие шельфы/хребты дают маленькие `length_m/area` и дорогой moisture transport `[И moisture CFL]`. Митигация: min-area merge, лимит aspect ratio, substeps cap + диагностика.
+- **Швы antimeridian/полюса:** текущий экспорт уже режет куски `[И polygons.py]`. Митигация: канонический split/normalize до построения graph.
+- **Неоднозначность dissolve:** берег+изопояса могут давать сложные multipolygon. Митигация: deterministic simplify/snap policy, topology checks.
+- **Числовая сопоставимость:** vector domains изменят разрешение → климат не будет бит-в-бит. Митигация: сравнение по инвариантам/распределениям, не по exact arrays.
+- **Контрактный дрейф:** `climate-mesh-contract.md` strategy фиксирован `[А]`. Митигация: новый schema version + adapter, без silent reuse старого schema.
+
+## 9. План проверок / acceptance
+
+A1. **Граф валиден:** `Σarea == 4πR²` (допуск), соседство симметрично, edge lengths>=0, no NaN, покрытие без дыр/перекрытий (кроме допустимых швов разреза).
+A2. **FVM инварианты:** `divergence(constant flux)` ~0 на внутренней области, projection снижает div (как solver tests), global conservation для moisture/heat при нулевых источниках.
+A3. **Determinism:** одинаковый input+seed → одинаковый domain graph и поля.
+A4. **Parity (эволюция):** mesh-adapter через новый интерфейс даёт тот же результат на фиксированном кейсе (до переноса ownership).
+A5. **Vector export:** koppen/biomes/precip дают осмысленное число polygons (без 12k внутренних швов на feature), geometry валидна.
+A6. **Anchor correctness:** домены уважают берег/sea_level и высотные пояса (no land/ocean mixing inside domain for V2 MVP).
+A7. **Perf:** V3 не хуже грубого mesh baseline по бюджету на reference case; CFL substeps/edge count в диагностике.
+
+## 10. Открытые вопросы владельцу
+
+1. Что первичный якорь MVP: **берег + высотные пояса** или сразу также **хребты/бассейны/шельф** отдельными доменами?
+2. Допустима ли потеря мелких форм при упрощении полигонов (min area / tolerance)? Какой приоритет: географическая точность или производительность?
+3. Должен ли vector-first режим стать default после V4, или оставаться opt-in рядом с mesh?
+4. Нужна ли совместимость с текущим `climate-points` grid output как обязательная, или vector-regions может иметь native point/region query?
+5. Как трактовать озёра/эндорейные бассейны в MVP: отдельные домены water или часть суши с water-mask?
+6. Можно ли в V2 использовать planar/spherical approximation от текущих geo utils, или нужен строгий spherical topology backend (новая зависимость, только по решению владельца)?
