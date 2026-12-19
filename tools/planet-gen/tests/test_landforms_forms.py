@@ -350,6 +350,52 @@ def main() -> int:
                           params={**dune_field.PARAMETERS, "count": 0})
     check("T-LF-09 dune_field activates false on count=0", not dune_field.activate(ctx))
 
+    # ------------------------------------------------------------------
+    # LF-TD/D: mountain_range is land-only (no ocean fallback).
+    # ------------------------------------------------------------------
+    ocean_field = _flat(18, 36, -4000.0)
+    ctx_ocean = LandformContext(field=copy.deepcopy(ocean_field), nx=36, ny=18,
+                                 width=360.0, height=180.0,
+                                 params=dict(mountain_range.PARAMETERS))
+    check("LF-TD/D mountain_range activates False on all-ocean field",
+          not mountain_range.activate(ctx_ocean))
+    mountain_range.apply(ctx_ocean)
+    check("LF-TD/D mountain_range does not change all-ocean field",
+          ctx_ocean.field == ocean_field)
+
+    # ------------------------------------------------------------------
+    # LF-TD/B: pole-row invariant after apply (collapse_poles).
+    # ------------------------------------------------------------------
+    def _nonconst_poles_field(ny=18, nx=36, base=500.0):
+        field = [[float(base) for _ in range(nx + 1)] for _ in range(ny + 1)]
+        for i in range(nx + 1):
+            field[0][i] = base + (i % 5) * 10.0
+            field[ny][i] = base - (i % 7) * 8.0
+        # gentle slope for canyon/ridge activation
+        for j in range(ny + 1):
+            for i in range(nx + 1):
+                field[j][i] += -j * 3.0 + i * 0.5
+        return field
+
+    for mod, params in (
+        (ridge, None),
+        (canyon, None),
+        (impact_crater, {"count": 1, "radius_deg": 8.0}),
+        (dune_field, None),
+    ):
+        base_field = _nonconst_poles_field()
+        ctx = LandformContext(
+            field=copy.deepcopy(base_field), nx=36, ny=18, width=360.0, height=180.0,
+            params=dict(params or mod.PARAMETERS),
+        )
+        mod.apply(ctx)
+        pole0 = ctx.field[0]
+        polen = ctx.field[18]
+        check(f"LF-TD/B {mod.NAME} pole row 0 constant", len(set(round(v, 6) for v in pole0)) == 1,
+              str(pole0[:5]))
+        check(f"LF-TD/B {mod.NAME} pole row N constant", len(set(round(v, 6) for v in polen)) == 1,
+              str(polen[:5]))
+
     print(f"\nW-LF5 result: {'ALL OK' if FAILURES == 0 else f'{FAILURES} FAILURE(S)'}")
     return 0 if FAILURES == 0 else 1
 

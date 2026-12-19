@@ -39,6 +39,8 @@ class LandformClass:
     CANYON = 6
     VOLCANO = 7
     ABYSSAL_HILL = 8
+    # Reserved codes: geometric classifier (height/slope) does not emit these
+    # (no reliable signal). They remain available for explicit form labels/events.
     IMPACT_CRATER = 9
     DUNE_FIELD = 10
     MID_OCEAN_RIDGE = 11

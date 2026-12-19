@@ -4,6 +4,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+import math
+
 from ..schema import LandformManifest, default_manifest
 
 
@@ -27,6 +29,31 @@ def wrap_dlon(dlon: float) -> float:
     if dlon < -180.0:
         dlon += 360.0
     return dlon
+
+
+def local_xy_deg(lat_deg: float, lon_deg: float,
+                 center_lat_deg: float, center_lon_deg: float) -> tuple[float, float]:
+    """Local equirectangular (dlat, dlon) in degrees for a point vs center.
+
+    dlon is wrapped to the shorter arc and scaled by cos(center_lat), matching
+    the historical landform distance formula (LF-TD/C).
+    """
+    dlat = lat_deg - center_lat_deg
+    dlon = abs(lon_deg - center_lon_deg)
+    dlon = min(dlon, 360.0 - dlon) * math.cos(math.radians(center_lat_deg))
+    return dlat, dlon
+
+
+def great_circle_deg(lat_deg: float, lon_deg: float,
+                     center_lat_deg: float, center_lon_deg: float) -> tuple[float, float]:
+    """Return (distance_deg, azimuth_deg) in the historical landform convention.
+
+    distance = hypot(dlat, dlon); azimuth = atan2(dlat, dlon) (or 0 at center).
+    """
+    dlat, dlon = local_xy_deg(lat_deg, lon_deg, center_lat_deg, center_lon_deg)
+    distance = math.hypot(dlat, dlon)
+    azimuth = math.atan2(dlat, dlon) if distance > 1e-9 else 0.0
+    return distance, azimuth
 
 
 def collapse_poles(ctx, reference_offsets: tuple[int, ...] = (2, 3, 4)) -> None:

@@ -9,6 +9,11 @@ Writes:
 
 Classification is deterministic and based only on height + local slope/relief.
 No tectonic inputs. The classifier is the sole writer for its outputs.
+
+Reserved codes IMPACT_CRATER=9 / DUNE_FIELD=10 (LF-TD/F) are intentionally not
+emitted by this geometric classifier (no reliable height/slope signal). Masks
+is_impact_crater / is_dune_field stay available; future assignment should come
+from explicit form labels/events, not a stretched heuristic.
 """
 from __future__ import annotations
 

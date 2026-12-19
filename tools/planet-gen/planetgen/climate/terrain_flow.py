@@ -1,38 +1,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from enum import IntEnum
 from typing import Any, Protocol
 
 import numpy as np
 
-
-class LandformClass(IntEnum):
-    """Коды категориального поля `landform_class` (LF-0 design §4.2).
-
-    Значения утверждены владельцем (Q-LF1, 2026-12-18) и совпадают с
-    `planetgen.landforms.schema.LandformClass` (W-LF2). Terrain-flow держит
-    собственную копию кодов, чтобы волна W-LF3 не зависела от параллельной
-    W-LF2; унификация — при интеграции волн. Коды расширяемы только через
-    утверждение каталога.
-    """
-
-    NONE = 0
-    MOUNTAIN = 1
-    HILL = 2
-    PLATEAU = 3
-    BASIN = 4
-    RIDGE = 5
-    CANYON = 6
-    VOLCANO = 7
-    ABYSSAL_HILL = 8
-    IMPACT_CRATER = 9
-    DUNE_FIELD = 10
-    MID_OCEAN_RIDGE = 11
-    TRENCH = 12
-    RIFT = 13
-    SHELF = 14
-
+# Единственный источник кодов категориального поля landform_class — канонический
+# enum из planetgen.landforms.schema (LF-TD/A). Локальная копия удалена.
+from ..landforms.schema import LandformClass
 
 # Привязка «класс формы -> набор terrain-flow эффектов» (W-LF3). Группы
 # описывают, какие плагины реагируют на класс, когда `landform_class`

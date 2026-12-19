@@ -838,7 +838,10 @@ def _mesh_wind_core(mesh, t_sfc: np.ndarray, is_water: np.ndarray,
     # Terrain influence (W-LF4): те же drag/blocking/GWD плагины, что на
     # растре, по cell height/slope/landform_class; после эффектов —
     # повторный предел |V| и согласование flux с модифицированным полем.
-    terrain_diag: dict[str, Any] = {"applied": False}
+    # phi остаётся pre-terrain потенциалом Гельмгольца: terrain-проход меняет
+    # u/v/flux, но не пересчитывает phi (LF-TD/E, provenance phiStage).
+    terrain_diag: dict[str, Any] = {"applied": False,
+                                    "phiStage": "pre-terrain-helmholtz"}
     if terrain_influence and height_m is not None:
         from .terrain_flow import TerrainFlowConfig
 
@@ -862,6 +865,7 @@ def _mesh_wind_core(mesh, t_sfc: np.ndarray, is_water: np.ndarray,
             "divergenceAfterTerrainMax": div_after,
             "divergenceRatio": (float(div_after / div_scale)
                                 if div_scale > 0.0 else 0.0),
+            "phiStage": "pre-terrain-helmholtz",
         })
         flux = flux_terrain
 

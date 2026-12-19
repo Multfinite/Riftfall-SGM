@@ -2,6 +2,10 @@
 
 This is a geometric height modifier/classifier mask, not a tectonic engine.
 It places noisy ridgelines and applies a Gaussian cross-section.
+
+Land-only rule (LF-TD/D): candidates are cells with height > 0 (land). On an
+all-ocean field there are no candidates, so activate() returns False and apply()
+does nothing (no fallback to ocean cells).
 """
 from __future__ import annotations
 

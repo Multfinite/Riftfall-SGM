@@ -595,3 +595,11 @@ double без текстового округления).
 - [?] Q-MESH-04 (T06): собственный CG выбран (§5); если T06 упрётся в
   сходимость/скорость на графе ~87 тыс. ячеек — вопрос о `scipy.sparse`
   к владельцу через КУО/КВУ, не молчаливая зависимость.
+
+
+## LF-TD/F reserved landform codes
+
+`landform_class` codes `IMPACT_CRATER=9` and `DUNE_FIELD=10` are reserved. The
+mesh/grid geometric classifier emits them only when an explicit form label or
+event provides them; height/slope heuristics are not used. Masks
+`is_impact_crater` / `is_dune_field` remain available for downstream consumers.

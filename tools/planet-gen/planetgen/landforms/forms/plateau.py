@@ -8,6 +8,8 @@ from __future__ import annotations
 import math
 import random
 
+from .base import great_circle_deg
+
 NAME = "plateau"
 ENABLED = True
 PARAMETERS = {
@@ -64,13 +66,9 @@ def apply(ctx):
             row_lat = 90.0 - 180.0 * jj / ctx.ny
             for ii in range(cols):
                 row_lon = 360.0 * ii / ctx.nx - 180.0
-                dlat = row_lat - lat
-                dlon = abs(row_lon - lon)
-                dlon = min(dlon, 360.0 - dlon) * math.cos(math.radians(lat))
-                distance = math.hypot(dlat, dlon)
+                distance, azimuth = great_circle_deg(row_lat, row_lon, lat, lon)
                 if distance > radius:
                     continue
-                azimuth = math.atan2(dlat, dlon) if distance > 1e-9 else 0.0
                 local = _radius_at(azimuth, radius, harmonics)
                 if distance > local:
                     continue
