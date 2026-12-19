@@ -604,3 +604,29 @@ Cross-scope (вне зоны W0, не менялось): `tools/planet-gen/docs/
 `hydrosphere.river_reaches`, `hydrosphere.catchments`, `hydrosphere.water_bodies` — диагностические таблицы плагина D8/priority-flood маршрутизации (proxy, [Г]); geometry width/depth — empirical proxy, не гидравлика.
 
 Follow-up 3 (diagnostic proxy, [Г]): все river-клетки как reach объекты со Strahler order, lake volume/level proxy, basin graph (upstream_basins), per-catchment budget; геометрия width/depth — параметризованные proxy-формулы, не гидравлика.
+
+## 10. Геологические процессы в симуляции (диагностические поля)
+
+Плагины SIM добавляют производные поля; исходные слои не перезаписываются, все значения `proxy=True`.
+Каталог процессов и UML: `docs/architecture/geologic-processes-uml.md`.
+
+| Поле | Плагин | Единицы | Смысл |
+| --- | --- | --- | --- |
+| `diagnostic.lithosphere.tectonic_uplift_m` | `lithosphere.tectonic_forcing` | m | поднятие на конвергентных/субдукционных/коллизионных границах |
+| `diagnostic.lithosphere.tectonic_subsidence_m` | `lithosphere.tectonic_forcing` | m | опускание на дивергентных границах |
+| `diagnostic.lithosphere.tectonic_forcing` | `lithosphere.tectonic_forcing` | meta | счётчики, суммы, коды границ, dt |
+| `diagnostic.lithosphere.erosion_rate_m` | `lithosphere.erosion` | m/тик | скорость эрозии по уклону и стоку (без изменения рельефа) |
+| `diagnostic.lithosphere.erosion_meta` | `lithosphere.erosion` | meta | среднее/максимум/сумма, число склоновых клеток |
+| `diagnostic.lithosphere.sedimentation_rate_m` | `lithosphere.sedimentation` | m/тик | накопление осадков в локальных низинах |
+| `diagnostic.lithosphere.sedimentation_meta` | `lithosphere.sedimentation` | meta | сводка осадконакопления |
+| `diagnostic.lithosphere.volcanic_edifice_m` | `lithosphere.volcanism` | m | вулканические постройки на границах и при высоком теплопотоке |
+| `diagnostic.lithosphere.volcanism_meta` | `lithosphere.volcanism` | meta | сводка вулканизма |
+| `diagnostic.lithosphere.metamorphic_facies` | `lithosphere.metamorphism` | code | фации по прокси T/P (zeolite → granulite) |
+| `diagnostic.lithosphere.metamorphism_meta` | `lithosphere.metamorphism` | meta | легенда фаций |
+| `diagnostic.lithosphere.karst_intensity` | `lithosphere.karst` | 1 | интенсивность карста (осадки × температура × растворимость) |
+| `diagnostic.lithosphere.cave_density` | `lithosphere.karst` | 1 | плотность пещер |
+| `diagnostic.lithosphere.karst_meta` | `lithosphere.karst` | meta | сводка карста |
+| `diagnostic.cryosphere.permafrost_fraction` | `cryosphere.permafrost` | 1 | доля многолетней мерзлоты |
+| `diagnostic.cryosphere.active_layer_depth_m` | `cryosphere.permafrost` | m | глубина деятельного слоя |
+| `diagnostic.cryosphere.glacier_mask` | `cryosphere.permafrost` | mask | ледники (мерзлота и высота) |
+| `diagnostic.cryosphere.permafrost_meta` | `cryosphere.permafrost` | meta | сводка мерзлоты |
