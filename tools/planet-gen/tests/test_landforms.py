@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""T-LF-01..04,08: landform system (registry/adapter/context/schema) + legacy compat."""
+"""T-LF-01..03,08: landform system (registry/adapter/context/schema).
+
+Legacy external plugin ABI (planetgen.plugins load/apply/overrides) is covered
+by tests/test_plugins.py on temporary plugins; built-in forms live only in
+planetgen.landforms.forms (no thin plugins/*.py wrappers since owner decision).
+"""
 
 from __future__ import annotations
 
@@ -18,8 +23,6 @@ from planetgen.landforms import (
     load_landforms,
     parse_overrides,
 )
-from planetgen.landforms.forms import plateau as plateau_form
-from planetgen.landforms.forms import volcano as volcano_form
 
 FAILURES = 0
 
@@ -77,24 +80,6 @@ def main() -> int:
     check("T-LF-03 context lons", len(lons) == 5 and lons[0] == -180.0 and lons[-1] == 180.0, str(lons))
     prov2 = apply_landforms(load_landforms(None, include_builtin=True), ctx2)
     check("T-LF-03 provenance records", len(prov2) >= 2 and all("status" in r for r in prov2), str(len(prov2)))
-
-    # T-LF-04: legacy plugins/*.py delegate to canonical forms
-    root = Path(__file__).resolve().parents[1]
-    plugins_dir = root / "plugins"
-    # import legacy modules
-    import importlib.util
-    for name in ("plateau", "volcano"):
-        spec = importlib.util.spec_from_file_location(f"legacy_{name}", plugins_dir / f"{name}.py")
-        mod = importlib.util.module_from_spec(spec)
-        assert spec and spec.loader
-        spec.loader.exec_module(mod)
-        canon = plateau_form if name == "plateau" else volcano_form
-        check(f"T-LF-04 {name} NAME", getattr(mod, "NAME") == canon.NAME, str(getattr(mod, "NAME", None)))
-        check(f"T-LF-04 {name} PARAMETERS", getattr(mod, "PARAMETERS") == canon.PARAMETERS, "params differ")
-        check(f"T-LF-04 {name} apply callable", callable(getattr(mod, "apply", None)))
-        # delegation: functions should be same object or behave same; allow same object
-        same = getattr(mod, "apply") is canon.apply
-        check(f"T-LF-04 {name} delegates apply", same, f"same={same}")
 
     # T-LF-08: schema/default manifest + overrides plumbing
     m = default_manifest("x", {"a": 1})

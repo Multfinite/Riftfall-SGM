@@ -117,7 +117,11 @@ flowchart TD
 
 - `svg2geojson.py` — офлайн-конвертер SVG→GeoJSON (чужие карты, проверка
   круглого обхода); вызывается вручную, в конвейер не входит.
-- `plugins/plateau.py`, `volcano.py` — подключаются в `solve_planet` (шаг 1).
+- Встроенные landform-формы (`plateau`, `volcano`, …) живут в
+  `planetgen/landforms/forms/` и применяются через `planetgen.landforms`
+  (`load_landforms`/`apply_landforms`) в `solve_planet` (шаг 1); каталог
+  `plugins/` — только точка расширения для внешних `*.py`/`*.dll` (тонких
+  re-export обёрток над встроенными формами нет, решение владельца 2026-12-19).
 - `planetgen/climate/*` (9 стадий §7) — реализованы, ждут интеграции CLIMATE-07.
 
 ## Ветвления и условия
