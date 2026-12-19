@@ -30,6 +30,8 @@ source: "tools/world-sim/worldsim/map_import.py, plan_export.py; Riftfall-Topolo
 | `fields.sea_ice_fraction` | 16×16 дробь морского льда (`cryosphere.sea_ice_fraction`, орбита/лёд X-волны) |
 | `fields.ice_bridge_mask` / `fields.flow_mask` | 16×16 ледовые перемычки и маска течений (`planet.sea-ice/1`) |
 | `orbit` (верхний уровень плана) | диагностика `planet.orbit/1` из `meta.orbit` (наклон, эксцентриситет, фазы) |
+
+Мод читает `sea_ice_fraction`: при значении > 0.5 на поверхности воды ставится лёд (`Blocks.ICE`); `ice_bridge_mask`/`flow_mask` пока только данные для следующих слоёв.
 | `fields.biome_id` | 16×16 идентификаторы биомов CLASSIFY |
 | `fields.sampling` | `mixed-feature-aware` — правило сэмплирования |
 | `districts` | районы L1, чьи полигоны задевают чанк (с приоритетом) |
