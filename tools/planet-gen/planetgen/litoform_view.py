@@ -112,8 +112,15 @@ def derive_litoform_masks(state) -> tuple[dict[str, list[list[int]]], dict[str, 
         fill("ContinentalCrust", lambda j, i: int(crust[j][i]) == CRUST_TYPE_NAMES.index("continental"))
         fill("TransitionalCrust", lambda j, i: int(crust[j][i]) == CRUST_TYPE_NAMES.index("mixed"))
     if boundary is not None:
+        continental = ([[int(crust[j][i]) == CRUST_TYPE_NAMES.index("continental") for i in range(nx)]
+                        for j in range(ny)] if crust is not None else [[False] * nx for _ in range(ny)])
         for code, name in BOUNDARY_TO_LITOFORM.items():
-            fill(name, lambda j, i, code=code: int(boundary[j][i]) == code)
+            if name == "MidOceanRidge":
+                # дивергентная граница на континентальной коре — рифт, на океанической — хребет
+                fill("MidOceanRidge", lambda j, i, code=code: int(boundary[j][i]) == code and not continental[j][i])
+                fill("ContinentalRift", lambda j, i, code=code: int(boundary[j][i]) == code and continental[j][i])
+            else:
+                fill(name, lambda j, i, code=code: int(boundary[j][i]) == code)
     else:
         notes["SubductionZone"] = "нет boundary_type в state"
     if fault_id is not None:
