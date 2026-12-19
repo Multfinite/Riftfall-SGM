@@ -125,11 +125,12 @@ classDiagram
     +dict boundarySummary
   }
   class CrustBudget {
-    +float createdAreaKm2
-    +float consumedAreaKm2
-    +float thickenedAreaKm2
-    +float obductedAreaKm2
-    +dict perPlate
+    +string units
+    +float createdArea
+    +float consumedArea
+    +float thickenedArea
+    +float netArea
+    +dict perStyle
   }
   class GeoProcess {
     +string id

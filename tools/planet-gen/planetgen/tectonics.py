@@ -189,13 +189,61 @@ def boundary_summary(boundaries: list[dict]) -> dict:
     return {"kinds": kinds, "styles": styles, "cells": cells, "total": len(boundaries)}
 
 
-def to_snapshot(plates: list[Plate], t_my: float, grid, boundaries=None) -> dict:
+def crust_budget(boundaries: list[dict], grid, *, width: float = 360.0,
+                 height: float = 180.0) -> dict:
+    """Бюджет коры шага по классифицированным границам, в квадратных градусах.
+
+    Площадь границы = ``cells * cell_area``, где ``cell_area`` — площадь
+    ячейки сетки меток ``(width/cols)*(height/rows)``. Конвергенция изымает
+    кору при субдукции (consumed) и утолщает её при коллизии (thickened),
+    дивергенция создаёт новую кору (created), трансформный сдвиг площадь
+    не меняет. Замыкание: ``netArea == createdArea - consumedArea -
+    thickenedArea``.
+    """
+    cols, rows = grid
+    cell_area = (width / cols) * (height / rows)
+    per_style: dict[str, dict] = {}
+    for rec in boundaries:
+        area = int(rec["cells"]) * cell_area
+        style = rec.get("style") or rec["kind"]
+        bucket = per_style.setdefault(style, {
+            "cells": 0,
+            "createdArea": 0.0,
+            "consumedArea": 0.0,
+            "thickenedArea": 0.0,
+        })
+        bucket["cells"] += int(rec["cells"])
+        if rec["kind"] == "convergent":
+            if rec.get("style") == "collision":
+                bucket["thickenedArea"] += area
+            else:
+                bucket["consumedArea"] += area
+        elif rec["kind"] == "divergent":
+            bucket["createdArea"] += area
+        # transform: площадь коры сохраняется
+    created = sum(b["createdArea"] for b in per_style.values())
+    consumed = sum(b["consumedArea"] for b in per_style.values())
+    thickened = sum(b["thickenedArea"] for b in per_style.values())
+    return {
+        "units": "deg2",
+        "createdArea": created,
+        "consumedArea": consumed,
+        "thickenedArea": thickened,
+        "netArea": created - consumed - thickened,
+        "perStyle": per_style,
+    }
+
+
+def to_snapshot(plates: list[Plate], t_my: float, grid, boundaries=None, *,
+                width: float = 360.0, height: float = 180.0) -> dict:
     doc = {
         "schema": STEP_SCHEMA,
         "t_my": round(float(t_my), 6),
         "grid": [int(grid[0]), int(grid[1])],
         "boundaries": boundaries or [],
         "boundarySummary": boundary_summary(boundaries or []),
+        "crustBudget": crust_budget(boundaries or [], grid,
+                                    width=width, height=height),
         "plates": [
             {
                 "plateId": int(p.plate_id),
@@ -244,11 +292,13 @@ def snapshot_name(t_my: float) -> str:
 
 
 def save_snapshot(directory, plates: list[Plate], t_my: float, grid,
-                  boundaries=None) -> str:
+                  boundaries=None, *, width: float = 360.0,
+                  height: float = 180.0) -> str:
     out = Path(directory)
     out.mkdir(parents=True, exist_ok=True)
     path = out / snapshot_name(t_my)
-    path.write_text(json.dumps(to_snapshot(plates, t_my, grid, boundaries),
+    path.write_text(json.dumps(to_snapshot(plates, t_my, grid, boundaries,
+                                          width=width, height=height),
                                ensure_ascii=False) + "\n",
                     encoding="utf-8", newline="\n")
     return str(path)
@@ -292,11 +342,12 @@ def run_steps(plates: list[Plate], steps: int, dt_my: float, out_dir, *,
     bounds = classify_boundaries(plates, _labels_of(plates, grid, width, height),
                                  width=width, height=height)
     if out is not None:
-        save_snapshot(out, plates, t_my, grid, boundaries=bounds)
+        save_snapshot(out, plates, t_my, grid, boundaries=bounds,
+                      width=width, height=height)
 
     history_frames = []
     if export_history:
-        history_frames.append(_history_frame(plates, t_my, width, height))
+        history_frames.append(_history_frame(plates, t_my, width, height, boundaries=bounds))
     for _ in range(steps):
         labels: list = []
         plates = advance_plates(plates, dt_my, grid=grid, width=width, height=height,
@@ -304,23 +355,26 @@ def run_steps(plates: list[Plate], steps: int, dt_my: float, out_dir, *,
         t_my = round(t_my + dt_my, 6)
         bounds = classify_boundaries(plates, labels, width=width, height=height)
         if out is not None:
-            save_snapshot(out, plates, t_my, grid, boundaries=bounds)
+            save_snapshot(out, plates, t_my, grid, boundaries=bounds,
+                          width=width, height=height)
         if export_history:
-            history_frames.append(_history_frame(plates, t_my, width, height))
+            history_frames.append(_history_frame(plates, t_my, width, height, boundaries=bounds))
 
     summary = {
         "status": "ok", "steps": steps, "stepMy": dt_my, "tMy": t_my,
         "resumedFrom": resumed_from, "dir": str(out) if out else None,
         "plateCount": len(plates),
         "boundarySummary": boundary_summary(bounds),
+        "crustBudget": crust_budget(bounds, grid, width=width, height=height),
     }
     if export_history and history_frames and out is not None:
         summary["history"] = export_plate_history(out / "plate-history", history_frames, world_id=world_id)
     return {"plates": plates, "t_my": t_my, "summary": summary}
 
 
-def _history_frame(plates: list[Plate], t_my: float, width: float, height: float) -> dict:
-    """Кадр planet.plate-history/1: плита -> широта/долгота (latlon)."""
+def _history_frame(plates: list[Plate], t_my: float, width: float, height: float,
+                   boundaries: list[dict] | None = None) -> dict:
+    """Кадр planet.plate-history/1: плита -> широта/долгота (latlon) и границы."""
     records = []
     for plate in plates:
         x, y = plate.seed_point
@@ -332,7 +386,17 @@ def _history_frame(plates: list[Plate], t_my: float, width: float, height: float
             "lat": round(max(-90.0, min(90.0, lat)), 6),
             "crust_type": plate.crust,
         })
-    return {"t_my": round(float(t_my), 6), "plates": records}
+    edges = [
+        {
+            "plateA": int(rec["plateA"]),
+            "plateB": int(rec["plateB"]),
+            "kind": rec["kind"],
+            "style": rec.get("style"),
+            "relativeDegMy": rec["relativeDegMy"],
+        }
+        for rec in boundaries or []
+    ]
+    return {"t_my": round(float(t_my), 6), "plates": records, "boundaries": edges}
 
 
 def export_plate_history(directory, frames: list[dict], *, world_id: str = "earth-0") -> dict:
@@ -344,7 +408,9 @@ def export_plate_history(directory, frames: list[dict], *, world_id: str = "eart
         t_s = int(round(float(frame["t_my"]) * 1_000_000.0 * SECONDS_PER_YEAR))
         name = f"frames/frame_{index:04d}.json"
         (out / name).write_text(
-            json.dumps({"t_s": t_s, "plates": frame["plates"]}, ensure_ascii=False) + "\n",
+            json.dumps({"t_s": t_s, "plates": frame["plates"],
+                        "boundaries": frame.get("boundaries", [])},
+                       ensure_ascii=False) + "\n",
             encoding="utf-8", newline="\n")
         entries.append({"t_s": t_s, "file": name})
     # Контракт требует строго возрастающих t_s: равные моменты схлопываются.

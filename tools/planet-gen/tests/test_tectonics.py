@@ -93,6 +93,59 @@ def _labels(rows=8, cols=16):
     return [[1 if i < cols // 2 else 2 for i in range(cols)] for _ in range(rows)]
 
 
+def test_crust_budget_by_style_and_closure():
+    from planetgen.tectonics import classify_boundaries, crust_budget, to_snapshot
+    grid = (16, 8)  # совпадает с _labels(rows=8, cols=16)
+    # субдукция (одна плита океаническая) -> площадь изымается
+    subd = classify_boundaries(_two_plates(0.5, 0.0, crust_a="oceanic"), _labels())
+    budget = crust_budget(subd, grid)
+    assert budget["consumedArea"] > 0, budget
+    assert budget["createdArea"] == 0 and budget["thickenedArea"] == 0, budget
+    assert "subduction" in budget["perStyle"], budget["perStyle"]
+    # коллизия (обе континентальные) -> площадь утолщается
+    coll = classify_boundaries(_two_plates(0.5, 0.0), _labels())
+    assert crust_budget(coll, grid)["thickenedArea"] > 0
+    # дивергенция -> площадь создаётся
+    div = classify_boundaries(_two_plates(-0.5, 0.0), _labels())
+    assert crust_budget(div, grid)["createdArea"] > 0
+    # трансформный сдвиг -> площадь не меняется
+    same = classify_boundaries(_two_plates(0.5, 0.5), _labels())
+    flat = crust_budget(same, grid)
+    assert flat["createdArea"] == flat["consumedArea"] == flat["thickenedArea"] == 0.0
+    # замыкание: netArea == createdArea - consumedArea - thickenedArea, в т.ч. в снимке
+    for rec in (subd, coll, div, same):
+        budget = crust_budget(rec, grid)
+        expected = budget["createdArea"] - budget["consumedArea"] - budget["thickenedArea"]
+        assert abs(budget["netArea"] - expected) < 1e-9, budget
+        snap = to_snapshot(_two_plates(0.5, 0.0), 0.0, grid, rec)
+        b = snap["crustBudget"]
+        assert abs(b["netArea"] - (b["createdArea"] - b["consumedArea"] - b["thickenedArea"])) < 1e-9
+        assert b["units"] == "deg2"
+    print("crust budget ok")
+
+
+def test_plate_history_frames_include_boundaries():
+    with tempfile.TemporaryDirectory() as td:
+        out = Path(td) / "run"
+        run = run_steps(_plates(), 2, 5.0, out, grid=GRID, width=WIDTH, height=HEIGHT,
+                        points_range=(12, 40), export_history=True)
+        manifest = json.loads((out / "plate-history" / "manifest.json").read_text(encoding="utf-8"))
+        assert manifest["frames"], manifest
+        total = 0
+        for entry in manifest["frames"]:
+            frame = json.loads((out / "plate-history" / entry["file"]).read_text(encoding="utf-8"))
+            assert "plates" in frame and "boundaries" in frame, entry
+            for rec in frame["boundaries"]:
+                assert set(rec) == {"plateA", "plateB", "kind", "style", "relativeDegMy"}, rec
+            total += len(frame["boundaries"])
+        assert total > 0, "при нескольких плитах у кадров есть границы"
+        # бюджет последнего шага есть в сводке и замыкается
+        budget = run["summary"]["crustBudget"]
+        assert abs(budget["netArea"] - (budget["createdArea"] - budget["consumedArea"]
+                                        - budget["thickenedArea"])) < 1e-9, budget
+    print("history boundaries ok")
+
+
 def test_boundary_classification():
     from planetgen.tectonics import boundary_summary, classify_boundaries
     # A движется на восток (к B) -> конвергенция; обе континентальные -> коллизия
@@ -121,4 +174,6 @@ if __name__ == "__main__":
     test_advance_moves_plates_but_keeps_count()
     test_steps_snapshots_and_resume()
     test_plate_history_export_is_valid_resource()
+    test_crust_budget_by_style_and_closure()
+    test_plate_history_frames_include_boundaries()
     test_boundary_classification()
