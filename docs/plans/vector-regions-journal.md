@@ -52,3 +52,8 @@ source: "task_mxuvzj8f_003p_m4ejph; docs/research/vector-regions-study.md; docs/
 - [x] Есть стратегии A/B + рекомендация.
 - [x] Есть волны V1-V4, риски, acceptance/tests, owner questions.
 - [x] Код/контракты не менялись.
+
+## VEC-F1 (2026-12-20) — исправление блокеров VEC-R1 в документации
+- Исправлены file:line якоря и несуществующие имена (edge_geometry/edge_flux/solve_cg/solve_poisson/mesh_koppen_regions и др.) на реальные из mesh.py/solver.py/wind.py/regions.py/polygons.py/mesh_pipeline.py/sampling.py/field.py/isobands.py.
+- Domain/BoundaryEdge помечены как TO-BE V1; A1/A2/A4 приведены к инвариантам solver/mesh.validate; стратегия согласована с §11 D1 (B целевой, mesh/grid read-only baseline до V4).
+- phi/psi уточнены по LF-TD/E; числа 12022/155848/10 помечены источником lead-зонд 2026-12-20.
