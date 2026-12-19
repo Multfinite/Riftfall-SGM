@@ -122,6 +122,15 @@ def derive_litoform_masks(state) -> tuple[dict[str, list[list[int]]], dict[str, 
         fill("Basin", lambda j, i: float(basin_id[j][i]) > 0)
     if ocean is not None:
         fill("Coastline", lambda j, i: _coast(ocean, j, i, ny, nx))
+    # Изохроны: линии смены возрастных полос коры (данные crust_age_s есть всегда).
+    age = _to_ny_nx(_grid(state, ("static", "lithosphere.crust_age_s")), ny, nx)
+    if age is not None:
+        amax = max((float(v) for row in age for v in row), default=0.0)
+        bands = 8
+        band = [[min(bands - 1, int(bands * float(age[j][i]) / amax)) if amax > 0 else 0
+                 for i in range(nx)] for j in range(ny)]
+        fill("Isochron", lambda j, i: (band[j][i] != band[j][(i + 1) % nx]
+                                      or band[j][i] != band[min(ny - 1, j + 1)][i]))
 
     for name in LITOFORM_TYPES:
         if name not in notes and not any(any(r) for r in masks[name]):
