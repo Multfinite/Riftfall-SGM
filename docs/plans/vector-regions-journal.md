@@ -57,3 +57,20 @@ source: "task_mxuvzj8f_003p_m4ejph; docs/research/vector-regions-study.md; docs/
 - Исправлены file:line якоря и несуществующие имена (edge_geometry/edge_flux/solve_cg/solve_poisson/mesh_koppen_regions и др.) на реальные из mesh.py/solver.py/wind.py/regions.py/polygons.py/mesh_pipeline.py/sampling.py/field.py/isobands.py.
 - Domain/BoundaryEdge помечены как TO-BE V1; A1/A2/A4 приведены к инвариантам solver/mesh.validate; стратегия согласована с §11 D1 (B целевой, mesh/grid read-only baseline до V4).
 - phi/psi уточнены по LF-TD/E; числа 12022/155848/10 помечены источником lead-зонд 2026-12-20.
+
+## VEC-F2 (2026-12-20) — повторная точная правка vector-first документов
+
+- Роль: Fixer | Executor. Вход: `docs/reviews/VEC-R1R-vector-design-recheck.md` (answer-key).
+- Изменены только: `docs/research/vector-regions-study.md`, `docs/plans/vector-regions-design.md`, append `docs/plans/vector-regions-journal.md`; создан `docs/reviews/VEC-F2-fixes.md`.
+- Код planetgen не менялся; коммит не выполнялся; `approved` не ставился.
+
+### Применённые исправления (кратко)
+
+- STUDY: `_cell_polygon` -> `Cell.polygon`/`_polygon_to_json`; `edges/edge_flux` -> per-edge flux `(E,)`; `wind._effective_belts` -> `mesh_pipeline._effective_belts` (310); `antimeridian_safe_pieces` -> `_antimeridian_safe_pieces` (polygons.py:243); L36 preconditioner `jacobi`/`none`, CG numpy без scipy, без "Neumann/discrete compatibility"; диапазоны study:38 (контракт §0-§1=16-100, §3=154-280, нет §2.3), :44 (mesh_pipeline 483-1411), :54 (hydro 49/84/117-192), :57 (sampling 545-591/592-725/765+), :60 (landforms-design headings), :66 (mesh_pipeline 78-222), :70 (wind.py:483+, mesh_pipeline 223-282); числа 12/8 и 5/63/779 задокументированы с source.
+- DESIGN: пути `mesh.py:42/43/69` -> `climate/mesh.py` и реальные `file::symbol`; стратегия примирена с §11 D1 (B выбрана; A — историческая альтернатива, убрано "Выбрать A"/"mesh не удалять"/равноправный production); design:131 global conservation moisture/heat смягчена до реально существующих инвариантов solver; числа 12/8/5/63/779 задокументированы с source.
+
+### Самопроверка
+
+- grep по фантомным именам `_cell_polygon`, `edges/edge_flux`, `wind._effective_belts`, `antimeridian_safe_pieces`, `Neumann/discrete compatibility` в изменённых файлах — только реальные `_antimeridian_safe_pieces`/`_effective_belts` с корректными путями.
+- Все backticked API-имена в изменённых абзацах резолвятся в `def`/`class` или помечены TO-BE/предлагаемое; line-диапазоны заменены на `file.py::symbol`/проверенные диапазоны.
+- Код не менялся.

@@ -39,8 +39,8 @@ source: "docs/research/vector-regions-study.md [И/Г]; docs/contracts/climate-m
 > Климат считается по произвольным векторным доменам. Регулярная сетка/соты не являются владельцами смысла. Для консервативного переноса тепла/влаги/импульса/поверхностных течений используется finite-volume дискретизация по доменам: состояние хранится в домене, поток считается через общую границу соседних доменов по нормали. Это vector-first дискретизация; `planet.climate-mesh/1` и raster grid — адаптеры/референсы сравнения.
 
 Минимальные численные сущности (переиспользуют `solver.py` инварианты):
-- `Domain` (TO-BE V1): `id`, `area_m2`, `centroid_lon/lat`, `representative_xyz`, `polygon`/`multipolygon pieces`, `kind` (ocean/land/lake/shelf/etc), `elevation_*`, `landform_class`, `neighbors`. В текущем `Cell` (mesh.py:61) есть только `id, center_lon, center_lat, area_m2, polygon, neighbors`; остальные поля — новые сущности VEC-0/V1.
-- `BoundaryEdge` (TO-BE V1): `a<b`, `shared_length_m`, `length_m` (centroid distance), `normal`/azimuth a→b, `kind` (coast/ridge/isoband/internal). В текущем `Edge` (mesh.py:86) есть только `a, b, length_m, shared_length_m`; остальные — новые сущности VEC-0/V1.
+- `Domain` (TO-BE V1): `id`, `area_m2`, `centroid_lon/lat`, `representative_xyz`, `polygon`/`multipolygon pieces`, `kind` (ocean/land/lake/shelf/etc), `elevation_*`, `landform_class`, `neighbors`. В текущем `Cell` (`climate/mesh.py:61`) есть только `id, center_lon, center_lat, area_m2, polygon, neighbors`; остальные поля — новые сущности VEC-0/V1.
+- `BoundaryEdge` (TO-BE V1): `a<b`, `shared_length_m`, `length_m` (centroid distance), `normal`/azimuth a→b, `kind` (coast/ridge/isoband/internal). В текущем `Edge` (`climate/mesh.py:86`) есть только `a, b, length_m, shared_length_m`; остальные — новые сущности VEC-0/V1.
 - Инварианты: `Σ area = 4πR²` (в пределах допуска), симметрия соседства, `a<b`, неотрицательные длины/площади, валидные полигоны после antimeridian-safe split `[Г, по образцу mesh.validate]`.
 
 ## 3. Целевой контракт (проектно, НЕ вводится в VEC-0)
@@ -66,7 +66,7 @@ source: "docs/research/vector-regions-study.md [И/Г]; docs/contracts/climate-m
 |---|---|---|---|
 | Mesh data model | `climate/mesh.py:61` (Cell), `:86` (Edge), `:102` (Mesh) | **Адаптировать** | Выделить общий интерфейс `DomainGraph` (domains+edges+area/centroid/neighbors). Mesh остаётся реализацией. Поля Cell/Edge в коде: id, center_lon/lat, area_m2, neighbors, polygon; edges a<b, length_m, shared_length_m. Остальные (centroid_xyz, kind, elevation_*, landform_class, normal_azimuth) — TO-BE V1. |
 | Icosahedral builder | `climate/mesh.py:1136` (`build_mesh`) | **Оставить адаптером** | Не владелец. Использовать для reference/comparison/fallback. |
-| Mesh validate/index | `mesh.py:325` (`Mesh.validate`), `:1404` (`_build_lookup_index`), `:148` (`cell_index`), `:181` (`nearest_center_index`) | **Переиспользовать/обобщить** | Вынести проверку графа/площадей/рёбер; polygon index обобщить на arbitrary polygons. A1: length_m>0, shared_length_m>0 (строго). |
+| Mesh validate/index | `climate/mesh.py:325` (`Mesh.validate`), `:1404` (`_build_lookup_index`), `:148` (`cell_index`), `:181` (`nearest_center_index`) | **Переиспользовать/обобщить** | Вынести проверку графа/площадей/рёбер; polygon index обобщить на arbitrary polygons. A1: length_m>0, shared_length_m>0 (строго). |
 | FVM solver | `climate/solver.py:278-712` (divergence 278, edge_difference 290, edge_gradient 299, gradient 308, weighted_laplacian 322, poisson_solve 381, project_flux 517, _edge_geometry 578, velocity_to_flux 602, flux_to_velocity 638, project_velocity 686) | **Переиспользовать напрямую** | Уже работает по generic edges/cells/neighbors/area_m2. Нужен thin adapter `domain_graph -> solver input`. |
 | WIND | `climate/wind.py:483` (zonal_mean_cells), `:587` (apply_terrain_flow_mesh), `:736` (_mesh_wind_core), `:914` (thermal_wind_cells), `:984` (thermal_wind_mesh) | **Адаптировать** | Сохранить математику; заменить `mesh`/lat bins на domain graph + latitude of centroid; terrain influence брать из height/slope/class. phi остаётся pre-terrain Helmholtz potential (LF-TD/E). |
 | MOISTURE | `climate/moisture.py` | **Адаптировать** | Edge-flux transport/CFL уже подходит; источник flux — generic edge flux. Уточнить CFL по min domain scale. |
@@ -80,7 +80,7 @@ source: "docs/research/vector-regions-study.md [И/Г]; docs/contracts/climate-m
 
 ## 5. Две стратегии перехода
 
-### Стратегия A — эволюция (рекомендуемая)
+### Стратегия A — эволюция (историческая альтернатива, не выбрана)
 
 Суть: вводим `vector-regions` как новый domain graph рядом с mesh/grid; climate core работает по общему графовому интерфейсу; mesh остаётся adapter/reference.
 
@@ -92,11 +92,11 @@ source: "docs/research/vector-regions-study.md [И/Г]; docs/contracts/climate-m
 Суть (D1): vector-regions — единственный целевой владелец семантики/расчёта/экспорта; mesh/grid — режим debug/reference, физическое git-удаление старого кода — финальный шаг V4 после паритета (read-only baseline до удаления).
 
 Плюсы: нет двойной семантики.
-Минусы: высокий риск регрессий/стоимости; ломает ожидания `planet.climate-mesh/1`; трудно валидировать физику без baseline; конфликт с «mesh/grid не удалять/оставить адаптером».
+Минусы: высокий риск регрессий/стоимости; ломает ожидания `planet.climate-mesh/1`; трудно валидировать физику без baseline.
 
 ### Рекомендация
 
-**Выбрать A (эволюция)**. Причины: существующий FVM/transfer уже работает на mesh graph (`solver/wind/moisture/ocean`) `[И]`; проблема в владельце геометрии/регионов, а не в transport math. A позволяет доказать эквивалентность на mesh-adapter и затем переключить ownership на relief-anchored domains.
+**Выбрана стратегия B (§11 D1)**: `vector-regions` — единственный целевой владелец семантики/расчёта/экспорта; mesh/grid — режим `debug/reference` и read-only baseline до V4 (физическое удаление старого кода — финальный шаг V4 после паритета и подтверждения владельца). Стратегия A сохраняется как не выбранная историческая альтернатива (эволюция через общий DomainGraph); она не является production-путём и не означает равноправие mesh/grid. Причины: существующий FVM/transfer уже работает на mesh graph (`solver/wind/moisture/ocean`) `[И]`; проблема в владельце геометрии/регионов, а не в transport math.
 
 ## 6. Волны V1–V4
 
@@ -128,10 +128,10 @@ source: "docs/research/vector-regions-study.md [И/Г]; docs/contracts/climate-m
 ## 9. План проверок / acceptance
 
 A1. **Граф валиден:** `Σarea == 4πR²` (AREA_REL_TOL=1e-9), соседство симметрично, `length_m > 0`, `shared_length_m > 0`, no NaN; покрытие без дыр/перекрытий формулируется как требование тирангуляции/неперекрытия доменов (для произвольных полигонов), а не как свойство произвольного edge graph.
-A2. **FVM инварианты:** `Σ_i A_i div_i = 0` (solver.py:278-287), `divergence(gradient(phi))` совпадает с `weighted_laplacian` (solver.py:308-322), `project_flux` даёт бездивергентный flux (div ≈ 0); global conservation для moisture/heat при нулевых источниках.
+A2. **FVM инварианты:** `Σ_i A_i div_i = 0` (solver.py:278-287), `divergence(gradient(phi))` совпадает с `weighted_laplacian` (solver.py:308-322), `project_flux` даёт бездивергентный flux (div ≈ 0). Global conservation для moisture/heat при нулевых источниках — цель V3/V4, не существующий факт (grep "conserv" в moisture.py/ocean.py пуст; тестов нет) `[Г]`.
 A3. **Determinism:** одинаковый input+seed → одинаковый domain graph и поля.
 A4. **Parity (эволюция):** mesh-adapter через новый интерфейс даёт эквивалент по инвариантам/распределениям (не по exact arrays) на фиксированном кейсе; точное совпадение массивов не требуется (риск §8).
-A5. **Vector export:** koppen/biomes/precip дают осмысленное число polygons (без 12k внутренних швов на feature), geometry валидна.
+A5. **Vector export:** koppen/biomes/precip дают осмысленное число polygons (без 12022 внутренних швов на feature; lead-зонд 2026-12-20: koppen=10, biomes=12, precip=8 features; 12022 rings/155848 points; отдельный koppen 5/63/779), geometry валидна.
 A6. **Anchor correctness:** домены уважают берег/sea_level и высотные пояса (no land/ocean mixing inside domain for V2 MVP).
 A7. **Perf:** V3 не хуже грубого mesh baseline по бюджету на reference case; CFL substeps/edge count в диагностике.
 
