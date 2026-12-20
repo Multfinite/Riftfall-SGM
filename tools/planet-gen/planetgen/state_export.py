@@ -357,11 +357,20 @@ def _plate_geo_inputs(*, plates: Any, labels: Any,
 
     typed_geoms: dict = {}
     try:
-        if labels is not None and motions:
-            lab_arr = np.asarray(labels)
-            if lab_arr.ndim == 2 and lab_arr.shape[0] >= ny and lab_arr.shape[1] >= nx:
-                from . import vector_features as _vf
-                typed_geoms = _vf.trace_typed_boundaries(lab_arr, classify_boundary)
+        if motions and plate_list:
+            from . import vector_features as _vf
+            outlines: dict[int, list] = {}
+            for _pi, _p in enumerate(plate_list):
+                rings = []
+                for _piece in (getattr(_p, "outline", None) or []):
+                    ring = [_vf.map_xy_to_lonlat(float(x), float(y)) for x, y in _piece]
+                    if len(ring) >= 3:
+                        rings.append(ring)
+                if rings:
+                    outlines[_pi] = rings
+            if outlines:
+                typed_geoms = _vf.derive_boundaries_from_outlines(
+                    outlines, classify_boundary)
     except Exception:  # pragma: no cover - трассировка не должна валить генерацию
         typed_geoms = {}
     result["typed_boundary_geoms"] = typed_geoms

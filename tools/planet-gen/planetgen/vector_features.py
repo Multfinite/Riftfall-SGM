@@ -369,6 +369,157 @@ def trace_typed_boundaries(labels: Any, classify: Any, *,
     return result
 
 
+def derive_boundaries_from_outlines(outlines: dict, classify, *,
+                                    cell_deg: float = 4.0,
+                                    max_neighbor_dist_deg: float = 3.0,
+                                    search_radius: int = 2) -> dict[str, dict]:
+    """Чистый vector-to-vector вывод границ из колец плит и их движения.
+
+    Вход — ТОЛЬКО векторные плиты: ``outlines[pid] = [кольцо lon/lat, ...]``
+    (уже сглаженные ``Plate.outline``) и колбэк
+    ``classify(pid_a, pid_b, lon, lat) -> litoform | None``, который по
+    относительному Эйлерову движению двух плит вдоль точки границы возвращает
+    тип (ridge/rift/subduction/suture/transform/fracture). Никаких растров,
+    ny/nx, масок и маршевых квадратов: сетка Вороного была лишь одноразовым
+    импортом покрытия в кольца, дальше работают только векторные дуги.
+
+    Соседняя плита для дуги находится векторно: пространственный хэш по
+    сегментам колец + wrapped point-to-segment расстояние (шов ±180 и
+    полярные сужения учтены локальной касательной рамкой). Общий край
+    излучается один раз — стороной с ``pid < neighbor`` (две плиты рисуют
+    одну и ту же дугу навстречу друг другу; ориентация движения инвариантна
+    к перестановке, поэтому тип совпадает с обеих сторон).
+    """
+    import math
+
+    def wrap_dx(d: float) -> float:
+        while d > 180.0:
+            d -= 360.0
+        while d < -180.0:
+            d += 360.0
+        return d
+
+    nb_x = max(1, int(round(360.0 / cell_deg)))
+    nb_y = max(1, int(round(180.0 / cell_deg)))
+    segments: list[tuple[int, tuple, tuple]] = []
+    buckets: dict[tuple[int, int], list[int]] = {}
+
+    def bucket_of(lon: float, lat: float) -> tuple[int, int]:
+        i = int(math.floor((lon + 180.0) / cell_deg)) % nb_x
+        j = max(0, min(nb_y - 1, int(math.floor((lat + 90.0) / cell_deg))))
+        return i, j
+
+    # 1) индекс всех коротких (реальных граничных) сегментов колец
+    for pid, rings in (outlines or {}).items():
+        for ring in rings or []:
+            for k in range(len(ring) - 1):
+                a, b = ring[k], ring[k + 1]
+                if not a or not b or len(a) < 2 or len(b) < 2:
+                    continue
+                dlon = wrap_dx(float(b[0]) - float(a[0]))
+                dlat = float(b[1]) - float(a[1])
+                cl = math.cos(math.radians(max(-89.0, min(89.0, 0.5 * (a[1] + b[1])))))
+                if math.hypot(dlon * max(cl, 1e-6), dlat) > 15.0:
+                    continue  # длинный прыжок через шов/полюс — артефакт замыкания кольца
+                si = len(segments)
+                segments.append((int(pid), (float(a[0]), float(a[1])),
+                                 (float(b[0]), float(b[1]))))
+                bi, bj = bucket_of(float(a[0]), float(a[1]))
+                buckets.setdefault((bi, bj), []).append(si)
+
+    def local_point_segment_dist(lon0: float, lat0: float, a, b) -> float:
+        cl = math.cos(math.radians(max(-89.9, min(89.9, lat0)))) or 1e-6
+
+        def loc(pt):
+            return wrap_dx(pt[0] - lon0) * cl, pt[1] - lat0
+
+        ax, ay = loc(a)
+        bx, by = loc(b)
+        dx, dy = bx - ax, by - ay
+        l2 = dx * dx + dy * dy
+        if l2 < 1e-12:
+            cx, cy = ax, ay
+        else:
+            t = max(0.0, min(1.0, -(ax * dx + ay * dy) / l2))
+            cx, cy = ax + t * dx, ay + t * dy
+        return math.hypot(cx, cy)
+
+    def neighbor_at(pid: int, lon: float, lat: float):
+        bi, bj = bucket_of(lon, lat)
+        best_d, best_q = max_neighbor_dist_deg, None
+        for rj in range(-search_radius, search_radius + 1):
+            for ri in range(-search_radius, search_radius + 1):
+                key = ((bi + ri) % nb_x, max(0, min(nb_y - 1, bj + rj)))
+                for si in buckets.get(key, ()):  # шов: i оборачивается по nb_x
+                    q, a, b = segments[si]
+                    if q == pid:
+                        continue
+                    d = local_point_segment_dist(lon, lat, a, b)
+                    if d <= best_d:
+                        best_d, best_q = d, q
+        return best_q
+
+    # 2) обход колец: сосед + движение -> типизированные дуги, дедуп по pid<q
+    parts_by_lito: dict[str, list[list[list[float]]]] = {}
+    for pid, rings in (outlines or {}).items():
+        pid = int(pid)
+        for ring in rings or []:
+            if len(ring) < 3:
+                continue
+            run_lito = run_q = None
+            coords: list[list[float]] = []
+
+            def flush():
+                nonlocal coords
+                if run_lito and pid < (run_q if run_q is not None else pid + 1) and len(coords) >= 2:
+                    for part in split_line_antimeridian(coords):
+                        if len(part) >= 2:
+                            parts_by_lito.setdefault(run_lito, []).append(part)
+                coords = []
+
+            for k in range(len(ring) - 1):
+                a, b = ring[k], ring[k + 1]
+                if not a or not b or len(a) < 2 or len(b) < 2:
+                    continue
+                dlon = wrap_dx(float(b[0]) - float(a[0]))
+                dlat = float(b[1]) - float(a[1])
+                cl = math.cos(math.radians(max(-89.0, min(89.0, 0.5 * (a[1] + b[1])))))
+                if math.hypot(dlon * max(cl, 1e-6), dlat) > 15.0:
+                    flush()
+                    run_lito = run_q = None
+                    continue
+                mlon = a[0] + 0.5 * dlon
+                if mlon > 180.0:
+                    mlon -= 360.0
+                elif mlon < -180.0:
+                    mlon += 360.0
+                mlat = 0.5 * (a[1] + b[1])
+                q = neighbor_at(pid, mlon, mlat)
+                lito = classify(pid, q, mlon, mlat) if q is not None else None
+                key = (lito, q)
+                if lito and q is not None and key == (run_lito, run_q):
+                    if not coords:
+                        coords = [[float(a[0]), float(a[1])]]
+                    coords.append([float(b[0]), float(b[1])])
+                else:
+                    flush()
+                    if lito and q is not None:
+                        run_lito, run_q = lito, q
+                        coords = [[float(a[0]), float(a[1])], [float(b[0]), float(b[1])]]
+                    else:
+                        run_lito = run_q = None
+            flush()
+
+    result: dict[str, dict] = {}
+    for lito, parts in parts_by_lito.items():
+        if not parts:
+            continue
+        result[lito] = ({"type": "LineString", "coordinates": parts[0]}
+                        if len(parts) == 1 else
+                        {"type": "MultiLineString", "coordinates": parts})
+    return result
+
+
 def mask_grid_to_points(grid: list[list], ny: int, nx: int) -> dict | None:
     """Центры клеток с mask>0 как MultiPoint (id в properties.ids)."""
     pts: list[list[float]] = []
