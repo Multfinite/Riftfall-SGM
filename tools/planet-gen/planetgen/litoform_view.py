@@ -298,7 +298,8 @@ def _node_grid(mask):
 
 def _contour_bands(values, levels):
     """Полигоны области для каждого интервала уровней: [(low, high, polygons)]."""
-    return build_bands(_node_grid(values), len(values[0]), len(values), levels)
+    return build_bands(_node_grid(values), len(values[0]), len(values), levels,
+                       step=1, tolerance_deg=0.02)
 
 
 def _polygons_path(polygons, w, h):

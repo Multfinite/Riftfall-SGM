@@ -598,8 +598,20 @@ def _lithosphere_features(ny: int, nx: int, real: dict, water: Any = None) -> di
     # офсет океанической коры у коллизии (обдукция как прокси)
     out["ophiolite_id"] = (oceanic & _neighbour_any(collision)).astype(np.uint8)
     # подводная продолженная континентальная кора (шельф)
-    out["extended_continental_crust"] = (
-        (continental & (water_a > 0)).astype(np.uint8) if water_a is not None else zeros.copy())
+    # шельф: континентальная кора под водой; дилатируем на 2 клетки в океан,
+    # чтобы полка выглядела как настоящая (не тонкая линия у берега).
+    shelf = (continental & (water_a > 0)) if water_a is not None else np.zeros((ny, nx), dtype=bool)
+    for _ in range(2):
+        dil = np.zeros((ny, nx), dtype=bool)
+        for dj, di in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+            shifted = np.roll(shelf, di, axis=1)
+            if dj == 1:
+                shifted = np.vstack([shifted[1:], shifted[-1:]])
+            elif dj == -1:
+                shifted = np.vstack([shifted[:1], shifted[:-1]])
+            dil |= shifted
+        shelf = shelf | (dil & (water_a > 0) if water_a is not None else dil)
+    out["extended_continental_crust"] = shelf.astype(np.uint8)
     # асейсмический хребет = дивергентная граница
     out["aseismic_ridge"] = divergent.astype(np.uint8)
     # террейны: провинция terrane, островные дуги и кора у коллизии (аккреция)
