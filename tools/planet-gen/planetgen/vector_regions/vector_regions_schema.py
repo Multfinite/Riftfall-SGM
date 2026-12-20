@@ -54,8 +54,8 @@ def to_dict(graph: DomainGraph, *, include_polygons: bool = True) -> dict[str, A
         "radius_m": float(graph.radius_m),
         "domains": domains,
         "edges": edges,
-        "anchors": dict(graph.params.get("anchors", {})),
-        "provenance": dict(graph.params.get("provenance", {})),
+        "anchors": dict(getattr(graph, "anchors", {}) or {}),
+        "provenance": dict(getattr(graph, "provenance", {}) or {}),
         "validate": graph.validate(),
         "params": dict(graph.params),
     }
@@ -96,12 +96,18 @@ def from_dict(data: Mapping[str, Any]) -> DomainGraph:
             kind=str(raw.get("kind", "internal")),
         ))
     params = dict(data.get("params", {}))
-    params.setdefault("anchors", dict(data.get("anchors", {})))
-    params.setdefault("provenance", dict(data.get("provenance", {})))
+    anchors = data.get("anchors", None)
+    if anchors is None:
+        anchors = params.get("anchors", {})
+    provenance = data.get("provenance", None)
+    if provenance is None:
+        provenance = params.get("provenance", {})
     return DomainGraph(
         radius_m=float(data["radius_m"]),
         strategy=str(data.get("strategy", DEFAULT_STRATEGY)),
         params=params,
         domains=domains,
         edges=edges,
+        anchors=dict(anchors or {}),
+        provenance=dict(provenance or {}),
     )

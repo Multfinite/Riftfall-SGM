@@ -21,15 +21,17 @@ sys.path.insert(0, str(ROOT))
 
 from planetgen.climate import mesh as mesh_mod
 from planetgen.climate.polygons import _antimeridian_safe_pieces
-from planetgen.vector import (
+from planetgen.vector_regions import (
     AREA_REL_TOL,
     SCHEMA,
     VERSION,
+    Domain,
+    DomainGraph,
     from_dict,
     mesh_to_domain_graph,
     to_dict,
 )
-from planetgen.vector import spherical_ops
+from planetgen.vector_regions import spherical_ops
 
 
 def build_small():
@@ -146,11 +148,46 @@ def test_determinism():
     print("determinism ok")
 
 
+def test_validate_negative():
+    # bad centroid (NaN) and out-of-range xyz -> errors non-empty, ok False
+    g = DomainGraph(radius_m=1.0, domains=[], edges=[])
+    # build a minimal valid-ish graph then corrupt
+    from planetgen.vector_regions.domain_graph import BoundaryEdge
+    d0 = Domain(id=0, centroid_lon=float("nan"), centroid_lat=0.0, area_m2=1.0,
+                polygon=[], neighbors=[], representative_xyz=(float("inf"), 0.0, 0.0))
+    g2 = DomainGraph(radius_m=1.0, domains=[d0], edges=[])
+    rep = g2.validate()
+    assert rep["ok"] is False, rep
+    assert len(rep["errors"]) > 0, rep
+    assert rep["coords_ok"] is False, rep
+    # valid single-domain graph should be ok? area mismatch likely; use adapted mesh instead
+    m = build_small()
+    gv = mesh_to_domain_graph(m)
+    repv = gv.validate()
+    assert repv["ok"] is True, repv
+    print("validate negative ok")
+
+
+def test_schema_anchors_round_trip():
+    g = DomainGraph(radius_m=1.0, domains=[], edges=[],
+                    anchors={"a": 1}, provenance={"p": 2}, params={"x": 3})
+    d1 = to_dict(g)
+    assert d1["anchors"] == {"a": 1}
+    assert d1["provenance"] == {"p": 2}
+    assert d1["params"] == {"x": 3}
+    g2 = from_dict(d1)
+    d2 = to_dict(g2)
+    assert d1 == d2, (d1, d2)
+    print("anchors round-trip ok")
+
+
 def main():
     test_adapter_parity()
     test_schema_round_trip()
+    test_schema_anchors_round_trip()
     test_spherely_smoke()
     test_determinism()
+    test_validate_negative()
     print("ALL VEC-V1a TESTS OK")
 
 

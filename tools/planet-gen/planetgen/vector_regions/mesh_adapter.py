@@ -10,6 +10,7 @@ from typing import Any, Sequence
 
 import numpy as np
 
+from planetgen.climate import mesh as mesh_mod
 from planetgen.climate.mesh import Mesh
 
 from .domain_graph import BoundaryEdge, Domain, DomainGraph
@@ -82,11 +83,10 @@ def mesh_to_domain_graph(mesh: Mesh, *, is_water: Sequence[bool] | None = None,
             kind="internal",
         ))
 
-    params = dict(getattr(mesh, "params", {}) or {})
     params = {
-        "source_schema": getattr(mesh_mod_schema(), "SCHEMA", "planet.climate-mesh/1"),
+        "source_schema": getattr(mesh_mod, "SCHEMA", "planet.climate-mesh/1"),
         "source_strategy": getattr(mesh, "strategy", None),
-        "source_params": params,
+        "source_params": dict(getattr(mesh, "params", {}) or {}),
     }
     return DomainGraph(radius_m=float(mesh.radius_m), strategy=strategy, params=params,
                        domains=domains, edges=edges)

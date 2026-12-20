@@ -56,8 +56,10 @@ class BoundaryEdge:
 @dataclass
 class DomainGraph:
     radius_m: float
-    strategy: str = "vector-relief-anchored"
+    strategy: str = "relief-anchored"
     params: dict = field(default_factory=dict)
+    anchors: dict = field(default_factory=dict)
+    provenance: dict = field(default_factory=dict)
     domains: list[Domain] = field(default_factory=list)
     edges: list[BoundaryEdge] = field(default_factory=list)
 
@@ -95,8 +97,21 @@ class DomainGraph:
         coords_ok = True
         area_sum = 0.0
         for d in self.domains:
-            if not (-180.0 <= d.centroid_lon <= 180.0 and -90.0 <= d.centroid_lat <= 90.0):
+            if not (math.isfinite(d.centroid_lon) and math.isfinite(d.centroid_lat)):
                 coords_ok = False
+                errors.append(f"centroid-nonfinite:{d.id}")
+            elif not (-180.0 <= d.centroid_lon <= 180.0 and -90.0 <= d.centroid_lat <= 90.0):
+                coords_ok = False
+                errors.append(f"centroid-out-of-range:{d.id}")
+            if d.representative_xyz is not None:
+                try:
+                    _xyz_vals = [float(x) for x in d.representative_xyz]
+                except (TypeError, ValueError):
+                    _xyz_vals = None
+                if (_xyz_vals is None or len(_xyz_vals) != 3
+                        or not all(math.isfinite(v) for v in _xyz_vals)):
+                    coords_ok = False
+                    errors.append(f"representative-xyz-invalid:{d.id}")
             if not (math.isfinite(d.area_m2) and d.area_m2 > 0.0):
                 errors.append(f"area-invalid:{d.id}")
             area_sum += float(d.area_m2)
