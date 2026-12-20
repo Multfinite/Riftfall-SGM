@@ -332,6 +332,27 @@ def _mask_paths(mask, color):
     return out
 
 
+def _dot_paths(mask, color, ny, nx):
+    cells = [(j, i) for j in range(ny) for i in range(nx) if mask[j][i]]
+    if not cells:
+        return []
+    if len(cells) > 1:
+        min_dist = min(
+            abs(c1[0] - c2[0]) + abs(c1[1] - c2[1])
+            for idx, c1 in enumerate(cells) for c2 in cells[idx + 1:]
+        )
+    else:
+        min_dist = 4
+    r_px = max(2.0, min(6.0, 40.0 / max(1, min_dist)))
+    out = []
+    for j, i in cells:
+        cx = (i + 0.5) / nx * PANEL_W
+        cy = (j + 0.5) / ny * PANEL_H
+        out.append(f'<circle cx="{cx:.2f}" cy="{cy:.2f}" r="{r_px:.2f}" '
+                   f'fill="{color}" stroke="#20262e" stroke-width="0.3" opacity="0.85"/>')
+    return out
+
+
 def _band_paths(values, levels, color_fn):
     """Полигоны по полосам уровней с цветом от середины полосы."""
     out = []
@@ -422,9 +443,18 @@ def render_svg(state, out_path, *, title="Карты планеты", dt_my=1.0)
     for name, meta in LITOFORM_TYPES.items():
         mask = masks[name]
         cells = sum(sum(r) for r in mask)
+        color = _hsl(sum(ord(ch) for ch in name))
+        # Редкие особенности (точки/кластеры) рисуем кружками: контуры
+        # маршевых квадратов дают пустые или микроскопические полигоны.
+        if cells and cells < 200:
+            paths = _dot_paths(mask, color, ny, nx)
+        else:
+            paths = _mask_paths(mask, color) if cells else []
+        if not paths and cells:
+            paths = _dot_paths(mask, color, ny, nx)
         panels.append({
             "key": name, "title": f"{name} ({meta.get('role', '')}) — {cells} клеток",
-            "paths": _mask_paths(mask, _hsl(sum(ord(ch) for ch in name))) if cells else [],
+            "paths": paths,
             "arrows": [], "legend": notes.get(name, ""),
             "empty": None if cells else notes.get(name, "пусто"),
         })
