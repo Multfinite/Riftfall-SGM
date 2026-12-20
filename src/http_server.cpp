@@ -1,4 +1,5 @@
 #include "riftfall/sgm/http_server.hpp"
+#include "riftfall/sgm/pg_delta_store.hpp"
 #include "riftfall/sgm/json_codecs.hpp"
 #include "riftfall/sgm/observatory_ui.hpp"
 #include "riftfall/sgm/projection_router.hpp"
@@ -501,6 +502,14 @@ void SgmHttpServer::register_routes() {
                     !cause.contains("reasonCode") || !actor.contains("kind") ||
                     !actor.contains("id")) {
                     return std::string("missing deltaId/category/cause(kind,refId,reasonCode)/actor(kind,id)");
+                }
+                // Прямая запись в PostgreSQL через sqlpp11, если задан SGM_PG_DSN.
+                // Локальный JSONL остаётся запасным путём (offline/тесты).
+                if (auto& pg = riftfall::sgm::db::PgDeltaStore::instance(); pg.isEnabled()) {
+                    std::string pgErr = pg.appendDelta(wid, rec);
+                    if (pgErr.empty()) {
+                        return std::string();
+                    }
                 }
                 if (dataDir_.empty()) {
                     return std::string("dataDir is empty");
