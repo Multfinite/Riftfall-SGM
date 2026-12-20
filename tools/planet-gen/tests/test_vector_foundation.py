@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+"""VEC-V1a: vector foundation smoke/regression tests.
+
+Checks:
+- mesh_adapter parity: N/E/area/neighbor symmetry/a<b preserved
+- DomainGraph.validate() ok on adapted mesh
+- vector-regions schema round-trip (dict -> graph -> dict)
+- spherely wrapper: area + union adjacent smoke, antimeridian-safe pieces
+- determinism: same mesh -> same graph/schema
+"""
+from __future__ import annotations
+
+import math
+import sys
+from pathlib import Path
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from planetgen.climate import mesh as mesh_mod
+from planetgen.climate.polygons import _antimeridian_safe_pieces
+from planetgen.vector import (
+    AREA_REL_TOL,
+    SCHEMA,
+    VERSION,
+    from_dict,
+    mesh_to_domain_graph,
+    to_dict,
+)
+from planetgen.vector import spherical_ops
+
+
+def build_small():
+    return mesh_mod.build_mesh(freq=4, refine_levels=0)
+
+
+def test_adapter_parity():
+    m = build_small()
+    g = mesh_to_domain_graph(m)
+    assert g.n_domains == m.n_cells
+    assert g.n_edges == m.n_edges
+    # area parity
+    mesh_sum = sum(c.area_m2 for c in m.cells)
+    dom_sum = sum(d.area_m2 for d in g.domains)
+    assert abs(mesh_sum - dom_sum) <= 1e-6
+    sphere = 4.0 * math.pi * m.radius_m * m.radius_m
+    assert abs(dom_sum - sphere) / sphere <= AREA_REL_TOL
+    # symmetry and a<b
+    for i, d in enumerate(g.domains):
+        assert d.id == i
+        assert d.neighbors == sorted(set(d.neighbors))
+        for j in d.neighbors:
+            assert i in g.domains[j].neighbors
+    for e in g.edges:
+        assert 0 <= e.a < e.b < g.n_domains
+        assert e.length_m > 0.0
+        assert e.shared_length_m > 0.0
+    # edge pairs match neighbor pairs
+    pairs = {(e.a, e.b) for e in g.edges}
+    neigh_pairs = set()
+    for i, d in enumerate(g.domains):
+        for j in d.neighbors:
+            if i < j:
+                neigh_pairs.add((i, j))
+    assert pairs == neigh_pairs
+    rep = g.validate()
+    assert rep["ok"] is True, rep
+    assert rep["area_rel_error"] <= AREA_REL_TOL
+    print("adapter parity ok", g.n_domains, g.n_edges)
+
+
+def test_schema_round_trip():
+    m = build_small()
+    g = mesh_to_domain_graph(m, is_water=[(i % 2 == 0) for i in range(m.n_cells)])
+    d1 = to_dict(g, include_polygons=True)
+    assert d1["schema"] == SCHEMA
+    assert d1["version"] == VERSION
+    assert d1["strategy"] == "mesh-adapter"
+    g2 = from_dict(d1)
+    d2 = to_dict(g2, include_polygons=True)
+    assert d1["schema"] == d2["schema"]
+    assert d1["version"] == d2["version"]
+    assert d1["radius_m"] == d2["radius_m"]
+    assert len(d1["domains"]) == len(d2["domains"])
+    assert len(d1["edges"]) == len(d2["edges"])
+    assert d1["domains"][0]["id"] == d2["domains"][0]["id"]
+    assert d1["edges"][0] == d2["edges"][0]
+    rep = g2.validate()
+    assert rep["ok"] is True, rep
+    # no polygons option
+    d3 = to_dict(g, include_polygons=False)
+    assert "polygon" not in d3["domains"][0]
+    g3 = from_dict(d3)
+    assert g3.domains[0].polygon == []
+    print("schema round-trip ok")
+
+
+def test_spherely_smoke():
+    # small square-ish polygon
+    piece = [[(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (0.0, 0.0)]]
+    geog = spherical_ops.geography_from_pieces([piece])
+    area = spherical_ops.area_m2(geog)
+    assert area > 0.0
+    # roughly 111km * 111km near equator
+    assert 1.0e9 < area < 2.0e10
+    lon, lat = spherical_ops.centroid_lonlat(geog)
+    assert 0.0 < lon < 1.0
+    assert 0.0 < lat < 1.0
+    # adjacent union
+    piece2 = [[(1.0, 0.0), (2.0, 0.0), (2.0, 1.0), (1.0, 1.0), (1.0, 0.0)]]
+    g2 = spherical_ops.geography_from_pieces([piece2])
+    area2 = spherical_ops.area_m2(g2)
+    u = spherical_ops.union(geog, g2)
+    area_u = spherical_ops.area_m2(u)
+    assert abs((area + area2) - area_u) / area_u < 1e-6
+    inter = spherical_ops.intersection(geog, g2)
+    # touching boundary intersection has zero area (may be line/empty)
+    inter_area = spherical_ops.area_m2(inter)
+    assert inter_area < area * 1e-6
+    # boundary length / shared boundary
+    shared = spherical_ops.shared_boundary_length_m(geog, g2)
+    assert shared > 100000.0  # about 111km
+    # antimeridian-safe pieces reuse
+    split = _antimeridian_safe_pieces(piece)
+    assert len(split) == 1
+    # dateline-crossing ring gets split
+    crossing = [[(179.0, 0.0), (-179.0, 0.0), (-179.0, 1.0), (179.0, 1.0), (179.0, 0.0)]]
+    split2 = spherical_ops.antimeridian_safe_pieces(crossing)
+    assert len(split2) >= 2
+    total = 0.0
+    for p in split2:
+        total += spherical_ops.area_m2(spherical_ops.geography_from_pieces([p]))
+    assert total > 0.0
+    print("spherely smoke ok", area, area_u, shared)
+
+
+def test_determinism():
+    m = build_small()
+    g1 = mesh_to_domain_graph(m)
+    g2 = mesh_to_domain_graph(m)
+    d1 = to_dict(g1)
+    d2 = to_dict(g2)
+    assert d1 == d2
+    print("determinism ok")
+
+
+def main():
+    test_adapter_parity()
+    test_schema_round_trip()
+    test_spherely_smoke()
+    test_determinism()
+    print("ALL VEC-V1a TESTS OK")
+
+
+if __name__ == "__main__":
+    main()
