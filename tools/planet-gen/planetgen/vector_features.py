@@ -259,35 +259,6 @@ def split_line_antimeridian(coords: list[list[float]]) -> list[list[list[float]]
     return [p for p in parts if len(p) >= 2]
 
 
-# Коды границ по BOUNDARY_CODES (state_export.BOUNDARY_TYPE_NAMES), без импорта state_export.
-_CODE_DIVERGENT = 1
-_CODE_SUBDUCTION = 3
-_CODE_COLLISION = 4
-_CODE_FRACTURE = 7
-
-
-def _info_litoform(info: dict | None) -> str | None:
-    """Пара плит (из pair_info) -> имя litoform панели или None."""
-    if not info:
-        return None
-    code = int(info.get("code", 0) or 0)
-    kind = str(info.get("kind", "") or "")
-    ch = str(info.get("crust_h", "") or "").lower()
-    co = str(info.get("crust_o", "") or "").lower()
-    if code == _CODE_DIVERGENT or kind == "divergent":
-        # дивергент на океанической коре — срединный хребет; с континентальной — рифт
-        if ch == "oceanic" and co == "oceanic":
-            return "MidOceanRidge"
-        return "ContinentalRift"
-    if code == _CODE_SUBDUCTION or kind == "subduction":
-        return "SubductionZone"
-    if code == _CODE_COLLISION:
-        return "Suture"
-    if code == _CODE_FRACTURE:
-        return "FractureZone"
-    return None
-
-
 def _chaikin_open(points: list, iterations: int = 2) -> list:
     """Сглаживание разомкнутой ломаной алгоритмом Чайкина (концы сохраняются)."""
     pts = [(float(x), float(y)) for x, y in points]
@@ -304,7 +275,7 @@ def _chaikin_open(points: list, iterations: int = 2) -> list:
     return pts
 
 
-def trace_typed_boundaries(labels: Any, pair_info: dict, *,
+def trace_typed_boundaries(labels: Any, classify: Any, *,
                            smooth_iterations: int = 2) -> dict[str, dict]:
     """Гладкие типизированные границы плит на карте меток высокого разрешения.
 
@@ -322,7 +293,7 @@ def trace_typed_boundaries(labels: Any, pair_info: dict, *,
     from . import vector as _vector
 
     arr = _np.asarray(labels)
-    if arr.ndim != 2 or arr.size == 0 or not pair_info:
+    if arr.ndim != 2 or arr.size == 0 or not callable(classify):
         return {}
     rows, cols = int(arr.shape[0]), int(arr.shape[1])
 
@@ -345,12 +316,6 @@ def trace_typed_boundaries(labels: Any, pair_info: dict, *,
             if not active:
                 continue
 
-            def pair_lito(p: int, q: int) -> str | None:
-                if p == q:
-                    return None
-                key = (min(int(p), int(q)), max(int(p), int(q)))
-                return _info_litoform(pair_info.get(key))
-
             if len(active) == 2:
                 k1, k2 = active
                 labs: set[int] = set()
@@ -359,14 +324,22 @@ def trace_typed_boundaries(labels: Any, pair_info: dict, *,
                     labs.add(int(p)); labs.add(int(q))
                 if len(labs) == 2:
                     X, Y = sorted(labs)
-                    lito = _info_litoform(pair_info.get((X, Y)))
+                    mx = 0.5 * (mids[k1][0] + mids[k2][0])
+                    my = 0.5 * (mids[k1][1] + mids[k2][1])
+                    mlon, mlat = cell_to_lonlat(mx, my)
+                    lito = classify(X, Y, mlon, mlat)
                     if lito:
                         groups.setdefault(lito, []).append((mids[k1], mids[k2]))
             else:
                 centre = (i + 0.5, j + 0.5)
                 for k in active:
                     p, q = edges[k]
-                    lito = pair_lito(p, q)
+                    if p == q:
+                        continue
+                    mx = 0.5 * (mids[k][0] + centre[0])
+                    my = 0.5 * (mids[k][1] + centre[1])
+                    mlon, mlat = cell_to_lonlat(mx, my)
+                    lito = classify(int(p), int(q), mlon, mlat)
                     if lito:
                         groups.setdefault(lito, []).append((mids[k], centre))
 

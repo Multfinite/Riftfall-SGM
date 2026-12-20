@@ -287,7 +287,6 @@ def _plate_geo_inputs(*, plates: Any, labels: Any,
         "transform": FAULT_TYPE_NAMES.index("strike_slip"),
     }
     transform_fault_code = FAULT_TYPE_NAMES.index("transform_fault")
-    pair_info: dict[tuple[int, int], dict] = {}
     for j in range(ny):
         for i in range(nx):
             here = int(index[j, i])
@@ -306,11 +305,6 @@ def _plate_geo_inputs(*, plates: Any, labels: Any,
                 kind = str(kind)
                 has_slip = abs(approach) >= 5.0
                 code = boundary_type_code(kind, crusts[here], crusts[other], has_slip=has_slip)
-                if code > 0:
-                    pk = (min(here, other), max(here, other))
-                    pair_info.setdefault(pk, {
-                        "code": int(code), "kind": str(kind),
-                        "crust_h": crusts[here], "crust_o": crusts[other]})
                 if code > 0 and code > int(boundary_type[j, i]):
                     boundary_type[j, i] = code
                     fault_id[j, i] = min(255, code)
@@ -340,13 +334,34 @@ def _plate_geo_inputs(*, plates: Any, labels: Any,
 
     # V2/V4 vector-first: гладкие типизированные границы на полном разрешении
     # карты меток плит (fine_grid), а не ступенчатые центрлайны с сетки 64×32.
+    def classify_boundary(p: int, q: int, lon: float, lat: float) -> str | None:
+        """Boundary type directly from relative Euler plate motion at a point."""
+        try:
+            r = _unit(lat, lon)
+            kind, approach = _boundary_kind(motions[p], motions[q], r, seeds[p], seeds[q])
+            has_slip = abs(float(approach)) >= 5.0
+            code = boundary_type_code(kind, crusts[p], crusts[q], has_slip=has_slip)
+        except Exception:
+            return None
+        ch = str(crusts[p]).lower()
+        co = str(crusts[q]).lower()
+        if code == 1 or kind == "divergent":
+            return "MidOceanRidge" if (ch == "oceanic" and co == "oceanic") else "ContinentalRift"
+        if code == 3 or kind == "subduction":
+            return "SubductionZone"
+        if code == 4:
+            return "Suture"
+        if code == 7:
+            return "FractureZone"
+        return None
+
     typed_geoms: dict = {}
     try:
-        if labels is not None and pair_info:
+        if labels is not None and motions:
             lab_arr = np.asarray(labels)
             if lab_arr.ndim == 2 and lab_arr.shape[0] >= ny and lab_arr.shape[1] >= nx:
                 from . import vector_features as _vf
-                typed_geoms = _vf.trace_typed_boundaries(lab_arr, pair_info)
+                typed_geoms = _vf.trace_typed_boundaries(lab_arr, classify_boundary)
     except Exception:  # pragma: no cover - трассировка не должна валить генерацию
         typed_geoms = {}
     result["typed_boundary_geoms"] = typed_geoms

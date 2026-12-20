@@ -127,18 +127,20 @@ def test_line_centerline_coordinates_global():
 def test_trace_typed_boundaries_two_plates():
     rows, cols = 16, 32
     labels = [[0] * (cols // 2) + [1] * (cols // 2) for _ in range(rows)]
-    pair_ocean = {(0, 1): {"code": 1, "kind": "divergent",
-                           "crust_h": "oceanic", "crust_o": "oceanic"}}
-    res = vf.trace_typed_boundaries(labels, pair_ocean)
+    def classify_ocean(p, q, lon, lat):
+        return "MidOceanRidge" if {int(p), int(q)} == {0, 1} else None
+
+    res = vf.trace_typed_boundaries(labels, classify_ocean)
     assert "MidOceanRidge" in res, res.keys()
     g = res["MidOceanRidge"]
     assert g["type"] in ("LineString", "MultiLineString")
     lines = g["coordinates"] if g["type"] == "MultiLineString" else [g["coordinates"]]
     pts = [p for ln in lines for p in ln]
     assert pts and all(-180 <= x <= 180 and -90 <= y <= 90 for x, y in pts)
-    pair_cont = {(0, 1): {"code": 1, "kind": "divergent",
-                          "crust_h": "continental", "crust_o": "continental"}}
-    res2 = vf.trace_typed_boundaries(labels, pair_cont)
+    def classify_cont(p, q, lon, lat):
+        return "ContinentalRift" if {int(p), int(q)} == {0, 1} else None
+
+    res2 = vf.trace_typed_boundaries(labels, classify_cont)
     assert "ContinentalRift" in res2, res2.keys()
 
 
