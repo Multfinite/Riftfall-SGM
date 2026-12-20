@@ -79,6 +79,8 @@ def test_schema_round_trip():
     d1 = to_dict(g, include_polygons=True)
     assert d1["schema"] == SCHEMA
     assert d1["version"] == VERSION
+    # Legacy mesh reference-adapter provenance; relief-anchored is the V2 target
+    # builder label (design §3/§11 D4) and must not be claimed for icosphere geometry.
     assert d1["strategy"] == "mesh-adapter"
     g2 = from_dict(d1)
     d2 = to_dict(g2, include_polygons=True)

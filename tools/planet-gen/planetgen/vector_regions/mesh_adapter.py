@@ -6,14 +6,17 @@ mesh cells/edges into the VEC-0 DomainGraph shape.
 from __future__ import annotations
 
 import math
-from typing import Any, Sequence
-
-import numpy as np
+from typing import Sequence
 
 from planetgen.climate import mesh as mesh_mod
 from planetgen.climate.mesh import Mesh
 
 from .domain_graph import BoundaryEdge, Domain, DomainGraph
+
+# Provenance label for the legacy icosahedral mesh reference adapter.
+# "relief-anchored" (design §3) is reserved for V2 relief-built vector-regions
+# products; a mesh-derived debug/reference graph must not claim relief origin.
+MESH_ADAPTER_STRATEGY = "mesh-adapter"
 
 
 def _xyz_from_lonlat(lon_deg: float, lat_deg: float) -> tuple[float, float, float]:
@@ -39,7 +42,7 @@ def _normal_azimuth_deg_a_to_b(lon_a: float, lat_a: float, lon_b: float, lat_b: 
 def mesh_to_domain_graph(mesh: Mesh, *, is_water: Sequence[bool] | None = None,
                          landform_class: Sequence[int] | None = None,
                          height_m: Sequence[float] | None = None,
-                         strategy: str = "mesh-adapter") -> DomainGraph:
+                         strategy: str = MESH_ADAPTER_STRATEGY) -> DomainGraph:
     n = mesh.n_cells
     if is_water is not None and len(is_water) != n:
         raise ValueError("is_water length mismatch")
@@ -90,10 +93,3 @@ def mesh_to_domain_graph(mesh: Mesh, *, is_water: Sequence[bool] | None = None,
     }
     return DomainGraph(radius_m=float(mesh.radius_m), strategy=strategy, params=params,
                        domains=domains, edges=edges)
-
-
-def mesh_mod_schema():
-    # local import to keep adapter read-only and avoid circular confusion
-    from planetgen.climate import mesh as mesh_mod
-
-    return mesh_mod
