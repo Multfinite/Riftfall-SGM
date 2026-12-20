@@ -302,6 +302,28 @@ def _contour_bands(values, levels):
                        step=1, tolerance_deg=0.02)
 
 
+def _chaikin_smooth(ring, iterations=1):
+    if len(ring) < 4:
+        return list(ring)
+    pts = list(ring)
+    closed = (pts[0] == pts[-1]) if pts else False
+    if closed:
+        pts = pts[:-1]
+    for _ in range(iterations):
+        new_pts = []
+        n = len(pts)
+        for i in range(n):
+            p0 = pts[i]
+            p1 = pts[(i + 1) % n]
+            q = (p0[0] + (p1[0] - p0[0]) * 0.25, p0[1] + (p1[1] - p0[1]) * 0.25)
+            r = (p0[0] + (p1[0] - p0[0]) * 0.75, p0[1] + (p1[1] - p0[1]) * 0.75)
+            new_pts.append(q)
+            new_pts.append(r)
+        pts = new_pts
+    if closed:
+        pts.append(pts[0])
+    return pts
+
 def _polygons_path(polygons, w, h):
     """Полигоны (градусы lon/lat) -> один SVG path с правилом evenodd (дырки)."""
     def px(lon):
@@ -315,6 +337,7 @@ def _polygons_path(polygons, w, h):
         for ring in polygon:
             if len(ring) < 3:
                 continue
+            ring = _chaikin_smooth(ring, iterations=1)
             pts = [f"{px(x):.2f},{py(y):.2f}" for x, y in ring]
             parts.append("M " + " L ".join(pts) + " Z")
     return " ".join(parts)
