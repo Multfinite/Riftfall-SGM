@@ -5,9 +5,10 @@ field + water mask. Reuses existing relief sources as **read-only** inputs:
 
 - ``planetgen.hydro`` (``ocean_mask`` ~49, ``priority_flood`` ~84,
   ``find_lakes`` ~117-192) for ocean/lake/basin semantics;
-- ``planetgen.isobands`` (``build_bands`` ~26-79) for height-band thresholds;
-- ``planetgen.vector`` (``level_polygons``/``segments_for_levels``) available for
-  contour-derived anchors; here the raster cells are dissolved into domains;
+- Contour-based isobands (``planetgen.isobands.build_bands``) and
+  ``planetgen.vector.level_polygons`` are **not** used in V2; relief bands are
+  derived directly from raster cell heights. These contour sources are deferred
+  to V3.
 - ``planetgen.field.build_field`` is **never** invoked for tectonics -- only an
   already-produced height grid is consumed.
 
@@ -26,7 +27,7 @@ from .domain_graph import BoundaryEdge, Domain, DomainGraph
 from .policy import CoveragePolicy
 
 # Read-only sources (never modified).
-from planetgen import hydro, isobands, vector
+from planetgen import hydro
 
 
 EARTH_RADIUS_M = 6_371_000.0
@@ -44,16 +45,12 @@ def _infer_dims(field, nx, ny):
     arr = _as_list(field)
     rows = len(arr) if arr is not None else 0
     cols = len(arr[0]) if rows and isinstance(arr[0], (list, tuple)) else 0
+    # Cell-grid default: (ny, nx) shape is already cells. Node-grid callers
+    # must pass nx/ny explicitly (cell count = node count - 1).
     if nx is None:
-        if cols > 1:
-            nx = cols - 1
-        else:
-            nx = max(1, cols)
+        nx = max(1, cols)
     if ny is None:
-        if rows > 1:
-            ny = rows - 1
-        else:
-            ny = max(1, rows)
+        ny = max(1, rows)
     return nx, ny
 
 
@@ -104,7 +101,7 @@ def _normalize_water_mask(wm, nx, ny, cell_heights, sea_level):
             row = []
             for i in range(nx):
                 vals = [arr[j][i], arr[j][i + 1], arr[j + 1][i], arr[j + 1][i + 1]]
-                # water if at least 3 of 4 corners water
+                # water if at least 2 of 4 corners water
                 w = sum(1 for v in vals if bool(v))
                 row.append(w >= 2)
             out.append(row)
@@ -225,7 +222,7 @@ def build_relief_domain_graph(*args, **kwargs):
     # land height thresholds via quantiles
     land_hs = sorted(
         cell_h[j][i] for j in range(ny) for i in range(nx)
-        if (not wm[j][i]) and (i, j) not in lake_member
+        if not (bool(wm[j][i]) or cell_h[j][i] < sea_level or (i, j) in lake_member)
     )
     thresholds = [sea_level]
     if land_hs:
@@ -238,6 +235,8 @@ def build_relief_domain_graph(*args, **kwargs):
 
     def land_band_index(h):
         # returns index into thresholds (0..len-2)
+        if h < thresholds[0]:
+            return 0
         for k in range(len(thresholds) - 1):
             lo = thresholds[k]
             hi = thresholds[k + 1]
@@ -250,41 +249,36 @@ def build_relief_domain_graph(*args, **kwargs):
 
     # build groups: list of (kind, cells)
     groups = []  # list of dicts
-    # ocean cells
+    # ocean/shelf cells: water mask OR height below sea level OR lake member
     ocean_cells = []
-    shelf_cells = []
+    shelf_below_cells = []
+    shelf_above_cells = []
     for j in range(ny):
         for i in range(nx):
-            if (i, j) in lake_member:
+            is_water = bool(wm[j][i]) or (cell_h[j][i] < sea_level) or ((i, j) in lake_member)
+            if not is_water:
                 continue
-            if not wm[j][i]:
-                continue
-            if not om[j][i]:
-                continue
-            if cell_h[j][i] >= sea_level - shelf_depth:
-                shelf_cells.append((j, i))
+            if cell_h[j][i] < sea_level:
+                if cell_h[j][i] >= sea_level - shelf_depth:
+                    shelf_below_cells.append((j, i))
+                else:
+                    ocean_cells.append((j, i))
             else:
-                ocean_cells.append((j, i))
+                shelf_above_cells.append((j, i))
     if ocean_cells:
         groups.append({"kind": "ocean", "cells": ocean_cells})
-    if shelf_cells:
-        groups.append({"kind": "shelf", "cells": shelf_cells})
-    # lakes: one domain per lake
-    for s in lake_cell_sets:
-        groups.append({"kind": "lake", "cells": [(j, i) for (i, j) in [(c[0], c[1]) for c in s]] if False else [(c[1], c[0]) for c in s]})
-    # Actually lake cells stored as (ci,cj) = (i,j) in hydro; convert to (j,i)
-    # Redo lake groups cleanly:
-    groups = [g for g in groups if g["kind"] != "lake"]
-    for s in lake_cell_sets:
-        cells_ji = [(c[1], c[0]) for c in s]
-        groups.append({"kind": "lake", "cells": cells_ji})
-    # land bands
+    if shelf_below_cells:
+        groups.append({"kind": "shelf", "cells": shelf_below_cells})
+    if shelf_above_cells:
+        groups.append({"kind": "shelf", "cells": shelf_above_cells})
+    # lakes are NOT separate domains: lake cells stay part of the water mask
+    # (ocean/shelf above) and do not create kind="lake" nodes.
+    # land bands (only non-water cells)
     land_groups = {}
     for j in range(ny):
         for i in range(nx):
-            if (i, j) in lake_member:
-                continue
-            if wm[j][i]:
+            is_water = bool(wm[j][i]) or (cell_h[j][i] < sea_level) or ((i, j) in lake_member)
+            if is_water:
                 continue
             h = cell_h[j][i]
             bi = land_band_index(h)
@@ -299,7 +293,6 @@ def build_relief_domain_graph(*args, **kwargs):
             kind = "land"
         groups.append({"kind": kind, "cells": cells, "band": bi})
 
-    pass
     # Build pieces + stats per group
     group_data = []
     for g in groups:
@@ -442,8 +435,8 @@ def build_relief_domain_graph(*args, **kwargs):
             "ocean_mask": "hydro.ocean_mask",
             "priority_flood": "hydro.priority_flood",
             "find_lakes": "hydro.find_lakes",
-            "isobands": "isobands.build_bands",
-            "vector": "vector.level_polygons",
+            "method": "raster cell -> antimeridian-safe pieces -> spherely dissolve",
+            "contour_sources": "deferred to V3 (isobands/level_polygons)",
         },
         provenance={
             "builder": "relief_builder",

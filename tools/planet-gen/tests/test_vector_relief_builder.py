@@ -161,6 +161,40 @@ def test_aliases():
     print("aliases ok")
 
 
+def test_infer_dims_cell_grid():
+    field = [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]
+    nx, ny = rb._infer_dims(field, None, None)
+    assert (nx, ny) == (3, 2), (nx, ny)
+    print("infer dims ok", nx, ny)
+
+
+def test_no_straddle_sea_level():
+    field = [[-50.0, -10.0, 5.0, 100.0]]
+    g = rb.build_relief_domain_graph(field, 4, 1, sea_level=0.0)
+    rep = g.validate()
+    assert rep["ok"] is True, rep
+    kinds = [d.kind for d in g.domains]
+    # no domain spans sea_level
+    for d in g.domains:
+        if d.elevation_min_m is None or d.elevation_max_m is None:
+            continue
+        below = d.elevation_max_m <= 1e-6
+        above = d.elevation_min_m >= -1e-6
+        assert below or above, (d.kind, d.elevation_min_m, d.elevation_max_m)
+    # ocean/shelf for negative, land/highland for positive
+    assert any(d.kind in ("ocean", "shelf") for d in g.domains)
+    assert any(d.kind in ("land", "highland") for d in g.domains)
+    print("no straddle ok", kinds)
+
+
+def test_no_lake_kind():
+    field, nx, ny = _make_planet()
+    g = rb.build_relief_domain_graph(field, nx, ny, sea_level=0.0)
+    kinds = {d.kind for d in g.domains}
+    assert "lake" not in kinds
+    print("no lake kind ok", sorted(kinds))
+
+
 def main():
     test_covers_sphere()
     test_land_ocean_kinds()
@@ -173,6 +207,9 @@ def main():
     test_schema_roundtrip()
     test_simple_synthetic_grid()
     test_aliases()
+    test_infer_dims_cell_grid()
+    test_no_straddle_sea_level()
+    test_no_lake_kind()
     print("ALL VEC-V2 TESTS OK")
 
 
