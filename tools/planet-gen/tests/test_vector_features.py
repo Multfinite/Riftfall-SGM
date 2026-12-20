@@ -106,6 +106,24 @@ def test_records_from_state_and_l1_export():
     assert doc["polygons"][0]["vertices"]
 
 
+def test_line_centerline_coordinates_global():
+    # регрессия: центры клеток (0..nx, 0..ny) нельзя передавать в map_xy_to_lonlat
+    # (градусы [0,360]x[0,180]); иначе все линии уезжают в северо-западный угол.
+    ny, nx = 16, 32
+    grid = [[0] * nx for _ in range(ny)]
+    for i in range(4, 21):
+        grid[8][i] = 1  # горизонтальная линия у среднего ряда (~экватор)
+    geom = vf.mask_grid_to_lines(grid, ny, nx)
+    assert geom is not None and geom["type"] in ("LineString", "MultiLineString")
+    lines = geom["coordinates"] if geom["type"] == "MultiLineString" else [geom["coordinates"]]
+    pts = [p for line in lines for p in line]
+    lons = [p[0] for p in pts]
+    lats = [p[1] for p in pts]
+    assert -180 <= min(lons) and max(lons) <= 180
+    assert max(lons) - min(lons) > 150          # линия протяжённая по долготе
+    assert -15 < sum(lats) / len(lats) < 5      # средние широты, не 58..90
+
+
 if __name__ == "__main__":
     test_outline_records_mapxy_to_lonlat()
     test_vector_records_points_and_polygons()
@@ -113,4 +131,5 @@ if __name__ == "__main__":
     test_vector_index_point_in_polygon()
     test_split_ring_no_jump_closed()
     test_records_from_state_and_l1_export()
+    test_line_centerline_coordinates_global()
     print("vector_features ok")

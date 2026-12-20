@@ -227,10 +227,15 @@ def mask_grid_to_lines(grid: list[list], ny: int, nx: int) -> dict | None:
         return None
 
     parts: list[list[list[float]]] = []
+
+    def cell_to_lonlat(x: float, y: float) -> list[float]:
+        # x,y — в единицах клеток сетки (0..nx, 0..ny), НЕ градусы карты.
+        return [-180.0 + 360.0 * x / nx, 90.0 - 180.0 * y / ny]
+
     for chain in chains:
         if not chain or len(chain) < 2:
             continue
-        lonlat = [list(map_xy_to_lonlat(float(x), float(y))) for x, y in chain]
+        lonlat = [cell_to_lonlat(float(x), float(y)) for x, y in chain]
         for piece in split_line_antimeridian(lonlat):
             if len(piece) >= 2:
                 parts.append(piece)
