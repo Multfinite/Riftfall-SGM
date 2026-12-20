@@ -259,6 +259,143 @@ def split_line_antimeridian(coords: list[list[float]]) -> list[list[list[float]]
     return [p for p in parts if len(p) >= 2]
 
 
+# Коды границ по BOUNDARY_CODES (state_export.BOUNDARY_TYPE_NAMES), без импорта state_export.
+_CODE_DIVERGENT = 1
+_CODE_SUBDUCTION = 3
+_CODE_COLLISION = 4
+_CODE_FRACTURE = 7
+
+
+def _info_litoform(info: dict | None) -> str | None:
+    """Пара плит (из pair_info) -> имя litoform панели или None."""
+    if not info:
+        return None
+    code = int(info.get("code", 0) or 0)
+    kind = str(info.get("kind", "") or "")
+    ch = str(info.get("crust_h", "") or "").lower()
+    co = str(info.get("crust_o", "") or "").lower()
+    if code == _CODE_DIVERGENT or kind == "divergent":
+        # дивергент на океанической коре — срединный хребет; с континентальной — рифт
+        if ch == "oceanic" and co == "oceanic":
+            return "MidOceanRidge"
+        return "ContinentalRift"
+    if code == _CODE_SUBDUCTION or kind == "subduction":
+        return "SubductionZone"
+    if code == _CODE_COLLISION:
+        return "Suture"
+    if code == _CODE_FRACTURE:
+        return "FractureZone"
+    return None
+
+
+def _chaikin_open(points: list, iterations: int = 2) -> list:
+    """Сглаживание разомкнутой ломаной алгоритмом Чайкина (концы сохраняются)."""
+    pts = [(float(x), float(y)) for x, y in points]
+    for _ in range(max(0, iterations)):
+        if len(pts) < 3:
+            break
+        out = [pts[0]]
+        for i in range(len(pts) - 1):
+            p0, p1 = pts[i], pts[i + 1]
+            out.append((0.75 * p0[0] + 0.25 * p1[0], 0.75 * p0[1] + 0.25 * p1[1]))
+            out.append((0.25 * p0[0] + 0.75 * p1[0], 0.25 * p0[1] + 0.75 * p1[1]))
+        out.append(pts[-1])
+        pts = out
+    return pts
+
+
+def trace_typed_boundaries(labels: Any, pair_info: dict, *,
+                           smooth_iterations: int = 2) -> dict[str, dict]:
+    """Гладкие типизированные границы плит на карте меток высокого разрешения.
+
+    Маршевые квадраты (как ``plates.trace_outlines``), но каждый сегмент
+    типизируется по паре соседних плит через ``pair_info`` (код/кора из
+    попарной классификации ``_plate_geo_inputs``). Сегменты одного типа
+    сшиваются (``vector.chain``), сглаживаются Чайкиным и переводятся в
+    lon/lat. Возвращает ``{litoform: GeoJSON Line/MultiLineString}``.
+
+    В отличие от центрлайнов из растровой сетки 64×32, линии строятся на
+    полном разрешении меток (например 720×360) и идут по реальным границам
+    плит произвольной формы, а не по ортогональным центрам клеток.
+    """
+    import numpy as _np
+    from . import vector as _vector
+
+    arr = _np.asarray(labels)
+    if arr.ndim != 2 or arr.size == 0 or not pair_info:
+        return {}
+    rows, cols = int(arr.shape[0]), int(arr.shape[1])
+
+    def cell_to_lonlat(x: float, y: float) -> list[float]:
+        return [-180.0 + 360.0 * x / cols, 90.0 - 180.0 * y / rows]
+
+    groups: dict[str, list] = {}
+    for j in range(rows):
+        j1 = (j + 1) % rows
+        for i in range(cols):
+            i1 = (i + 1) % cols
+            a = int(arr[j, i]); b = int(arr[j, i1])
+            c = int(arr[j1, i1]); d = int(arr[j1, i])
+            if a == b == c == d:
+                continue
+            mids = ((i + 0.5, j), (i + 1.0, j + 0.5),
+                    (i + 0.5, j + 1.0), (i, j + 0.5))
+            edges = ((a, b), (b, c), (d, c), (a, d))
+            active = [k for k, (p, q) in enumerate(edges) if p != q]
+            if not active:
+                continue
+
+            def pair_lito(p: int, q: int) -> str | None:
+                if p == q:
+                    return None
+                key = (min(int(p), int(q)), max(int(p), int(q)))
+                return _info_litoform(pair_info.get(key))
+
+            if len(active) == 2:
+                k1, k2 = active
+                labs: set[int] = set()
+                for k in (k1, k2):
+                    p, q = edges[k]
+                    labs.add(int(p)); labs.add(int(q))
+                if len(labs) == 2:
+                    X, Y = sorted(labs)
+                    lito = _info_litoform(pair_info.get((X, Y)))
+                    if lito:
+                        groups.setdefault(lito, []).append((mids[k1], mids[k2]))
+            else:
+                centre = (i + 0.5, j + 0.5)
+                for k in active:
+                    p, q = edges[k]
+                    lito = pair_lito(p, q)
+                    if lito:
+                        groups.setdefault(lito, []).append((mids[k], centre))
+
+    result: dict[str, dict] = {}
+    for lito, segments in groups.items():
+        if not segments:
+            continue
+        try:
+            chains = _vector.chain(segments)
+        except Exception:
+            continue
+        lines: list[list[list[float]]] = []
+        for chain in chains:
+            if not chain or len(chain) < 2:
+                continue
+            pts = _chaikin_open(chain, smooth_iterations)
+            lonlat = [cell_to_lonlat(float(x), float(y)) for x, y in pts]
+            for part in split_line_antimeridian(lonlat):
+                if len(part) >= 2:
+                    lines.append(part)
+        if not lines:
+            continue
+        if len(lines) == 1:
+            result[lito] = {"type": "LineString", "coordinates": lines[0]}
+        else:
+            result[lito] = {"type": "MultiLineString", "coordinates": lines}
+    return result
+
+
 def mask_grid_to_points(grid: list[list], ny: int, nx: int) -> dict | None:
     """Центры клеток с mask>0 как MultiPoint (id в properties.ids)."""
     pts: list[list[float]] = []
@@ -336,7 +473,8 @@ def outline_records(plate_outlines: Iterable[tuple]) -> list[dict]:
     return out
 
 
-def vector_records_from_features(features: dict, ny: int, nx: int) -> list[dict]:
+def vector_records_from_features(features: dict, ny: int, nx: int,
+                                 overrides: dict | None = None) -> list[dict]:
     """V3: маски литосферных особенностей -> vector-feature records.
 
     ``features`` — словарь fieldId -> geo_field dict (результат
@@ -351,8 +489,12 @@ def vector_records_from_features(features: dict, ny: int, nx: int) -> list[dict]
         if not grid:
             continue
         short = field_id.split(".")[-1]
+        override_geom = (overrides or {}).get(litoform)
+        geom = override_geom if override_geom else None
         try:
-            if kind == "point":
+            if geom is not None:
+                pass  # высокоразрешенная гладкая типизированная граница уже задана
+            elif kind == "point":
                 geom = mask_grid_to_points(grid, ny, nx)
             elif kind == "line":
                 # осевая линия; для широких/ветвистых зон — фолбэк на ленту-полигон

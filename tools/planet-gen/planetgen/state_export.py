@@ -287,6 +287,7 @@ def _plate_geo_inputs(*, plates: Any, labels: Any,
         "transform": FAULT_TYPE_NAMES.index("strike_slip"),
     }
     transform_fault_code = FAULT_TYPE_NAMES.index("transform_fault")
+    pair_info: dict[tuple[int, int], dict] = {}
     for j in range(ny):
         for i in range(nx):
             here = int(index[j, i])
@@ -305,6 +306,11 @@ def _plate_geo_inputs(*, plates: Any, labels: Any,
                 kind = str(kind)
                 has_slip = abs(approach) >= 5.0
                 code = boundary_type_code(kind, crusts[here], crusts[other], has_slip=has_slip)
+                if code > 0:
+                    pk = (min(here, other), max(here, other))
+                    pair_info.setdefault(pk, {
+                        "code": int(code), "kind": str(kind),
+                        "crust_h": crusts[here], "crust_o": crusts[other]})
                 if code > 0 and code > int(boundary_type[j, i]):
                     boundary_type[j, i] = code
                     fault_id[j, i] = min(255, code)
@@ -331,6 +337,19 @@ def _plate_geo_inputs(*, plates: Any, labels: Any,
             "slipRateMmYr": round(float(same[np.argmax(np.abs(same))]), 3) if same.size else 0.0,
             "proxy": True, "source": "generated", "producer": "lithosphere.faults@0.1.0",
         })
+
+    # V2/V4 vector-first: гладкие типизированные границы на полном разрешении
+    # карты меток плит (fine_grid), а не ступенчатые центрлайны с сетки 64×32.
+    typed_geoms: dict = {}
+    try:
+        if labels is not None and pair_info:
+            lab_arr = np.asarray(labels)
+            if lab_arr.ndim == 2 and lab_arr.shape[0] >= ny and lab_arr.shape[1] >= nx:
+                from . import vector_features as _vf
+                typed_geoms = _vf.trace_typed_boundaries(lab_arr, pair_info)
+    except Exception:  # pragma: no cover - трассировка не должна валить генерацию
+        typed_geoms = {}
+    result["typed_boundary_geoms"] = typed_geoms
 
     result.update({
         "boundary_type": boundary_type,
@@ -761,7 +780,9 @@ def build_geology_scaffold(*, ny: int, nx: int, water: Any = None,
     try:
         from . import vector_features as _vf
         outline_records = _vf.outline_records(real.get("plate_outlines"))
-        feature_records = _vf.vector_records_from_features(features, ny, nx)
+        typed_overrides = real.get("typed_boundary_geoms") or {}
+        feature_records = _vf.vector_records_from_features(
+            features, ny, nx, overrides=typed_overrides)
         # Basin: hydro basin_id — отдельная area-маска (не часть lithosphere features).
         try:
             basin_grid = g("basin_id", u8_zero)

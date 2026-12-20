@@ -124,6 +124,24 @@ def test_line_centerline_coordinates_global():
     assert -15 < sum(lats) / len(lats) < 5      # средние широты, не 58..90
 
 
+def test_trace_typed_boundaries_two_plates():
+    rows, cols = 16, 32
+    labels = [[0] * (cols // 2) + [1] * (cols // 2) for _ in range(rows)]
+    pair_ocean = {(0, 1): {"code": 1, "kind": "divergent",
+                           "crust_h": "oceanic", "crust_o": "oceanic"}}
+    res = vf.trace_typed_boundaries(labels, pair_ocean)
+    assert "MidOceanRidge" in res, res.keys()
+    g = res["MidOceanRidge"]
+    assert g["type"] in ("LineString", "MultiLineString")
+    lines = g["coordinates"] if g["type"] == "MultiLineString" else [g["coordinates"]]
+    pts = [p for ln in lines for p in ln]
+    assert pts and all(-180 <= x <= 180 and -90 <= y <= 90 for x, y in pts)
+    pair_cont = {(0, 1): {"code": 1, "kind": "divergent",
+                          "crust_h": "continental", "crust_o": "continental"}}
+    res2 = vf.trace_typed_boundaries(labels, pair_cont)
+    assert "ContinentalRift" in res2, res2.keys()
+
+
 if __name__ == "__main__":
     test_outline_records_mapxy_to_lonlat()
     test_vector_records_points_and_polygons()
@@ -132,4 +150,5 @@ if __name__ == "__main__":
     test_split_ring_no_jump_closed()
     test_records_from_state_and_l1_export()
     test_line_centerline_coordinates_global()
+    test_trace_typed_boundaries_two_plates()
     print("vector_features ok")
