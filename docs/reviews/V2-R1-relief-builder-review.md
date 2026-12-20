@@ -106,3 +106,45 @@
 ### Вердикт повторной проверки
 
 `доработать` — закрыты 3 из 4 блокеров V2-R1 + миноры (dead pass, lake dead branch, corners comment), но lake-фolding (блокер 4) и классификация водных ячеек далеко выше sea_level (новый блокер) не реализованы; миноры __init__-экспорт и vestigial "lake" остаются.
+
+## V2-R1R2 — повторная проверка (коммит b9697e1)
+
+Дата: 2026-12-20
+Проверка независимая: grep/read по реальному коду + точечный прогон `tools/planet-gen/tests/test_vector_relief_builder.py` через `W:/Python/Python311/python.exe` (climate_mesh/relief не перегонялись — они зелёные). pip/сеть/Q:\ сканы не использовались.
+
+### Статус закрытий V2-R1R
+
+| V2-R1R пункт | Статус после b9697e1 |
+|---|---|
+| Водная классификация (ocean/shelf только океанские воды; shelf — мелкий, глубокий → ocean; внутренняя вода не shelf/ocean) | **закрыто** — код: `oceanic = om or h<sea_level`; не-oceanic → `inland_water_cells`; oceanic: `h >= sea_level - shelf_depth` → shelf, иначе ocean. Репы: `[[-5000,-100]]` → kinds {ocean, shelf}; `[[5000,5000,5000]]` с wm=True → без domain'ов (нет shelf/ocean/lake) (тесты test_deep_shallow_classification, test_high_inland_water_not_shelf) |
+| Озёра присоединяются к объёмлющему land-региону (тот же domain id), marker internal_water/water_cells | **закрыто частично** — lake ячеек (план, seed=1: [[5,6],[6,6],[6,7]], совпадают с find_lakes) присоединены к enclosing land-домену (id 2, kind=land; domain 2 polygon pieces 19 = 16 land + 3 lake); marker записан в graph.params (`internal_water_domains=[2]`, `internal_water_cells={'2': [[5,6],[6,6],[6,7]]`). Domain (domain_graph.py) не имеет полей internal_water/water_cells — см. блокер |
+| vestigial 'lake' из is_water кортежа | **закрыто** — `is_water=gd["kind"] in ("ocean", "shelf")` |
+| __init__.py экспорт алиасов | **закрыто** — `build_relief`, `relief_build`, `build_relief_builder` импортируются без ImportError (проверено) |
+
+### Остающиеся замечания
+
+#### Блокирующие замечания
+
+| Место | Дефект | Основание | Что исправить |
+|---|---|---|---|
+| `tools/planet-gen/planetgen/vector_regions/domain_graph.py` (Domain, ~строки 21-36) | Domain не имеет internal_water/water_cells полей; marker реализован только в graph.params (relief_builder.py:474-482) | Требование V2-R1R2: «на land-домене есть internal_water/water_cells маркер»; marker не доступен на самом Domain-объекте (to_dict/from_dict domain_graph тоже не несут его) | Добавить поля `internal_water` (bool) / `internal_water_cells` (list) в Domain (domain_graph.py), заполнить их при сборке групп с inland-water ячеек, и включить в to_dict/from_dict при необходимости |
+| `tools/planet-gen/planetgen/vector_regions/relief_builder.py:276-285` и `:288-297` | Дублирующийся блок построения `land_groups` (две идентичные конструкции `land_groups = {}` + цикл) | Мёртвый код, удвоение работы по всем ячейкам | Удалить первую конструкцию (строки 276-285), оставить единственный блок |
+
+#### Неблокирующие замечания
+
+| Место | Дефект | Основание | Что исправить |
+|---|---|---|---|
+| `tools/planet-gen/planetgen/vector_regions/relief_builder.py:286-287` | Устаревший комментарий: «lake cells stay part of the water mask (ocean/shelf above)» — противоречит новой логике (lake ячейки объединяются с land-регионом) | Неверная документация | Обновить комментарий: lake ячейки присоединяются к enclosing land-региону с internal-water маркером |
+| Наблюение: inland-water ячейки без объёмлющего land-предка молча отбрасываются (`if target is None: continue`) | На поле [[5000,5000,5000]] с wm=True все ячейки inland, объёмлющего land нет → n_domains=0, ячейки не попадают ни в один домен | Требование не определяет поведение; молинное отбрасывание может потерять воду | Принять решение: либо явно документировать отбрасывание, либо добавить домен/обработку |
+
+### Проверенные факты повторной проверки (V2-R1R2)
+
+- git show --stat HEAD (b9697e1): только `docs/reviews/V2-F2-fixes.md`, `docs/reviews/V2-R1-relief-builder-review.md`, `vector_regions/__init__.py`, `vector_regions/relief_builder.py`, `tests/test_vector_relief_builder.py`; production (climate/, hydro.py, isobands.py, field.py, vector.py, solver/wind/moisture/ocean/mesh_pipeline/sampling/regions) не изменены.
+- Тесты: `test_vector_relief_builder.py` → "ALL VEC-V2 TESTS OK", rc=0 (включает test_inland_water_joined_to_land, test_deep_shallow_classification, test_high_inland_water_not_shelf).
+- Планет (seed=1, 24x12, node-grid 13x25, nx=24, ny=12): validate ok; Σarea_rel_error=0.0 (≤ AREA_REL_TOL=1e-9); соседства симметричны; рёбра a<b, length_m>0, shared_length_m>0; centroid/xyz конечны, |xyz|=1.0; kinds {'highland','land','ocean','shelf'}; n_domains=5, n_edges=10; ни один домен не пересекает sea_level.
+- Lake (seed=1): find_lakes → 3 ячейки [(5,6),(6,6),(6,7)]; они присоединены к domain id=2 (kind=land), domain 2 polygon pieces 19 (16 land + 3 lake); internal_water_domains=[2]; params internal_water_cells {'2': [[5,6],[6,6],[6,7]]}.
+- Регрессии classification: field [[-5000,-100]] → kinds {ocean, shelf}; field [[5000,5000,5000]] wm=True → kinds {} (нет shelf/ocean/lake).
+
+### Вердикт повторной проверки
+
+`доработать` — закрыты оба блокера V2-R1R (водная классификация + lake-фolding в основном), миноры vestigial 'lake' и __init__-экспорт закрыты; осталось: internal_water/water_cells маркер отсутствует на Domain (блокер), дублирующийся блок land_groups и устаревший комментарий (миноры).

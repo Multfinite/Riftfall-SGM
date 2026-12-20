@@ -32,6 +32,8 @@ class Domain:
     landform_class: int | None = None
     representative_xyz: tuple[float, float, float] | None = None
     is_water: bool | None = None
+    internal_water: bool = False
+    internal_water_cells: list = field(default_factory=list)
 
     @property
     def center_lon(self) -> float:

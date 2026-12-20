@@ -269,9 +269,9 @@ def build_relief_domain_graph(*args, **kwargs):
             else:
                 ocean_cells.append((j, i))
     if ocean_cells:
-        groups.append({"kind": "ocean", "cells": ocean_cells, "internal_water_cells": []})
+        groups.append({"kind": "ocean", "cells": ocean_cells, "internal_water": False, "internal_water_cells": []})
     if shelf_cells:
-        groups.append({"kind": "shelf", "cells": shelf_cells, "internal_water_cells": []})
+        groups.append({"kind": "shelf", "cells": shelf_cells, "internal_water": False, "internal_water_cells": []})
 
     # land bands (only non-water cells)
     land_groups = {}
@@ -283,19 +283,10 @@ def build_relief_domain_graph(*args, **kwargs):
             h = cell_h[j][i]
             bi = land_band_index(h)
             land_groups.setdefault(bi, []).append((j, i))
-    # lakes are NOT separate domains: lake cells stay part of the water mask
-    # (ocean/shelf above) and do not create kind="lake" nodes.
-    # land bands (only non-water cells)
-    land_groups = {}
-    for j in range(ny):
-        for i in range(nx):
-            is_water = bool(wm[j][i]) or (cell_h[j][i] < sea_level) or ((i, j) in lake_member)
-            if is_water:
-                continue
-            h = cell_h[j][i]
-            bi = land_band_index(h)
-            land_groups.setdefault(bi, []).append((j, i))
     # Fold inland-water cells into the enclosing/neighbouring land region.
+    # True lake polygon holes (vector rings) are deferred to V3; here the
+    # lake cells are merged into the land domain cell set with an internal-water
+    # marker (Domain.internal_water / internal_water_cells).
     # True lake polygon holes (vector rings) are deferred to V3; here the
     # lake cells are merged into the land domain cell set with an internal-water
     # marker (params['internal_water_cells']).
@@ -313,6 +304,7 @@ def build_relief_domain_graph(*args, **kwargs):
         for (j, i) in lg["cells"]:
             land_cell_index[(j, i)] = idx
     all_land_cells = list(land_cell_index.keys())
+    water_fallback_count = 0
     for (j, i) in inland_water_cells:
         # prefer 4-neighbour land cell
         target = None
@@ -324,7 +316,10 @@ def build_relief_domain_graph(*args, **kwargs):
             # fallback: nearest land cell by Manhattan distance
             best = min(all_land_cells, key=lambda c: abs(c[0]-j)+abs(c[1]-i))
             target = land_cell_index[best]
+            water_fallback_count += 1
         if target is None:
+            # no land at all: cell is dropped (counted)
+            water_fallback_count += 1
             continue
         lg = land_group_list[target]
         if (j, i) not in lg["cells"]:
@@ -332,6 +327,7 @@ def build_relief_domain_graph(*args, **kwargs):
         lg["internal_water_cells"].append((j, i))
     for lg in land_group_list:
         groups.append({"kind": lg["kind"], "cells": lg["cells"], "band": lg["band"],
+                       "internal_water": bool(lg["internal_water_cells"]),
                        "internal_water_cells": lg["internal_water_cells"]})
 
     # Build pieces + stats per group
@@ -371,6 +367,7 @@ def build_relief_domain_graph(*args, **kwargs):
             "hmax": float(max(hs)) if hs else None,
             "geog": geog,
             "internal_water_cells": list(g.get("internal_water_cells", [])),
+            "internal_water": bool(g.get("internal_water", False)),
         })
 
     # Filter min_area (drop tiny groups) -- merge not implemented; drop if below
@@ -456,6 +453,8 @@ def build_relief_domain_graph(*args, **kwargs):
             elevation_mean_m=(gd["hmin"] + gd["hmax"]) / 2.0 if (gd["hmin"] is not None and gd["hmax"] is not None) else None,
             representative_xyz=xyz,
             is_water=gd["kind"] in ("ocean", "shelf"),
+            internal_water=bool(gd.get("internal_water", False)),
+            internal_water_cells=[list(c) for c in gd.get("internal_water_cells", [])],
         ))
 
     # sort edges already canonical i<j
@@ -480,6 +479,7 @@ def build_relief_domain_graph(*args, **kwargs):
                 idx for idx, gd in enumerate(group_data)
                 if gd.get("internal_water_cells")
             ],
+            "water_fallback_count": water_fallback_count,
         },
         anchors={
             "sea_level": sea_level,

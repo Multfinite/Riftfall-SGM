@@ -29,6 +29,8 @@ def to_dict(graph: DomainGraph, *, include_polygons: bool = True) -> dict[str, A
             },
             "landform_class": d.landform_class,
             "is_water": d.is_water,
+            "internal_water": bool(getattr(d, "internal_water", False)),
+            "internal_water_cells": [list(c) for c in getattr(d, "internal_water_cells", [])],
             "neighbors": [int(x) for x in d.neighbors],
         }
         if d.representative_xyz is not None:
@@ -83,6 +85,8 @@ def from_dict(data: Mapping[str, Any]) -> DomainGraph:
             landform_class=raw.get("landform_class"),
             representative_xyz=tuple(raw["representative_xyz"]) if raw.get("representative_xyz") is not None else None,
             is_water=raw.get("is_water"),
+            internal_water=bool(raw.get("internal_water", False)),
+            internal_water_cells=[list(c) for c in raw.get("internal_water_cells", [])],
         ))
     edges = []
     for raw in data.get("edges", []):

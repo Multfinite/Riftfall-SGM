@@ -228,7 +228,26 @@ def test_high_inland_water_not_shelf():
     assert "shelf" not in kinds
     assert "ocean" not in kinds
     assert "lake" not in kinds
+    assert g.params.get("water_fallback_count", 0) > 0
     print("high inland water not shelf/ocean/lake ok", sorted(kinds))
+
+
+def test_internal_water_marker_roundtrip():
+    field, nx, ny = _make_planet()
+    g = rb.build_relief_domain_graph(field, nx, ny, sea_level=0.0)
+    iw_domains = g.params.get("internal_water_domains", [])
+    assert iw_domains
+    for did in iw_domains:
+        d = g.domains[did]
+        assert d.internal_water is True
+        assert d.internal_water_cells == g.params["internal_water_cells"][str(did)]
+    d1 = to_dict(g)
+    g2 = from_dict(d1)
+    for did in iw_domains:
+        d = g2.domains[did]
+        assert d.internal_water is True
+        assert d.internal_water_cells == g.domains[did].internal_water_cells
+    print("internal water marker roundtrip ok", iw_domains)
 
 
 def main():
@@ -249,6 +268,7 @@ def main():
     test_inland_water_joined_to_land()
     test_deep_shallow_classification()
     test_high_inland_water_not_shelf()
+    test_internal_water_marker_roundtrip()
     print("ALL VEC-V2 TESTS OK")
 
 
