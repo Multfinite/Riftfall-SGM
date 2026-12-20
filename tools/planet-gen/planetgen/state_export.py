@@ -251,6 +251,18 @@ def _plate_geo_inputs(*, plates: Any, labels: Any,
     if plates_table:
         result["plates_table"] = plates_table
 
+    # V1 (vector-first): сохраняем уже вычисленные векторные контуры плит,
+    # раньше они жили только в памяти Plate.outline и выбрасывались.
+    outline_pairs = []
+    for plate_idx, p in enumerate(plate_list):
+        outline = getattr(p, "outline", None)
+        if outline:
+            pid = int(getattr(p, "plate_id", plate_idx + 1) or plate_idx + 1)
+            crust = str(getattr(p, "crust", "") or "").lower()
+            outline_pairs.append((pid, crust, [list(piece) for piece in outline]))
+    if outline_pairs:
+        result["plate_outlines"] = outline_pairs
+
     # ── границы/деформации по field.py (PlateMotion + _boundary_kind) ────────
     try:
         from .field import PlateMotion, _boundary_kind, _unit
@@ -733,6 +745,18 @@ def build_geology_scaffold(*, ny: int, nx: int, water: Any = None,
     river_network = real.get("river_network", [])
     features = _lithosphere_features(ny, nx, real, water)
 
+    # V1/V3 (vector-first): векторные представления для хранения в state и
+    # прямого рендера просмотрщиком. Строятся из уже вычисленных контуров плит
+    # и масок особенностей; сбой векторизации не ломает растровый генератор.
+    outline_records: list = []
+    feature_records: list = []
+    try:
+        from . import vector_features as _vf
+        outline_records = _vf.outline_records(real.get("plate_outlines"))
+        feature_records = _vf.vector_records_from_features(features, ny, nx)
+    except Exception:  # pragma: no cover - защитный контур
+        outline_records, feature_records = [], []
+
     return {
         "static": {
             "lithosphere.plate_id": _geo_field(
@@ -792,6 +816,14 @@ def build_geology_scaffold(*, ny: int, nx: int, water: Any = None,
                 producer="lithosphere.faults@0.1.0",
                 recordSchema=GEO_RECORD_SCHEMA, appendOnly=False),
             **features,
+            "lithosphere.plate_outlines": _geo_field(
+                kind="table", units="1", data=outline_records, tier="should", proxy=True,
+                producer="lithosphere.plates@0.2.0",
+                recordSchema="planet.geology/vector-feature/1", appendOnly=False),
+            "lithosphere.vector_features": _geo_field(
+                kind="table", units="1", data=feature_records, tier="should", proxy=True,
+                producer="lithosphere.features@0.2.0",
+                recordSchema="planet.geology/vector-feature/1", appendOnly=False),
         },
         "initial": {
             "lithosphere.sediment_thickness_m": _geo_field(

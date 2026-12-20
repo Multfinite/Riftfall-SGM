@@ -355,4 +355,25 @@ def apply_litoforms(state: dict, source_path: str, *, mode: str = "soft",
             encoding="utf-8", newline="\n")
         summary["combined"] = str(out_dir / "litoforms.json")
         summary["masksDir"] = str(out_dir)
+
+    # V5 (vector-first): исходные GeoJSON-фичи сохраняем как векторные записи
+    # litoform_external, чтобы произвольные полигоны/линии/точки не терялись
+    # (растровые маски — производное представление). Плюс GeoJSON-экспорт.
+    try:
+        from . import vector_features as _vf
+        ext_records = _vf.external_feature_records(features, str(source_path))
+        if ext_records:
+            vf = plates_layer.get("lithosphere.vector_features")
+            if not isinstance(vf, dict) or not isinstance(vf.get("data"), list):
+                vf = {"kind": "table", "units": "1", "data": [],
+                      "recordSchema": _vf.VECTOR_RECORD_SCHEMA, "appendOnly": False,
+                      "source": "imported", "producer": _vf.PRODUCER_EXTERNAL}
+                plates_layer["lithosphere.vector_features"] = vf
+            vf["data"].extend(ext_records)
+            summary["externalVectorFeatures"] = len(ext_records)
+            if out_dir is not None:
+                _vf.write_geojson(out_dir / "imported_features.geojson", ext_records)
+    except Exception:
+        pass
+
     return summary

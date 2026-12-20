@@ -324,8 +324,13 @@ def _chaikin_smooth(ring, iterations=1):
         pts.append(pts[0])
     return pts
 
-def _polygons_path(polygons, w, h):
-    """Полигоны (градусы lon/lat) -> один SVG path с правилом evenodd (дырки)."""
+def _polygons_path(polygons, w, h, smooth=True):
+    """Полигоны (градусы lon/lat) -> один SVG path с правилом evenodd (дырки).
+
+    smooth=False — для уже сглаженных векторных контуров из state (vector-first,
+    V4): повторное Чайкин-сглаживание им не нужно; raster fallback оставляет
+    smooth=True для сырых маршевых квадратов.
+    """
     def px(lon):
         return (lon + 180.0) / 360.0 * w
 
@@ -337,10 +342,41 @@ def _polygons_path(polygons, w, h):
         for ring in polygon:
             if len(ring) < 3:
                 continue
-            ring = _chaikin_smooth(ring, iterations=1)
+            if smooth:
+                ring = _chaikin_smooth(ring, iterations=1)
             pts = [f"{px(x):.2f},{py(y):.2f}" for x, y in ring]
             parts.append("M " + " L ".join(pts) + " Z")
     return " ".join(parts)
+
+
+def _vector_geometry_paths(geoms, color):
+    """Vector-first (V4): GeoJSON-геометрия из state -> SVG элементы панели.
+
+    Polygon/MultiPolygon -> заливка path; Point/MultiPoint -> кружки.
+    Координаты уже в lon/lat; проекция та же, что у растровых контуров.
+    """
+    out = []
+    for geom in geoms or []:
+        if not isinstance(geom, dict):
+            continue
+        gtype = geom.get("type")
+        coords = geom.get("coordinates")
+        if gtype in ("Polygon", "MultiPolygon") and coords:
+            polys = coords if gtype == "MultiPolygon" else [coords]
+            d = _polygons_path(polys, PANEL_W, PANEL_H, smooth=False)
+            if d:
+                out.append(f'<path d="{d}" fill="{color}" fill-rule="evenodd" '
+                           f'stroke="{color}" stroke-width="0.4"/>')
+        elif gtype in ("Point", "MultiPoint") and coords:
+            pts = [coords] if gtype == "Point" else coords
+            for pt in pts:
+                if not pt or len(pt) < 2:
+                    continue
+                cx = (float(pt[0]) + 180.0) / 360.0 * PANEL_W
+                cy = (90.0 - float(pt[1])) / 180.0 * PANEL_H
+                out.append(f'<circle cx="{cx:.2f}" cy="{cy:.2f}" r="3.5" '
+                           f'fill="{color}" stroke="#20262e" stroke-width="0.3" opacity="0.9"/>')
+    return out
 
 
 def _mask_paths(mask, color):
@@ -408,6 +444,27 @@ def render_svg(state, out_path, *, title="Карты планеты", dt_my=1.0)
     masks, notes = derive_litoform_masks(state)
     arrows = plate_motion(state, dt_my)
 
+    # V4 vector-first: векторные особенности из state (table vector-feature).
+    # Если для панели есть вектор — рендерим его напрямую, без маршевых квадратов.
+    vectors_by_name: dict[str, list] = {}
+    try:
+        static_layer = state.get("layers", {}).get("static", {}) or {}
+        # vector_features — особенности (точки/полигоны); plate_outlines —
+        # гладкие контуры плит с litoform ContinentalCrust/OceanicCrust (V1/V4).
+        for field in ("lithosphere.vector_features", "lithosphere.plate_outlines"):
+            table = static_layer.get(field)
+            if not isinstance(table, dict):
+                continue
+            for rec in table.get("data", []) or []:
+                if not isinstance(rec, dict):
+                    continue
+                lito = (rec.get("properties") or {}).get("litoform")
+                geom = rec.get("geometry")
+                if lito and isinstance(geom, dict):
+                    vectors_by_name.setdefault(lito, []).append(geom)
+    except Exception:
+        vectors_by_name = {}
+
     elevation = _to_ny_nx(_grid(state, ("static", "elevation_m")), ny, nx)
     age_s = _to_ny_nx(_grid(state, ("static", "lithosphere.crust_age_s")), ny, nx)
 
@@ -468,19 +525,24 @@ def render_svg(state, out_path, *, title="Карты планеты", dt_my=1.0)
         mask = masks[name]
         cells = sum(sum(r) for r in mask)
         color = _hsl(sum(ord(ch) for ch in name))
-        # Редкие особенности (точки/кластеры) рисуем кружками: контуры
-        # маршевых квадратов дают пустые или микроскопические полигоны.
-        if cells and cells < 200:
-            paths = _dot_paths(mask, color, ny, nx)
-        else:
-            paths = _mask_paths(mask, color) if cells else []
-        if not paths and cells:
-            paths = _dot_paths(mask, color, ny, nx)
+        # V4 vector-first: прямой рендер векторных записей state, если они есть.
+        vec_geoms = vectors_by_name.get(name)
+        paths = _vector_geometry_paths(vec_geoms, color) if vec_geoms else []
+        if not paths:
+            # Растровый fallback (старые state без вектора или панели без вектора).
+            # Редкие особенности (точки/кластеры) рисуем кружками: контуры
+            # маршевых квадратов дают пустые или микроскопические полигоны.
+            if cells and cells < 200:
+                paths = _dot_paths(mask, color, ny, nx)
+            else:
+                paths = _mask_paths(mask, color) if cells else []
+            if not paths and cells:
+                paths = _dot_paths(mask, color, ny, nx)
         panels.append({
             "key": name, "title": f"{name} ({meta.get('role', '')}) — {cells} клеток",
             "paths": paths,
             "arrows": [], "legend": notes.get(name, ""),
-            "empty": None if cells else notes.get(name, "пусто"),
+            "empty": None if (cells or paths) else notes.get(name, "пусто"),
         })
 
     cols = 2
