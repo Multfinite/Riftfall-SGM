@@ -45,6 +45,9 @@ def test_all_feature_fields_are_generated():
         "lithosphere.seamount_id", "lithosphere.terrane_id",
         "lithosphere.transitional_crust", "lithosphere.transform_boundary",
         "lithosphere.orogenic_belt", "lithosphere.passive_margin",
+        "lithosphere.mid_ocean_ridge", "lithosphere.continental_rift",
+        "lithosphere.fracture_zone_line", "lithosphere.suture_line",
+        "lithosphere.subduction_line",
     }
     assert expected <= set(fields), expected - set(fields)
     cells = {name: sum(v for row in card["data"] for v in row) for name, card in fields.items()}
@@ -53,7 +56,9 @@ def test_all_feature_fields_are_generated():
                  "lithosphere.hot_spot_trail_id", "lithosphere.extended_continental_crust",
                  "lithosphere.terrane_id", "lithosphere.transitional_crust",
                  "lithosphere.transform_boundary", "lithosphere.orogenic_belt",
-                 "lithosphere.passive_margin"):
+                 "lithosphere.passive_margin", "lithosphere.mid_ocean_ridge",
+                 "lithosphere.continental_rift", "lithosphere.suture_line",
+                 "lithosphere.subduction_line"):
         assert cells[name] > 0, (name, cells)
     assert cells["lithosphere.ophiolite_id"] > 0, "океан у коллизии"
     assert cells["lithosphere.terrane_boundary"] > 0, "дуга = террейн"
@@ -66,7 +71,7 @@ def test_all_feature_fields_are_generated():
 
 def test_missing_inputs_give_empty_masks_not_errors():
     fields = _lithosphere_features(NY, NX, {})
-    assert len(fields) == 17
+    assert len(fields) == 22
     assert all(not any(any(r) for r in card["data"]) or True for card in fields.values())
     assert sum(v for row in fields["lithosphere.volcano_id"]["data"] for v in row) == 0
     assert sum(v for row in fields["lithosphere.aseismic_ridge"]["data"] for v in row) == 0

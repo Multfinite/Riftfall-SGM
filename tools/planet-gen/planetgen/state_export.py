@@ -626,6 +626,14 @@ def _lithosphere_features(ny: int, nx: int, real: dict, water: Any = None) -> di
     out["extended_continental_crust"] = shelf.astype(np.uint8)
     # асейсмический хребет = дивергентная граница
     out["aseismic_ridge"] = divergent.astype(np.uint8)
+    # типизированные линейные границы (vector-first V2): из них строятся
+    # векторные LineString/ленты для панелей хребта, рифта, разлома, шва, субдукции.
+    fracture = bound == BOUNDARY_TYPE_NAMES.index("fracture_zone")
+    out["mid_ocean_ridge"] = (divergent & oceanic).astype(np.uint8)
+    out["continental_rift"] = (divergent & continental).astype(np.uint8)
+    out["fracture_zone_line"] = fracture.astype(np.uint8)
+    out["suture_line"] = collision.astype(np.uint8)
+    out["subduction_line"] = subduction.astype(np.uint8)
     # террейны: провинция terrane, островные дуги и кора у коллизии (аккреция)
     terrane = (prov == PROVINCE_TYPE_NAMES.index("terrane")) if prov is not None \
         else np.zeros((ny, nx), dtype=bool)
@@ -754,6 +762,20 @@ def build_geology_scaffold(*, ny: int, nx: int, water: Any = None,
         from . import vector_features as _vf
         outline_records = _vf.outline_records(real.get("plate_outlines"))
         feature_records = _vf.vector_records_from_features(features, ny, nx)
+        # Basin: hydro basin_id — отдельная area-маска (не часть lithosphere features).
+        try:
+            basin_grid = g("basin_id", u8_zero)
+            basin_arr = np.asarray(basin_grid)
+            if basin_arr.size and (basin_arr > 0).any():
+                basin_mask = (basin_arr > 0).astype(np.uint8).tolist()
+                basin_geom = _vf.mask_grid_to_geometry(basin_mask, ny, nx)
+                basin_rec = _vf.vector_record(
+                    "feat:basin", "lithosphere_feature", "Basin", basin_geom,
+                    {"fieldId": "lithosphere.basin_id", "geometryKind": "polygon"})
+                if basin_rec:
+                    feature_records.append(basin_rec)
+        except Exception:
+            pass
     except Exception:  # pragma: no cover - защитный контур
         outline_records, feature_records = [], []
 

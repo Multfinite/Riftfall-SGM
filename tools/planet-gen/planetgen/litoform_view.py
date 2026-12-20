@@ -376,6 +376,22 @@ def _vector_geometry_paths(geoms, color):
                 cy = (90.0 - float(pt[1])) / 180.0 * PANEL_H
                 out.append(f'<circle cx="{cx:.2f}" cy="{cy:.2f}" r="3.5" '
                            f'fill="{color}" stroke="#20262e" stroke-width="0.3" opacity="0.9"/>')
+        elif gtype in ("LineString", "MultiLineString") and coords:
+            lines = [coords] if gtype == "LineString" else coords
+            subpaths = []
+            for line in lines:
+                if not line or len(line) < 2:
+                    continue
+                pts = [f"{(float(lon) + 180.0) / 360.0 * PANEL_W:.2f},"
+                       f"{(90.0 - float(lat)) / 180.0 * PANEL_H:.2f}"
+                       for lon, lat in line if lon is not None and lat is not None]
+                if len(pts) >= 2:
+                    subpaths.append("M " + " L ".join(pts))
+            if subpaths:
+                d = " ".join(subpaths)
+                out.append(f'<path d="{d}" fill="none" stroke="{color}" '
+                           f'stroke-width="1.6" stroke-linecap="round" '
+                           f'stroke-linejoin="round" opacity="0.92"/>')
     return out
 
 

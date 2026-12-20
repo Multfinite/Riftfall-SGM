@@ -54,6 +54,11 @@ FEATURE_VECTOR_SPEC: dict[str, tuple[str, str]] = {
     "lithosphere.orogenic_belt": ("OrogenicBelt", "polygon"),
     "lithosphere.passive_margin": ("PassiveContinentalBoundary", "polygon"),
     "lithosphere.extended_continental_crust": ("ExtendedContinentalCrust", "polygon"),
+    "lithosphere.mid_ocean_ridge": ("MidOceanRidge", "line"),
+    "lithosphere.continental_rift": ("ContinentalRift", "line"),
+    "lithosphere.fracture_zone_line": ("FractureZone", "line"),
+    "lithosphere.suture_line": ("Suture", "line"),
+    "lithosphere.subduction_line": ("SubductionZone", "line"),
 }
 
 
@@ -181,6 +186,74 @@ def mask_grid_to_geometry(grid: list[list], ny: int, nx: int) -> dict | None:
     return {"type": "MultiPolygon", "coordinates": polygons}
 
 
+def mask_grid_to_lines(grid: list[list], ny: int, nx: int) -> dict | None:
+    """Тонкая линейная граница (1-клеточная маска) -> GeoJSON Line/MultiLineString.
+
+    Центры соседних True-клеток соединяются отрезками и сшиваются в цепочки
+    (`vector.chain`). Это даёт осевую линию границы, а не ленту-контур. Шов
+    ±180 не перекидывается длинным сегментом: линия у края карты заканчивается
+    и продолжается у другого края (две части MultiLineString). Для широких
+    зон/блобов цепочки могут быть неполными — тогда вызывающий откатывается
+    на полигон-ленту (`mask_grid_to_geometry`).
+    """
+    from . import vector as _vector
+
+    if not grid or not ny or not nx:
+        return None
+    cells: set[tuple[int, int]] = set()
+    for j in range(ny):
+        row = grid[j] if j < len(grid) else []
+        for i in range(nx):
+            v = row[i] if i < len(row) else 0
+            if v:
+                cells.add((j, i))
+    if not cells:
+        return None
+
+    segments = []
+    for j, i in cells:
+        x, y = i + 0.5, j + 0.5
+        if (j, i + 1) in cells:  # вправо, без перекидывания шва
+            segments.append(((x, y), (i + 1.5, y)))
+        if (j + 1, i) in cells:  # вниз
+            segments.append(((x, y), (x, j + 1.5)))
+    if not segments:
+        # одиночные клетки — точками не линия; возвращаем None (фолбэк на ленту)
+        return None
+
+    try:
+        chains = _vector.chain(segments)
+    except Exception:
+        return None
+
+    parts: list[list[list[float]]] = []
+    for chain in chains:
+        if not chain or len(chain) < 2:
+            continue
+        lonlat = [list(map_xy_to_lonlat(float(x), float(y))) for x, y in chain]
+        for piece in split_line_antimeridian(lonlat):
+            if len(piece) >= 2:
+                parts.append(piece)
+    if not parts:
+        return None
+    if len(parts) == 1:
+        return {"type": "LineString", "coordinates": parts[0]}
+    return {"type": "MultiLineString", "coordinates": parts}
+
+
+def split_line_antimeridian(coords: list[list[float]]) -> list[list[list[float]]]:
+    """Разбить ломаную lon/lat в местах прыжка через шов ±180 (VF-Q2)."""
+    if len(coords) < 2:
+        return [coords] if coords else []
+    parts: list[list[list[float]]] = [[coords[0]]]
+    for prev, cur in zip(coords, coords[1:]):
+        if abs(cur[0] - prev[0]) > 180.0:
+            parts.append([cur])
+        else:
+            parts[-1].append(cur)
+    return [p for p in parts if len(p) >= 2]
+
+
 def mask_grid_to_points(grid: list[list], ny: int, nx: int) -> dict | None:
     """Центры клеток с mask>0 как MultiPoint (id в properties.ids)."""
     pts: list[list[float]] = []
@@ -276,6 +349,11 @@ def vector_records_from_features(features: dict, ny: int, nx: int) -> list[dict]
         try:
             if kind == "point":
                 geom = mask_grid_to_points(grid, ny, nx)
+            elif kind == "line":
+                # осевая линия; для широких/ветвистых зон — фолбэк на ленту-полигон
+                geom = mask_grid_to_lines(grid, ny, nx)
+                if geom is None:
+                    geom = mask_grid_to_geometry(grid, ny, nx)
             else:
                 geom = mask_grid_to_geometry(grid, ny, nx)
         except Exception:
