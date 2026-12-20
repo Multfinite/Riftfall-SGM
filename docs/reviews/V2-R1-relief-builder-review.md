@@ -61,3 +61,48 @@
 ## От кого адресована доработка
 
 Блокирующие замечания — исполнителю VEC-V2 (vector_regions) и владельцу (КВУ/ПУО).
+
+## V2-R1R — повторная проверка (коммит 4a7121e)
+
+Дата: 2026-12-20
+Проверка независимая: grep/read по реальному коду + точечные прогоны `tools/planet-gen/tests/test_vector_relief_builder.py` и `tools/planet-gen/tests/test_vector_foundation.py` через `W:/Python/Python311/python.exe`; pip/сеть/Q:\ сканы не использовались.
+
+### Статус закрытий V2-R1
+
+| V2-R1 пункт | Статус после 4a7121e |
+|---|---|
+| `_infer_dims` off-by-one (2x3 → nx=2, ny=1) | **закрыто** — `_infer_dims` теперь `nx=max(1, cols)`, `ny=max(1, rows)`; тест `test_infer_dims_cell_grid` (2x3 → (3,2)) проходит; node-grid с явными nx/ny агрегируется (`_cell_heights` для (ny+1, nx+1)) |
+| долой / lower-bound clamp | **закрыто** — `land_band_index` имеет clamp `if h < thresholds[0]: return 0`; регрессия `[[-50,-10,5,100]]` (mask все False) даёт shelf (-50,-10) и land/highland (5,100), ни один домен не пересекает sea_level (тест `test_no_straddle_sea_level` проходит) |
+| isobands.build_bands / vector.level_polygons без вызова | **закрыто** — импорты `isobands`/`vector` удалены (`from planetgen import hydro` только); docstring говорит, что contour-источники не используются в V2 и отложены на V3; anchors: `"contour_sources": "deferred to V3 (isobands/level_polygons)"` |
+| dead `pass` ~302 | **закрыто** — удалён; оставшийся `pass` (relief_builder.py:403) — легитимный `except` для нормировки xyz |
+| запутанная lake dead-ветка (~274) | **закрыто** — удалена |
+| corners comment «3 of 4» | **закрыто** — комментарий синхронизирован: «at least 2 of 4 corners water», код `w >= 2` |
+| отдельные Domain kind="lake" | **закрыто** — kind="lake" отсутствует в kinds (тест `test_no_lake_kind`) |
+
+### Остающиеся замечания
+
+#### Блокирующие замечания
+
+| Место | Дефект | Основание | Что исправить |
+|---|---|---|---|
+| `tools/planet-gen/planetgen/vector_regions/relief_builder.py:258,267,280` | Озёра не присоединяются к объёмлющему land-региону | `is_water` включает `lake_member` (строка 258), но lake-ячейки исключаются из land-групп (строки 280-283: `if is_water: continue`) и попадают в water-группы (h >= sea_level → `shelf_above_cells`, строки 267); на планете (seed=1) lake-ячейки (h≈310–381 м) образуют отдельный домен kind="shelf" (id 2, hmin≈310.5, hmax≈381.4), а не присоединяются к enclosing land-домену (id 3, kind="land", h 107.5–783.0). Domain (domain_graph.py) не имеет internal-water флага. Требование V2-R1R: lake water-mask ячейки присоединяются к объёмлющему land-региону (тот же region/domain) с internal-water флагом/маски | Принадлежность lake-ячеек области enclosing land-региона: объединить lake-ячейки в cell-набор enclosing land-домена; добавить internal-water флаг (или эквивалент) в Domain/domain_graph; true lake holes — явный deferred-V3 комментарий |
+| `tools/planet-gen/planetgen/vector_regions/relief_builder.py:258-267` | Водные ячейки с высотой далеко выше sea_level ошибочно классируются как shelf | Спек: ocean = water_mask ИЛИ height<sea_level; shelf — «мелкий» (|h−sea_level| ≤ shelf_depth=1000). Репр: field [[5000,5000,5000]], water_mask все True, sea_level=0 → домен kind="shelf" (hmin=hmax=5000); ожидался kind="ocean" | При классификации water-ячеек: если |h−sea_level| > shelf_depth → ocean; только |h−sea_level| ≤ shelf_depth → shelf |
+
+#### Неблокирующие замечания
+
+| Место | Дефект | Основание | Что исправить |
+|---|---|---|---|
+| `tools/planet-gen/planetgen/vector_regions/__init__.py:10-13` | Экспорт из relief_builder неполный: отсутствуют `build_relief`, `relief_build`, `build_relief_builder` | API-дифференциация (перенесено из V2-R1) | Добавить недостающие алиасы в импорт/`__all__` или убрать из `__all__` строки relief_builder |
+| `tools/planet-gen/planetgen/vector_regions/relief_builder.py:416` | Vestigial: `is_water=gd["kind"] in ("ocean", "shelf", "lake")` — "lake" не может встречаться (kind="lake" убран) | Мёртвая ссылка в кортеже | Оставить `("ocean", "shelf")` |
+| Комментарий про отложенные lake holes | Не найден явного deferred-V3 комментария для holes/настоящих lake-polygon (grep: есть только для contour sources — docstring line 10, anchors `"contour_sources": "deferred to V3 (isobands/level_polygons)"` в relief_builder.py:439) | Требование V2-R1R | Добавить явный комментарий про lake holes (deferred V3) |
+
+### Проверенные факты повторной проверки
+
+- git show --stat HEAD (4a7121e): только `docs/reviews/V2-F1-fixes.md`, `docs/reviews/V2-R1-relief-builder-review.md`, `vector_regions/relief_builder.py`, `tests/test_vector_relief_builder.py`; production (climate/, hydro.py, isobands.py, field.py, vector.py, solver/wind/moisture/ocean/mesh_pipeline/sampling/regions) не изменены.
+- Тесты: `test_vector_relief_builder.py` → "ALL VEC-V2 TESTS OK", rc=0 (включает test_infer_dims_cell_grid, test_no_straddle_sea_level, test_no_lake_kind); `test_vector_foundation.py` → "ALL VEC-V1a/V1B TESTS OK", rc=0.
+- Планет (seed=1, 24x12, node-grid 13x25, nx=24, ny=12): validate ok; Σarea_rel_error=0.0 (≤ AREA_REL_TOL=1e-9); соседства симметричны; рёбра a<b, length_m>0, shared_length_m>0; centroid/xyz конечны, |xyz|=1.0; kinds {'highland','land','ocean','shelf'}; n_domains=6, n_edges=12; ни один домен не пересекает sea_level; lake_member непуст (3 ячейки find_lakes) и они не в land-домене.
+- Вода mask node-grid: majority w>=2 согласован с комментарием (`_normalize_water_mask`, node-grid (ny+1, nx+1)); реп [[True,False],[True,False]] при nx=2, ny=1 даёт маску [[True,False]] (cell 0 — из 2 из 4 corners water; cell 1 — 0 из 4).
+
+### Вердикт повторной проверки
+
+`доработать` — закрыты 3 из 4 блокеров V2-R1 + миноры (dead pass, lake dead branch, corners comment), но lake-фolding (блокер 4) и классификация водных ячеек далеко выше sea_level (новый блокер) не реализованы; миноры __init__-экспорт и vestigial "lake" остаются.

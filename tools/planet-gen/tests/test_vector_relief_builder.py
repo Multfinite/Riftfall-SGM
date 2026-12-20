@@ -195,6 +195,42 @@ def test_no_lake_kind():
     print("no lake kind ok", sorted(kinds))
 
 
+def test_inland_water_joined_to_land():
+    field, nx, ny = _make_planet()
+    g = rb.build_relief_domain_graph(field, nx, ny, sea_level=0.0)
+    iw_domains = g.params.get("internal_water_domains", [])
+    assert len(iw_domains) > 0, g.params.get("internal_water_cells")
+    for did in iw_domains:
+        assert g.domains[did].kind in ("land", "highland")
+    assert g.params.get("internal_water_cells")
+    # no separate lake/shelf domain for inland water
+    for d in g.domains:
+        assert d.kind != "lake"
+    print("inland water joined ok", iw_domains)
+
+
+def test_deep_shallow_classification():
+    field = [[-5000.0, -100.0]]
+    g = rb.build_relief_domain_graph(field, 2, 1, sea_level=0.0)
+    kinds = {d.kind for d in g.domains}
+    assert "ocean" in kinds
+    assert "shelf" in kinds
+    # no inland water domains
+    assert g.params.get("internal_water_domains", []) == []
+    print("deep/shallow ok", sorted(kinds))
+
+
+def test_high_inland_water_not_shelf():
+    field = [[5000.0, 5000.0, 5000.0]]
+    g = rb.build_relief_domain_graph(field, 3, 1, sea_level=0.0,
+                                     water_mask=[[True, True, True]])
+    kinds = {d.kind for d in g.domains}
+    assert "shelf" not in kinds
+    assert "ocean" not in kinds
+    assert "lake" not in kinds
+    print("high inland water not shelf/ocean/lake ok", sorted(kinds))
+
+
 def main():
     test_covers_sphere()
     test_land_ocean_kinds()
@@ -210,6 +246,9 @@ def main():
     test_infer_dims_cell_grid()
     test_no_straddle_sea_level()
     test_no_lake_kind()
+    test_inland_water_joined_to_land()
+    test_deep_shallow_classification()
+    test_high_inland_water_not_shelf()
     print("ALL VEC-V2 TESTS OK")
 
 

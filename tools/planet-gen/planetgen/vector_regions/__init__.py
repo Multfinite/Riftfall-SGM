@@ -10,6 +10,7 @@ from .coverage import validate_coverage, validate_topology
 from .relief_builder import (
     build_relief_domain_graph, build_relief_domains, build_domains,
     build_relief_anchored_domains, build_relief_graph, ReliefAnchoredBuilder,
+    build_relief, relief_build, build_relief_builder,
 )
 
 __all__ = [
@@ -19,4 +20,5 @@ __all__ = [
     "validate_coverage", "validate_topology",
     "build_relief_domain_graph", "build_relief_domains", "build_domains",
     "build_relief_anchored_domains", "build_relief_graph", "ReliefAnchoredBuilder",
+    "build_relief", "relief_build", "build_relief_builder",
 ]
