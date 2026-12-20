@@ -148,3 +148,36 @@
 ### Вердикт повторной проверки
 
 `доработать` — закрыты оба блокера V2-R1R (водная классификация + lake-фolding в основном), миноры vestigial 'lake' и __init__-экспорт закрыты; осталось: internal_water/water_cells маркер отсутствует на Domain (блокер), дублирующийся блок land_groups и устаревший комментарий (миноры).
+
+## V2-R1R3 — подтверждающая проверка (коммит cf5ebe2)
+
+Дата: 2026-12-20
+Проверка независимая: grep/read по реальному коду + точечные прогоны (план seed=1; только test_vector_relief_builder не обязателен, фиксер+лид уже прогнали). heavy climate_mesh/relief не запускались. pip/сеть/Q:\ сканы не использовались.
+
+### Статус пунктов V2-R1R2
+
+| Пункт | Статус |
+|---|---|
+| 1) Domain internal_water/internal_water_cells | **закрыто** — `domain_graph.py:35-36` (`internal_water: bool = False`, `internal_water_cells: list = field(default_factory=list)`); relief_builder.py:~453-456 заполняет их; vector_regions_schema.py:32-33 (to_dict) и :88-89 (from_dict) сериализуют с дефолтами; round-trip проверен (iw domain: internal_water=True, cells == params mirror; validate ok после from_dict) |
+| 2) Дублирующийся блок land_groups | **закрыто** — осталась 1 конструкция `land_groups = {}` (grep: 1 совпадение) |
+| 3) Устаревший комментарий | **частично закрыто** — старый комментарий («lake cells stay part of the water mask (ocean/shelf above)») удалён; но комментарий блока «Fold inland-water cells…» продублирован (строки 286-292: дважды повторён, во второй копии осталась устаревшая отсылка к `params['internal_water_cells']`, хотя маркер теперь на Domain |
+| 4) Fallback для inland-water без объёмлющего land | **частично закрыто** — `water_fallback_count` диагностика есть (params; тест asserts >0 для no-land case); но fallback использует Manhattan distance (`min(..., key=Manhattan)`), а не BFS/centroid distance как требовалось; путь Manhattan-fallback (inland-ячейка без 4-соседа land, но есть другие land-клетки) не покрыт тестом |
+
+### Остающиеся замечания
+
+| Место | Дефект | Основание | Что исправить |
+|---|---|---|---|
+| `tools/planet-gen/planetgen/vector_regions/relief_builder.py:290-292` | Дублирующийся комментарий: строки 290-292 повторяют 286-289 и упоминают `params['internal_water_cells']`, хотя маркер теперь хранится в Domain (`internal_water`/`internal_water_cells`) | Неверный/противоречащий комментарий | Оставить один комментарий, ссылающийся на Domain-поля |
+| `tools/planet-gen/planetgen/vector_regions/relief_builder.py:315-318` | Fallback по Manhattan distance (`min(all_land_cells, key=lambda c: abs(c[0]-j)+abs(c[1]-i))`) вместо требуемого BFS/centroid distance | Требование V2-R1R3: «соседство/BFS, иначе centroid distance» | Реализовать BFS (соседство) с фолбэком к минимальному Manhattan/centroid distance; покрыть тестом path Manhattan-fallback |
+| Наблюение: cells без объёмлющего land всё равно отбрасываются (`if target is None: continue`), но учитываются в `water_fallback_count` | Поиск не дал target, когда land нет совсем | Принято (диагностика есть); при желании явно задокументировать |
+
+### Проверенные факты (V2-R1R3)
+
+- Domain (план seed=1): iw domain id=2 — internal_water=True, internal_water_cells == [[5,6],[6,6],[6,7]]; остальные domain'ы internal_water=False, cells=[]; to_dict/from_dict round-trip сохраняет поля; validate ok после from_dict.
+- land_groups: 1 конструкция (дедупликация закрыта).
+- Регрессии classification подтверждены ранее (deep/shallow → {ocean, shelf}; high inland wm=True → без domain'ов, water_fallback_count=3).
+- git show --stat HEAD (cf5ebe2): только docs/V2-F3-fixes.md, docs/V2-R1-relief-builder-review.md, domain_graph.py, relief_builder.py, vector_regions_schema.py, test; production не изменены.
+
+### Вердикт повторной проверки
+
+`доработать` — пункт 1 (Domain internal-water) закрыт; пункт 2 закрыт; пункт 3 частично (комментарий продублирован, вторая копия устарела); пункт 4 частично (диагностика есть, но алгоритм fallback — Manhattan, не BFS/centroid; path Manhattan-fallback не покрыт тестом.

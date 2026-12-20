@@ -33,6 +33,31 @@ from planetgen import hydro
 EARTH_RADIUS_M = 6_371_000.0
 
 
+def _cell_center_lonlat(j, i, nx, ny):
+    lon = -180.0 + (i + 0.5) * 360.0 / nx
+    lat = 90.0 - (j + 0.5) * 180.0 / ny
+    return lon, lat
+
+
+def nearest_land_by_centroid(water_j, water_i, land_cells, nx, ny):
+    """Return the land cell (j, i) closest to water cell by great-circle distance.
+
+    land_cells: iterable of (j, i) land cells.
+    """
+    if not land_cells:
+        return None
+    wlon, wlat = _cell_center_lonlat(water_j, water_i, nx, ny)
+    best = None
+    best_d = None
+    for (lj, li) in land_cells:
+        llon, llat = _cell_center_lonlat(lj, li, nx, ny)
+        d = _haversine_m(wlon, wlat, llon, llat, EARTH_RADIUS_M)
+        if best_d is None or d < best_d:
+            best_d = d
+            best = (lj, li)
+    return best
+
+
 def _as_list(x):
     if x is None:
         return None
@@ -286,10 +311,8 @@ def build_relief_domain_graph(*args, **kwargs):
     # Fold inland-water cells into the enclosing/neighbouring land region.
     # True lake polygon holes (vector rings) are deferred to V3; here the
     # lake cells are merged into the land domain cell set with an internal-water
-    # marker (Domain.internal_water / internal_water_cells).
-    # True lake polygon holes (vector rings) are deferred to V3; here the
-    # lake cells are merged into the land domain cell set with an internal-water
-    # marker (params['internal_water_cells']).
+    # marker (Domain.internal_water / internal_water_cells; params mirror for
+    # compatibility).
     # Build a cell->land-group index first.
     land_group_list = []
     for bi, cells in land_groups.items():
@@ -304,6 +327,39 @@ def build_relief_domain_graph(*args, **kwargs):
         for (j, i) in lg["cells"]:
             land_cell_index[(j, i)] = idx
     all_land_cells = list(land_cell_index.keys())
+
+    def _cell_center(j, i):
+        lon = -180.0 + (i + 0.5) * 360.0 / nx
+        lat = 90.0 - (j + 0.5) * 180.0 / ny
+        return lon, lat
+
+    def _nearest_land_centroid(j, i):
+        return nearest_land_by_centroid(j, i, all_land_cells, nx, ny)
+
+    def _bfs_nearest_land(j, i):
+        # 8-neighbour BFS over raster cells until a land cell is reached.
+        if (j, i) in land_cell_index:
+            return (j, i)
+        from collections import deque
+        seen = {(j, i)}
+        q = deque([(j, i, 0)])
+        while q:
+            cj, ci, _ = q.popleft()
+            for dj in (-1, 0, 1):
+                for di in (-1, 0, 1):
+                    if dj == 0 and di == 0:
+                        continue
+                    nj, ni = cj + dj, ci + di
+                    if nj < 0 or nj >= ny or ni < 0 or ni >= nx:
+                        continue
+                    if (nj, ni) in seen:
+                        continue
+                    seen.add((nj, ni))
+                    if (nj, ni) in land_cell_index:
+                        return (nj, ni)
+                    q.append((nj, ni, 0))
+        return None
+
     water_fallback_count = 0
     for (j, i) in inland_water_cells:
         # prefer 4-neighbour land cell
@@ -312,13 +368,18 @@ def build_relief_domain_graph(*args, **kwargs):
             if (dj, di) in land_cell_index:
                 target = land_cell_index[(dj, di)]
                 break
-        if target is None and all_land_cells:
-            # fallback: nearest land cell by Manhattan distance
-            best = min(all_land_cells, key=lambda c: abs(c[0]-j)+abs(c[1]-i))
-            target = land_cell_index[best]
-            water_fallback_count += 1
         if target is None:
-            # no land at all: cell is dropped (counted)
+            # 8-neighbour BFS
+            bfs_cell = _bfs_nearest_land(j, i)
+            if bfs_cell is not None and bfs_cell in land_cell_index:
+                target = land_cell_index[bfs_cell]
+        if target is None and all_land_cells:
+            # fallback: nearest land by spherical centroid distance
+            best = _nearest_land_centroid(j, i)
+            if best is not None:
+                target = land_cell_index[best]
+                water_fallback_count += 1
+        if target is None:
             water_fallback_count += 1
             continue
         lg = land_group_list[target]

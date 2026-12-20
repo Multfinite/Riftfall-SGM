@@ -250,6 +250,22 @@ def test_internal_water_marker_roundtrip():
     print("internal water marker roundtrip ok", iw_domains)
 
 
+def test_nearest_land_by_centroid():
+    land_cells = [(0, 0), (2, 2)]
+    # water cell near (2,2)
+    res = rb.nearest_land_by_centroid(2, 1, land_cells, 4, 3)
+    assert res == (2, 2), res
+    print("nearest land centroid ok", res)
+
+
+def test_fallback_count():
+    field = [[5000.0, 5000.0, 5000.0]]
+    g = rb.build_relief_domain_graph(field, 3, 1, sea_level=0.0,
+                                     water_mask=[[True, True, True]])
+    assert g.params.get("water_fallback_count", 0) > 0
+    print("fallback count ok", g.params.get("water_fallback_count"))
+
+
 def main():
     test_covers_sphere()
     test_land_ocean_kinds()
@@ -269,6 +285,8 @@ def main():
     test_deep_shallow_classification()
     test_high_inland_water_not_shelf()
     test_internal_water_marker_roundtrip()
+    test_nearest_land_by_centroid()
+    test_fallback_count()
     print("ALL VEC-V2 TESTS OK")
 
 
