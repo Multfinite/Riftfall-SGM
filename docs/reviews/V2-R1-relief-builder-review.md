@@ -181,3 +181,26 @@
 ### Вердикт повторной проверки
 
 `доработать` — пункт 1 (Domain internal-water) закрыт; пункт 2 закрыт; пункт 3 частично (комментарий продублирован, вторая копия устарела); пункт 4 частично (диагностика есть, но алгоритм fallback — Manhattan, не BFS/centroid; path Manhattan-fallback не покрыт тестом.
+
+## V2-R1R4 — подтверждающая проверка (коммит d530f90)
+
+Дата: 2026-12-20
+Проверка только оставшихся пунктов V2-R1R3 (grep/read + точечный запуск двух новых тестов через `W:/Python/Python311/python.exe`).
+
+### Статус
+
+| Пункт | Статус |
+|---|---|
+| 1) Дублирующийся комментарий Fold inland-water (~286-292) | **закрыто** — осталась 1 конструкция (`grep -c "Fold inland-water cells"` → 1); комментарий актуален, ссылается на Domain-поля `internal_water` / `internal_water_cells`; hole-полигоны озёр — deferred V3 |
+| 2) Fallback inland-water без 4-соседнего land | **закрыто** — код: 4-соседа land → 8-neighbour BFS (`_bfs_nearest_land`) → nearest by great-circle (`nearest_land_by_centroid`, haversine на cell centers); ячейка назначается land region id (не молча отбрасывается, когда land существует); `water_fallback_count` диагностика; тесты `test_nearest_land_by_centroid`, `test_fallback_count` прогнаны точечно (rc=0) |
+
+### Проверенные факты
+
+- grep: "Fold inland-water cells" встречается 1 раз; устаревший вариант с `params['internal_water_cells']` удалён.
+- `_bfs_nearest_land`: BFS по 8 соседям; `_nearest_land_by_centroid`: haversine через `EARTH_RADIUS_M` на cell centers.
+- Точечно: `test_nearest_land_by_centroid` → "nearest land centroid ok (2, 2)"; `test_fallback_count` → "fallback count ok 3".
+- git show --stat HEAD (d530f90): только docs/V2-F4-fixes.md, docs/V2-R1-relief-builder-review.md, relief_builder.py, tests/test_vector_relief_builder.py; production не изменены.
+
+### Вердикт
+
+`pass` — V2 relief-anchored vector domain builder ACCEPTED для волны V3.
