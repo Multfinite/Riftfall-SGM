@@ -4,7 +4,6 @@ No CLI/export wiring. Draft only.
 """
 from __future__ import annotations
 
-from dataclasses import asdict
 from typing import Any, Mapping
 
 from .domain_graph import BoundaryEdge, Domain, DomainGraph

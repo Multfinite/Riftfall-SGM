@@ -183,6 +183,73 @@ def test_schema_anchors_round_trip():
     print("anchors round-trip ok")
 
 
+def test_dissolve_adjacent_cells():
+    m = build_small()
+    # take first cell and a couple of neighbors
+    cells = [m.cells[0]] + [m.cells[j] for j in m.cells[0].neighbors[:2]]
+    polys = [c.polygon for c in cells]
+    from planetgen.vector_regions import spherical_ops, dissolve
+    merged = dissolve.dissolve_pieces(polys)
+    merged_area = spherical_ops.area_m2(merged)
+    input_area = sum(c.area_m2 for c in cells)
+    assert abs(merged_area - input_area) / input_area < 1e-5, (merged_area, input_area)
+    # fewer pieces than input cells
+    assert dissolve.polygon_count(merged) <= len(polys)
+    # centroid finite
+    lon, lat, xyz = dissolve.dissolve_centroid(polys)
+    assert math.isfinite(lon) and math.isfinite(lat)
+    assert xyz is not None and all(math.isfinite(v) for v in xyz)
+    # determinism
+    merged2 = dissolve.dissolve_pieces(polys)
+    assert spherical_ops.area_m2(merged2) == spherical_ops.area_m2(merged)
+    print("dissolve adjacent ok", len(cells), dissolve.polygon_count(merged))
+
+
+def test_area_conservation():
+    m = build_small()
+    cells = [m.cells[0]] + [m.cells[j] for j in m.cells[0].neighbors[:3]]
+    polys = [c.polygon for c in cells]
+    from planetgen.vector_regions import dissolve
+    rep = dissolve.area_conservation(polys)
+    assert rep["ok"] is True, rep
+    assert rep["rel_error"] < 1e-6
+    print("area conservation ok", rep["rel_error"])
+
+
+def test_antimeridian_split_v1b():
+    from planetgen.vector_regions import spherical_ops
+    crossing = [[(179.0, 0.0), (-179.0, 0.0), (-179.0, 1.0), (179.0, 1.0), (179.0, 0.0)]]
+    split = spherical_ops.antimeridian_safe_pieces(crossing)
+    assert len(split) >= 2
+    merged = spherical_ops.geography_from_pieces(split)
+    assert spherical_ops.area_m2(merged) > 0.0
+    from planetgen.vector_regions import dissolve
+    g2 = dissolve.dissolve_pieces([crossing])
+    assert spherical_ops.area_m2(g2) > 0.0
+    print("antimeridian split v1b ok", len(split))
+
+
+def test_coverage_small_region():
+    m = mesh_mod.build_mesh(freq=2, refine_levels=0)
+    g = mesh_to_domain_graph(m)
+    rep = g.validate_coverage(small_mesh=True)
+    assert rep["ok"] is True, rep
+    assert rep["coverage_ok"] is True
+    print("coverage small ok", g.n_domains)
+
+
+def test_validate_negative_v1b():
+    from planetgen.vector_regions.domain_graph import Domain, DomainGraph
+    g = DomainGraph(radius_m=1.0, domains=[], edges=[])
+    d0 = Domain(id=0, centroid_lon=float("nan"), centroid_lat=0.0, area_m2=1.0,
+                polygon=[], neighbors=[], representative_xyz=(float("inf"), 0.0, 0.0))
+    g2 = DomainGraph(radius_m=1.0, domains=[d0], edges=[])
+    rep = g2.validate()
+    assert rep["ok"] is False
+    assert g2.validate_coverage()["ok"] is False
+    print("validate negative v1b ok")
+
+
 def main():
     test_adapter_parity()
     test_schema_round_trip()
@@ -190,7 +257,12 @@ def main():
     test_spherely_smoke()
     test_determinism()
     test_validate_negative()
-    print("ALL VEC-V1a TESTS OK")
+    test_dissolve_adjacent_cells()
+    test_area_conservation()
+    test_antimeridian_split_v1b()
+    test_coverage_small_region()
+    test_validate_negative_v1b()
+    print("ALL VEC-V1a/V1b TESTS OK")
 
 
 if __name__ == "__main__":
