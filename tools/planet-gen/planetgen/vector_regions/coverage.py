@@ -1,13 +1,9 @@
 """Coverage/topology validation helpers for vector regions (V1b)."""
 from __future__ import annotations
 
-import math
-from typing import Any
-
 from . import spherical_ops as _so
 from .policy import CoveragePolicy
 from .domain_graph import DomainGraph
-from .dissolve import dissolve_pieces, _flatten_if_needed
 from .spherical_ops import geography_from_pieces as _gfp, area_m2
 
 
@@ -84,8 +80,6 @@ def validate_coverage(graph: DomainGraph, *, check_overlaps: bool = False,
     report["overlap_pairs"] = overlap_pairs
     report["coverage_ok"] = (len(overlap_pairs) == 0)
     report["errors"] = errors
-    report["ok"] = (len(errors) == 0) and bool(report.get("ok", False) if "ok" in report else True)
-    # preserve original ok if no new errors? recompute based on errors list
     report["ok"] = (len(errors) == 0)
     return report
 

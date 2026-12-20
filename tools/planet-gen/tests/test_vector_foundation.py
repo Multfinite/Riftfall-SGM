@@ -31,6 +31,15 @@ from planetgen.vector_regions import (
     mesh_to_domain_graph,
     to_dict,
 )
+from planetgen.vector_regions.coverage import (
+    clean_edges,
+    remove_duplicate_edges,
+    validate_topology,
+)
+from planetgen.vector_regions.dissolve import (
+    build_dissolved_domain,
+    geography_to_pieces,
+)
 from planetgen.vector_regions import spherical_ops
 
 
@@ -250,6 +259,64 @@ def test_validate_negative_v1b():
     print("validate negative v1b ok")
 
 
+def test_remove_duplicate_edges():
+    from planetgen.vector_regions.domain_graph import BoundaryEdge
+    g = DomainGraph(radius_m=1.0, domains=[], edges=[])
+    e1 = BoundaryEdge(a=0, b=1, length_m=2.0, shared_length_m=1.0, kind="internal")
+    e2 = BoundaryEdge(a=1, b=0, length_m=2.0, shared_length_m=1.0, kind="internal")
+    e3 = BoundaryEdge(a=2, b=2, length_m=1.0, shared_length_m=1.0, kind="internal")
+    g.edges = [e1, e2, e3]
+    remove_duplicate_edges(g)
+    assert len(g.edges) == 1, g.edges
+    assert g.edges[0].a == 0 and g.edges[0].b == 1
+    g2 = DomainGraph(radius_m=1.0, domains=[], edges=[e1, e2])
+    clean_edges(g2)
+    assert len(g2.edges) == 1
+    print("remove_duplicate_edges ok")
+
+
+def test_validate_topology():
+    m = build_small()
+    g = mesh_to_domain_graph(m)
+    rep = validate_topology(g, small_mesh=True)
+    assert rep["ok"] is True, rep
+    assert rep.get("overlaps_checked") is True
+    print("validate_topology ok")
+
+
+def test_build_dissolved_domain():
+    piece = [[(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (0.0, 0.0)]]
+    dom = build_dissolved_domain([piece], domain_id=5, kind="land")
+    assert dom.id == 5
+    assert dom.kind == "land"
+    assert dom.area_m2 > 0.0
+    assert math.isfinite(dom.centroid_lon) and math.isfinite(dom.centroid_lat)
+    assert dom.representative_xyz is not None
+    x, y, z = dom.representative_xyz
+    assert abs((x * x + y * y + z * z) ** 0.5 - 1.0) < 1e-9
+    print("build_dissolved_domain ok")
+
+
+def test_geography_to_pieces():
+    piece = [[(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (0.0, 0.0)]]
+    piece2 = [[(1.0, 0.0), (2.0, 0.0), (2.0, 1.0), (1.0, 1.0), (1.0, 0.0)]]
+    from planetgen.vector_regions.dissolve import dissolve_pieces
+    geog = dissolve_pieces([piece, piece2])
+    pieces = geography_to_pieces(geog)
+    assert len(pieces) >= 1
+    print("geography_to_pieces ok")
+
+
+def test_dissolve_min_area_all_below():
+    piece = [[(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (0.0, 0.0)]]
+    from planetgen.vector_regions.dissolve import dissolve_pieces
+    from planetgen.vector_regions.spherical_ops import area_m2
+    geog = dissolve_pieces([piece], min_area=1e15)
+    assert geog is not None
+    assert area_m2(geog) > 0.0
+    print("dissolve min_area all-below ok")
+
+
 def main():
     test_adapter_parity()
     test_schema_round_trip()
@@ -262,6 +329,11 @@ def main():
     test_antimeridian_split_v1b()
     test_coverage_small_region()
     test_validate_negative_v1b()
+    test_remove_duplicate_edges()
+    test_validate_topology()
+    test_build_dissolved_domain()
+    test_geography_to_pieces()
+    test_dissolve_min_area_all_below()
     print("ALL VEC-V1a/V1b TESTS OK")
 
 

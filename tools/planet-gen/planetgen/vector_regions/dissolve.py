@@ -8,13 +8,12 @@ and a best-effort pieces round-trip.
 from __future__ import annotations
 
 import math
-from typing import Any, Sequence
 
 import spherely
 
 from . import spherical_ops as _so
-from .policy import CoveragePolicy, DissolvePolicy
-from .domain_graph import Domain, EARTH_RADIUS_M, AREA_REL_TOL
+from .policy import CoveragePolicy
+from .domain_graph import Domain, EARTH_RADIUS_M
 from .spherical_ops import (
     EARTH_RADIUS_METERS,
     area_m2,
@@ -172,8 +171,12 @@ def dissolve_pieces(pieces, *, oriented: bool = False, policy=None,
                     filtered.append(poly)
             except Exception:
                 filtered.append(poly)
+        # Safe policy: if every piece falls below the threshold, do not
+        # silently drop the region; keep the original pieces (explicit
+        # fallback instead of an empty dissolve).
         if filtered:
             polys = filtered
+        # else: keep original polys (all below threshold) -> region retained
     if not polys:
         raise ValueError("dissolve_pieces: no valid polygons")
     out = polys[0]
@@ -342,7 +345,7 @@ def build_dissolved_domain(pieces, *, domain_id: int = 0, radius_m: float = EART
     if not safe_pieces:
         safe_pieces = list(pieces)
     geog = dissolve_pieces(pieces, oriented=oriented, policy=policy, antimeridian_safe=antimeridian_safe)
-    area = area_m2(geog)
+    area = area_m2(geog, radius=radius_m)
     lon, lat, xyz = dissolve_centroid(pieces, oriented=oriented, policy=policy)
     return Domain(
         id=int(domain_id),

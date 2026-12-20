@@ -1,7 +1,7 @@
 """Coverage/dissolve policy defaults for spherical vector regions (V1b)."""
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 
 @dataclass
@@ -11,10 +11,8 @@ class CoveragePolicy:
     All fields have safe defaults; unknown naming variants are aliased in
     ``__post_init__`` so callers can use either ``min_area`` or ``min_area_m2``.
     """
-    touching_pieces: bool = True
     min_area: float = 0.0
     min_area_m2: float = 0.0
-    min_area_fraction: float = 0.0
     snap_tolerance: float = 1e-9
     snap_tolerance_deg: float = 1e-9
     oriented: bool = False
