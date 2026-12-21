@@ -82,6 +82,7 @@ def test_svg_standalone_with_arrows_and_panels():
     assert "Рельеф и скорости плит" in svg
     assert "Craton" in svg and "Volcano" in svg, "панель на каждую особенность"
     assert "нет данных в state" in svg
+    assert "нет векторной дуги движения" in svg, "граничные/фаултовые панели без векторной дуги не откатываются на растр"
     without_ns = svg.replace('xmlns="http://www.w3.org/2000/svg"', "")
     assert "http://" not in without_ns and "https://" not in without_ns, "файл автономный" 
     assert report["arrows"] == 2, report

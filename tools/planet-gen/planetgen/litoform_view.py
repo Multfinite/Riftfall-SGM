@@ -41,6 +41,17 @@ BOUNDARY_TO_LITOFORM = {
     10: "IslandArc", 11: "IslandArc",
 }
 
+# Межплитные границы и фаулты, которые в vector-native ядре существуют только
+# как векторные дуги относительного движения плит. Для них запрещён откат на
+# растровый контур/точки: нет векторной дуги — панель пуста, а не пиксельная
+# маска, выданная за границу. OrogenicBelt/PassiveContinentalBoundary — широкие
+# зоны/внутриплитные окраины, а не одиночные Эйлеровы дуги, поэтому в этот набор
+# не входят (для них нужны отдельные полигональные векторные источники).
+MOTION_ARC_LITOFORMS = frozenset({
+    "MidOceanRidge", "ContinentalRift", "SubductionZone",
+    "Suture", "FractureZone", "Transform",
+})
+
 
 def _layer(state, layer, field):
     obj = (state.get("layers", {}).get(layer, {}) or {}).get(field)
@@ -544,8 +555,11 @@ def render_svg(state, out_path, *, title="Карты планеты", dt_my=1.0)
         # V4 vector-first: прямой рендер векторных записей state, если они есть.
         vec_geoms = vectors_by_name.get(name)
         paths = _vector_geometry_paths(vec_geoms, color) if vec_geoms else []
-        if not paths:
-            # Растровый fallback (старые state без вектора или панели без вектора).
+        arc_only = name in MOTION_ARC_LITOFORMS
+        if not paths and not arc_only:
+            # Растровый fallback только для ВНУТРИПЛИТНЫХ объектов (volcano/LIP/
+            # hotspot/...), у которых ещё нет собственного векторного источника.
+            # Для межплитных дуг и фаултов (arc_only) откат на растр запрещён.
             # Редкие особенности (точки/кластеры) рисуем кружками: контуры
             # маршевых квадратов дают пустые или микроскопические полигоны.
             if cells and cells < 200:
@@ -554,11 +568,15 @@ def render_svg(state, out_path, *, title="Карты планеты", dt_my=1.0)
                 paths = _mask_paths(mask, color) if cells else []
             if not paths and cells:
                 paths = _dot_paths(mask, color, ny, nx)
+        if arc_only:
+            empty = None if paths else "нет векторной дуги движения"
+        else:
+            empty = None if (cells or paths) else notes.get(name, "пусто")
         panels.append({
             "key": name, "title": f"{name} ({meta.get('role', '')}) — {cells} клеток",
             "paths": paths,
             "arrows": [], "legend": notes.get(name, ""),
-            "empty": None if (cells or paths) else notes.get(name, "пусто"),
+            "empty": empty,
         })
 
     cols = 2
