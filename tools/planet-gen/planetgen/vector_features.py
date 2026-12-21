@@ -662,20 +662,21 @@ def vector_records_from_features(features: dict, ny: int, nx: int,
         short = field_id.split(".")[-1]
         override_geom = (overrides or {}).get(litoform)
         geom = override_geom if override_geom else None
-        try:
-            if geom is not None:
-                pass  # высокоразрешенная гладкая типизированная граница уже задана
-            elif kind == "point":
-                geom = mask_grid_to_points(grid, ny, nx)
-            elif kind == "line":
-                # осевая линия; для широких/ветвистых зон — фолбэк на ленту-полигон
-                geom = mask_grid_to_lines(grid, ny, nx)
-                if geom is None:
+        # Межплитные границы и фаулты (kind == "line") — ТОЛЬКО векторные дуги
+        # относительного движения плит. Растровый центрлайн/контур как откат
+        # запрещён: нет векторной дуги — нет записи (честный пропуск), а не
+        # пиксельная маска, выдаваемая за вектор. Растровые proxy сохраняются
+        # лишь для точечных/площадных ВНУТРИПЛИТНЫХ объектов (volcano/LIP/
+        # hotspot/...), у которых ещё нет собственного векторного источника;
+        # это не граничные/фаултовые производные движения.
+        if geom is None and kind in ("point", "polygon"):
+            try:
+                if kind == "point":
+                    geom = mask_grid_to_points(grid, ny, nx)
+                else:
                     geom = mask_grid_to_geometry(grid, ny, nx)
-            else:
-                geom = mask_grid_to_geometry(grid, ny, nx)
-        except Exception:
-            geom = None
+            except Exception:
+                geom = None
         rec = vector_record(
             f"feat:{short}", "lithosphere_feature", litoform, geom,
             properties={"fieldId": field_id, "geometryKind": kind},
