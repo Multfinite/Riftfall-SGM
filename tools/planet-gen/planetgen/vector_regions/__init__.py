@@ -27,10 +27,8 @@ from .transport import (
     project_flux, velocity_to_flux, flux_to_velocity, project_velocity,
     poisson_solve, flux_residual_sum, antisymmetry_check, is_finite_graph,
 )
-from .domain_transport import (
-    water_transport_step, transport_water, water_transport,
-    cfl_substep_count, upwind_mass_flux, mass_balance, non_negative,
-)
+from .domain_transport import *
+from . import domain_transport
 
 __all__ = [
     "BoundaryEdge", "Domain", "DomainGraph", "AREA_REL_TOL",
@@ -49,4 +47,7 @@ __all__ = [
     "as_mesh", "enrich_boundary_edges", "to_graph_operators", "divergence", "gradient",
     "project_flux", "velocity_to_flux", "flux_to_velocity", "project_velocity",
     "poisson_solve", "flux_residual_sum", "antisymmetry_check", "is_finite_graph",
+    "domain_transport",
 ]
+from . import domain_transport as _dt
+__all__ = __all__ + [n for n in getattr(_dt, "__all__", []) if n not in __all__]
