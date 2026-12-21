@@ -868,3 +868,362 @@ def divergent_euler_arcs(*_args, **_kwargs):
         "divergent_euler_arcs: расходящиеся Эйлеровы дуги при разном вращении "
         "плит (R1) — остаток A3 для A7; см. a3_topology_remainder(). Не фейк."
     )
+
+
+# ───────────── A4-geo: векторные площади колец и доминирование весов ─────────────
+#
+# Только ЧИСТАЯ геометрия для будущей замены растровых _areas / _cells_from_labels
+# (волны A5/A6). Никакой живой интеграции с plates.py/tectonics.py, радиусов и
+# rescue _rescue_small_plates, мутаций labels, IO, state и сети — это A5/A6/A7.
+#
+# ПОЧЕМУ ECEF-ВЕКТОРНЫЙ ИНТЕГРАЛ, А НЕ НАИВНАЯ ФОРМУЛА |A_vec|/(4π). Каждая точка
+# кольца переводится в unit r=(x,y,z); разрыв долгот ±180 непрерывен в 3D
+# (cos/sin совпадают, +180 и -180 — одна физическая точка), поэтому шов не даёт
+# скачка, а полюс не является координатной сингулярностью (все меридианы — обычные
+# 3D-точки). Векторная площадь A_vec = 0.5 Σ (r_k × r_{k+1}) = ∫_S n dA — это
+# ВЕКТОРНАЯ площадь поверхности; её модуль равен телесному углу лишь в малом
+# пределе. Для капа радиуса θ: |A_vec| = π sin²θ, а Ω = 2π(1-cosθ); для
+# полусферы (кольцо-экватор) |A_vec| = π при Ω = 2π, т.е. наивное |A_vec|/(4π)
+# дало бы 0.25 вместо верных 0.5. Поэтому сумму A_vec мы используем как ось и
+# проверку вырождения, а сам телесный угол суммируем векторным ФАН-интегралом от
+# внутреннего полюса: для каждого ребра (a,b) — формула телесного угла
+# треугольника 2·atan2(o·(a×b), 1 + o·a + a·b + b·o) (ван Остером–Штракке).
+#
+# ВЕЕРНЫЙ ПОЛЮС И ОРИЕНТАЦИЯ. Знак/ориентация кольца не используются для отсечения
+# (берётся |omega|). Полюс веера — центроид вершин (нормированная сумма Σr_k): он
+# инвариантен к развороту порядка обхода и лежит внутри выпуклой ячейки/капа; ось
+# A_vec при развороте меняет знак и уходит в антипод (тогда веер меряет дополнение
+# 4π-Ω), поэтому как основная не используется. Для большого круга/симметричного
+# кольца (экватор, полусферы двухсайтового покрытия) центроид границы сокращается
+# до нуля — тогда фолбэк на ось A_vec: стороны большого круга равны (полусферы),
+# и значение площади не зависит от ориентации.
+#
+# МАЛЫЕ КРУГИ И ШОВ. Длинные звенья предварительно плотнизируются по КОРОТКОМУ
+# пути долготы (wrap_dlon): шов +180/-180 — нулевое/короткое 3D-звено, переход
+# +179→-179 идёт через антимеридиан коротким путём, меридианное ребро полюс-полюс
+# разбивается по широте (антиподальные концы не теряют векторную площадь).
+# Взвешенные биссекторы — малые круги, а не геодезические: плотнизация повторяет
+# фактическую кривую (малый круг / lon-lat сегмент), и ошибка хорд/больших кругов
+# O(шаг²) исчезает с плотностью; это не spherical excess по длинным геодезическим
+# и не planar Green по lon/lat, который врёт на полюсах и шве.
+
+_A4_AREA_STEP_DEG = 1.0   # макс. шаг плотнизации звена lon/lat (градусы)
+_A4_ZERO_AREA = 1e-12     # |A_vec| ниже — вырожденное/нулевое кольцо
+_A4_CENTROID_EPS = 1e-9   # центроид границы ниже — большой круг/симметрия (фолбэк на ось)
+_A4_DOM_EPS = 1e-9        # относительный допуск порога доминирования (как spherical_bisector)
+
+
+def _v3_dist2(a: Point3, b: Point3) -> float:
+    """Квадрат 3D-расстояния между двумя unit-точками (для дедупа шовных копий)."""
+    return (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2
+
+
+def _densify_ring_ecef(ring: Sequence[Point],
+                       max_step_deg: float = _A4_AREA_STEP_DEG) -> list[Point3]:
+    """Замкнутое lon/lat кольцо -> плотная циклическая последовательность unit-векторов.
+
+    Звенья дробятся по короткому пути долготы (:func:`wrap_dlon`), поэтому шов
+    ±180 и антимеридианные переходы физически непрерывны в 3D, а меридианные
+    рёбра не имеют антиподальных соседей. Повторные физические вершины (шовные
+    дубликаты +180/-180, повтор замыкания) схлопываются; последняя-точка=первая
+    не дублируется (сумма в площади берётся по циклу). Для <3 точек возвращает [].
+    """
+    pts = [(float(lo), float(la)) for lo, la in ring]
+    if len(pts) < 3:
+        return []
+
+    # замкнуть вершинный цикл, если первая != последней в lon/lat; шовные копии
+    # (+180/-180) различаются в lon, но wrap-дробление делает их нулевым звеном.
+    if not (abs(pts[0][0] - pts[-1][0]) <= 1e-9 and abs(pts[0][1] - pts[-1][1]) <= 1e-9):
+        pts.append((pts[0][0], pts[0][1]))
+
+    out: list[Point3] = []
+    for k in range(len(pts) - 1):
+        lon1, lat1 = pts[k]
+        lon2, lat2 = pts[k + 1]
+        wlon = wrap_dlon(lon2 - lon1)   # короткий знаковый сдвиг, шов устойчив
+        dlat = lat2 - lat1
+        nsteps = max(1, int(math.ceil(max(abs(wlon), abs(dlat)) / max_step_deg)))
+        for s in range(nsteps):
+            t = s / nsteps
+            out.append(lonlat_to_unit(lon1 + t * wlon, lat1 + t * dlat))
+    out.append(lonlat_to_unit(pts[-1][0], pts[-1][1]))
+
+    dedup: list[Point3] = []
+    for r in out:
+        if not dedup or _v3_dist2(r, dedup[-1]) > 1e-18:
+            dedup.append(r)
+    if len(dedup) > 1 and _v3_dist2(dedup[0], dedup[-1]) <= 1e-18:
+        dedup.pop()
+    return dedup
+
+
+def spherical_ring_area_fraction(lonlat_ring: Sequence[Point]) -> float:
+    """Нормированная площадь простого замкнутого lon/lat кольца на единичной сфере.
+
+    Доля от 4π через векторный ECEF-интеграл телесного угла (без растра, без
+    planar Green по lon/lat, без spherical excess по длинным геодезическим —
+    взвешенные биссекторы суть малые круги). Устойчива к шву ±180, полюсам и
+    дублирующим шовным вершинам (они дают нулевые 3D-звенья).
+
+    Возвращает число в [0, 1] (клампится); ориентация/знак не отсекаются
+    (берётся модуль суммы). Кольцо из <3 точек, нечисловой ввод или нулевая
+    векторная площадь -> ``0.0``.
+
+    Метод: точки -> unit r; A_vec = 0.5 Σ (r_k × r_{k+1}) (ось и вырождение);
+    веер от центроида (или оси A_vec для большого круга); сумма
+    2·atan2(o·(a×b), 1+o·a+a·b+b·o) по циклическим рёбрам; |omega|/(4π).
+    """
+    try:
+        ring = [(float(lo), float(la)) for lo, la in lonlat_ring]
+    except (TypeError, ValueError):
+        return 0.0
+    if len(ring) < 3:
+        return 0.0
+
+    r = _densify_ring_ecef(ring)
+    if len(r) < 3:
+        return 0.0
+
+    m_pts = len(r)
+
+    # Векторная площадь A_vec = 0.5 Σ cross: ось-фолбэк и проверка вырождения.
+    ax = ay = az = 0.0
+    for k in range(m_pts):
+        cx, cy, cz = _v3_cross(r[k], r[(k + 1) % m_pts])
+        ax += cx
+        ay += cy
+        az += cz
+    ax *= 0.5
+    ay *= 0.5
+    az *= 0.5
+    mag = math.sqrt(ax * ax + ay * ay + az * az)
+    if mag < _A4_ZERO_AREA:
+        return 0.0
+
+    # Веерный полюс: центроид вершин (инвариантен к развороту, внутри выпуклой
+    # ячейки/капа); для большого круга/симметрии (центроид границы ~0) — ось A_vec.
+    sx = sum(p[0] for p in r)
+    sy = sum(p[1] for p in r)
+    sz = sum(p[2] for p in r)
+    sm = math.sqrt(sx * sx + sy * sy + sz * sz)
+    if sm > _A4_CENTROID_EPS:
+        ox, oy, oz = sx / sm, sy / sm, sz / sm
+    else:
+        ox, oy, oz = ax / mag, ay / mag, az / mag
+
+    omega = 0.0
+    for k in range(m_pts):
+        a = r[k]
+        b = r[(k + 1) % m_pts]
+        cx, cy, cz = _v3_cross(a, b)
+        det = ox * cx + oy * cy + oz * cz
+        oa = ox * a[0] + oy * a[1] + oz * a[2]
+        ob = ox * b[0] + oy * b[1] + oz * b[2]
+        ab = a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+        denom = 1.0 + oa + ab + ob
+        omega += 2.0 * math.atan2(det, denom)
+
+    frac = abs(omega) / (4.0 * math.pi)
+    if frac < 0.0:
+        return 0.0
+    if frac > 1.0:
+        return 1.0
+    return frac
+
+
+def coverage_cell_areas(cells) -> dict[int, float]:
+    """Площади замкнутых ячеек покрытия: ``dict[plate_id -> доля сферы]``.
+
+    Вход — ``cells`` из :func:`vector_voronoi` (``dict[id -> замкнутый lon/lat
+    полигон]``) либо список колец (тогда id — индекс). Бокс-ячейки уже замкнуты
+    в lon/lat и не требуют шов-сборки; их сферическая площадь считается
+    :func:`spherical_ring_area_fraction`. Пустые/вырожденные ячейки (``[]`` —
+    площадка потеряла полигон) дают ``0.0`` без исключения. Честный геометрический
+    замер: сумма по бокс-ячейкам ~1.0 (бокс [-180,180]×[-90,90] покрывает всю
+    сферу); полярные/шовные остатки сферических дуг — в :func:`coverage_area_report`,
+    а не фейковым замыканием.
+    """
+    if isinstance(cells, dict):
+        items = cells.items()
+    else:
+        items = enumerate(cells)
+
+    areas: dict[int, float] = {}
+    for pid, ring in items:
+        pid = int(pid)
+        areas[pid] = spherical_ring_area_fraction(ring) if ring else 0.0
+    return areas
+
+
+def _phys_same_ring_point(a: Point, b: Point, eps: float = _TOPO_EPS) -> bool:
+    """Физическое совпадение концов кольца: обычное lon/lat или шовное (+180/-180)."""
+    return _same_lonlat(a, b, eps) or seam_points_match(a, b, eps)
+
+
+def _assemble_closed_arc_ring(parts: Sequence[Sequence[Point]],
+                              eps: float = _TOPO_EPS):
+    """Собрать замкнутое кольцо из частей SharedArc, если они надёжно замыкаются.
+
+    Части логически упорядочиваются по шовной связности
+    (:func:`_order_parts_by_seam`); затем конец каждой части должен физически
+    совпадать с началом следующей (включая шов +180/-180), а конец последней — с
+    началом первой. Тогда части конкатенируются (дубликаты стыков опускаются) в
+    кольцо из ≥3 точек. Если есть свободный конец (дуга не замыкается из-за
+    шва/полюса/N-стыка — остатки A3), возвращается ``None``: недостающие крышки
+    НЕ выдумываются и через ±180 в одну координату не мостится.
+    """
+    if not parts:
+        return None
+    ordered = _order_parts_by_seam([list(p) for p in parts], eps)
+    if not ordered:
+        return None
+    n = len(ordered)
+
+    for i in range(n):
+        cur = ordered[i]
+        nxt = ordered[(i + 1) % n]
+        if not cur or not nxt:
+            return None
+        # конец cur -> начало nxt (для последней части nxt = первая: проверка
+        # замыкания цикла); не совпало — свободный конец, кольца нет.
+        if not _phys_same_ring_point(cur[-1], nxt[0], eps):
+            return None
+
+    ring: list[Point] = []
+    for part in ordered:
+        seg = list(part)
+        if ring and _phys_same_ring_point(ring[-1], seg[0], eps):
+            seg = seg[1:]
+        ring.extend(seg)
+    if len(ring) > 1 and _phys_same_ring_point(ring[0], ring[-1], eps):
+        ring = ring[:-1]
+    return ring if len(ring) >= 3 else None
+
+
+def coverage_area_report(cells=None, *, arcs=None) -> dict:
+    """Честный отчёт о геометрическом покрытии: частичные суммы + незамкнутые дуги.
+
+    ``cells`` — dict ``id -> замкнутый lon/lat полигон`` из :func:`vector_voronoi`
+    (или список колец): надёжный первый источник замкнутых колец. ``arcs`` —
+    список SharedArc dict / planar SharedEdge ``(i, j, [a, b])`` /
+    ``(i, j, parts)`` / ``((a, b), parts)``.
+
+    Замкнувшиеся дуги измеряются в ``closed_arc_rings`` (пара, площадь, источник),
+    но пока НЕ атрибутируются плите: биссекторное кольцо разделяет две площадки,
+    а сборка ячеек по N-стыкам — A5/A6 (остаток ``n-junction-cell-assembly``).
+    Незамкнувшиеся из-за шва/полюса/N-стыка дуги НЕ замыкаются молча: их plate id
+    попадают в ``unclosed``/``remainder``, ``complete=False``, исключения нет, уже
+    посчитанные площади ячеек сохраняются (частичная сумма). Это честный замер, а
+    не фейк полных сфер (см. :data:`A3_TOPOLOGY_REMAINDER`,
+    :func:`assemble_polar_caps`, :func:`assemble_junction_cells`).
+
+    Возврат: ``areas`` (plate_id -> доля), ``total`` (сумма areas), ``complete``,
+    ``unclosed`` (id плит с незакрытой геометрией; ``None`` для неподдерживаемых
+    элементов), ``remainder`` (записи с причинами), ``closed_rings`` (число
+    замкнутых колец ячеек), ``closed_arc_rings`` (замкнувшиеся дуги).
+    """
+    areas: dict[int, float] = {}
+    unclosed: list = []
+    remainder: list[dict] = []
+    closed_rings = 0
+    closed_arc_rings: list[dict] = []
+    complete = True
+
+    if cells is not None:
+        cell_items = cells.items() if isinstance(cells, dict) else enumerate(cells)
+        for pid, ring in cell_items:
+            pid = int(pid)
+            if not ring or len(ring) < 3:
+                areas[pid] = 0.0
+                if pid not in unclosed:
+                    unclosed.append(pid)
+                remainder.append({
+                    "plate_id": pid, "kind": "cell",
+                    "reason": "empty/degenerate planar cell ring (<3 vertices); "
+                              "vector_voronoi returned no polygon",
+                })
+                complete = False
+                continue
+            areas[pid] = spherical_ring_area_fraction(ring)
+            closed_rings += 1
+
+    if arcs:
+        for item in arcs:
+            try:
+                pair, parts, source, closed = _normalize_item(item, SOURCE_SPHERICAL)
+            except Exception as exc:  # неподдерживаемый элемент — не валим весь отчёт
+                if None not in unclosed:
+                    unclosed.append(None)
+                remainder.append({
+                    "plate_id": None, "kind": "arc",
+                    "reason": f"unsupported shared-arc item: {type(exc).__name__}: {exc}",
+                })
+                complete = False
+                continue
+
+            a, b = canonical_pair(pair[0], pair[1])
+            ring = _assemble_closed_arc_ring(parts)
+            if ring is not None:
+                closed_arc_rings.append({
+                    "pair": (a, b),
+                    "area": spherical_ring_area_fraction(ring),
+                    "source": str(source),
+                    "closed_flag": bool(closed),
+                })
+            else:
+                for pid in (a, b):
+                    if pid not in unclosed:
+                        unclosed.append(pid)
+                remainder.append({
+                    "plate_id": a, "pair": (a, b), "kind": "arc",
+                    "source": str(source), "closed_flag": bool(closed),
+                    "reason": (
+                        "SharedArc parts do not form a closed ring (seam/pole/"
+                        "N-junction A3 remainder: polar-cap-closure / "
+                        "n-junction-cell-assembly; assemble_polar_caps / "
+                        "assemble_junction_cells are A5/A6). No fake closure and "
+                        "no +/-180 single-coordinate bridge; partial coverage only."
+                    ),
+                })
+                complete = False
+
+    return {
+        "areas": areas,
+        "total": sum(areas.values()),
+        "complete": complete,
+        "unclosed": unclosed,
+        "remainder": remainder,
+        "closed_rings": closed_rings,
+        "closed_arc_rings": closed_arc_rings,
+    }
+
+
+def weight_dominance_threshold(dn: float) -> float:
+    """Точный порог разности весов для unit-seed: ``|w_j - w_i| <= |seed_i - seed_j|``.
+
+    ``dn = |seed_i - seed_j|`` — хордальное расстояние между unit-площадками
+    (в [0, 2]); возвращается максимальная разность весов, при которой общая
+    биссекторная граница ещё существует. Эквивалент ``|c_prime| <= 1`` в
+    :func:`spherical_bisector` (``c_prime = (w_j - w_i)/dn``): за порогом одна
+    площадка глобально доминирует и пересечения плоскости границы со сферой нет.
+    Веса — в тех же единицах dot-произведения ``dot(seed, r) + w``.
+    """
+    return abs(float(dn))
+
+
+def bisector_exists(dn: float, w_i: float = 0.0, w_j: float = 0.0) -> bool:
+    """Существует ли взвешенная биссекторная граница (нет глобального доминирования).
+
+    Чистый предикат: НЕ мутирует radii/rescue/labels (это A5/A6, не здесь). Для
+    unit-seed граница есть пока ``|w_j - w_i| <= dn = |seed_i - seed_j|``;
+    эквивалент ``spherical_bisector(seed_i, seed_j, w_i, w_j) is not None``.
+    Совпадающие seed (``dn ~ 0``) границы не дают. ``None`` из
+    :func:`spherical_bisector` уже кодирует глобальное доминирование; помощник
+    лишь явно именует порог и тестируется на нём. Допуск совпадает с
+    :func:`spherical_bisector` (относительный 1e-9).
+    """
+    dn = abs(float(dn))
+    if dn < 1e-12:
+        return False
+    return abs(w_j - w_i) <= dn * (1.0 + _A4_DOM_EPS)

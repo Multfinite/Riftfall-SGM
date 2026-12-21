@@ -1,4 +1,5 @@
 """Чистый векторный Вороной: ячейки-полигоны и общие рёбра с ID пар."""
+import math
 import sys
 from pathlib import Path
 
@@ -13,6 +14,8 @@ from planetgen.vector_voronoi import (
     a3_topology_remainder,
     assemble_polar_caps, assemble_junction_cells, divergent_euler_arcs,
     SOURCE_PLANAR, SOURCE_SPHERICAL,
+    spherical_ring_area_fraction, coverage_cell_areas, coverage_area_report,
+    bisector_exists, weight_dominance_threshold,
 )
 from planetgen.vector_features import typed_lines_from_shared_edges
 
@@ -402,6 +405,163 @@ def test_a3_topology_remainder_and_honest_stubs():
             raise AssertionError(f"{fn.__name__} должен поднимать NotImplementedError")
 
 
+# ───────────────── A4-geo: векторные площади и доминирование весов ─────────────────
+
+def test_spherical_ring_area_equator_hemisphere():
+    # кольцо экватора (замкнуто): полусфера -> доля ~0.5
+    equator = [(lo, 0.0) for lo in range(-180, 181, 10)]
+    area = spherical_ring_area_fraction(equator)
+    assert 0.45 <= area <= 0.55, area
+
+    # две явные долготные полусферы бокса суммарно ~1.0
+    west = [(-180.0, -90.0), (0.0, -90.0), (0.0, 90.0), (-180.0, 90.0)]
+    east = [(0.0, -90.0), (180.0, -90.0), (180.0, 90.0), (0.0, 90.0)]
+    aw = spherical_ring_area_fraction(west)
+    ae = spherical_ring_area_fraction(east)
+    assert 0.45 <= aw <= 0.55 and 0.45 <= ae <= 0.55, (aw, ae)
+    assert abs((aw + ae) - 1.0) < 0.05, (aw, ae)
+
+    # разворот кольца не меняет площадь: ориентация/знак не используются для отсечения
+    assert abs(spherical_ring_area_fraction(list(reversed(equator))) - area) < 1e-6
+
+
+def test_spherical_ring_area_cap_analytic_and_monotonic():
+    def north_cap(theta_deg, step=5.0):
+        lat = 90.0 - theta_deg
+        lons = []
+        x = -180.0
+        while x < 180.0 - 1e-9:
+            lons.append(x)
+            x += step
+        lons.append(180.0)
+        return [(lo, lat) for lo in lons]
+
+    prev = 0.0
+    for theta in (5.0, 10.0, 20.0, 30.0):
+        got = spherical_ring_area_fraction(north_cap(theta))
+        true = (1.0 - math.cos(math.radians(theta))) / 2.0  # 2π(1-cosθ)/4π
+        assert abs(got - true) < 2e-3, (theta, got, true)
+        assert got > prev  # монотонно растёт с радиусом капа
+        prev = got
+
+
+def test_spherical_ring_area_seam_continuity():
+    theta = 20.0
+    lat = 90.0 - theta
+    true = (1.0 - math.cos(math.radians(theta))) / 2.0
+
+    # непрерывное представление [-180..180]: концы -180/180 — одна физ. точка
+    continuous = [(lo, lat) for lo in range(-180, 181, 5)]
+    a_cont = spherical_ring_area_fraction(continuous)
+
+    # тот же кап с РАЗРЫВОМ долгот через ±180: дуги 0..+180 и -180..-5, с явной
+    # шовной парой +180,-180 внутри кольца; в ECEF они непрерывны (без скачка).
+    split = ([(lo, lat) for lo in range(0, 181, 5)]
+             + [(lo, lat) for lo in range(-180, 0, 5)])
+    a_split = spherical_ring_area_fraction(split)
+
+    assert abs(a_cont - true) < 2e-3, (a_cont, true)
+    assert abs(a_split - true) < 2e-3, (a_split, true)
+    assert abs(a_cont - a_split) < 1e-6, (a_cont, a_split)  # шов не меняет площадь
+
+
+def test_spherical_ring_area_degenerate_and_seam_duplicates():
+    assert spherical_ring_area_fraction([]) == 0.0
+    assert spherical_ring_area_fraction([(0.0, 0.0), (1.0, 1.0)]) == 0.0  # <3 точек
+    assert spherical_ring_area_fraction(None) == 0.0
+    assert spherical_ring_area_fraction([1, 2, 3]) == 0.0  # не ring-структура/числа
+
+    # все совпадающие точки -> нулевая площадь
+    assert spherical_ring_area_fraction([(5.0, 5.0)] * 4) == 0.0
+
+    # дублирующие шовные вершины (+180/-180) не ломают валидное кольцо полусферы
+    ring = [(lo, 0.0) for lo in range(-180, 181, 20)]
+    with_dups = ring + [(180.0, 0.0), (-180.0, 0.0)]
+    a = spherical_ring_area_fraction(ring)
+    b = spherical_ring_area_fraction(with_dups)
+    assert 0.45 <= a <= 0.55
+    assert abs(a - b) < 1e-6
+
+
+def test_coverage_cell_areas_planar_voronoi_sum():
+    # два сайта: две полусферы, суммарно ~1.0
+    cells2, _ = vector_voronoi([(-10.0, 0.0), (10.0, 0.0)])
+    areas2 = coverage_cell_areas(cells2)
+    assert set(areas2) == {0, 1}
+    assert all(0.45 <= v <= 0.55 for v in areas2.values()), areas2
+    assert abs(sum(areas2.values()) - 1.0) < 0.03, areas2
+
+    # три сайта: замкнутые бокс-ячейки покрывают всю сферу, сумма ~1.0
+    # (допуск учитывает equirectangular->сфера и полярное схождение; остатки
+    # незамкнутых сферических дуг честно уходят в report/unclosed, а не фейк).
+    cells3, _ = vector_voronoi([(-20.0, -5.0), (20.0, -5.0), (0.0, 25.0)])
+    areas3 = coverage_cell_areas(cells3)
+    assert set(areas3) == {0, 1, 2}
+    assert all(0.0 <= v <= 1.0 for v in areas3.values()), areas3
+    assert abs(sum(areas3.values()) - 1.0) < 0.05, areas3
+
+    # пустая/потерянная ячейка не валит вызов: её площадь 0.0
+    mixed = {0: [], 1: cells3[0]}
+    rep = coverage_cell_areas(mixed)
+    assert rep[0] == 0.0 and rep[1] > 0.0
+
+
+def test_coverage_area_report_unclosed_arcs_partial():
+    cells, edges = vector_voronoi([(-20.0, -5.0), (20.0, -5.0), (0.0, 25.0)])
+    assert edges
+    i, j, pts = edges[0]
+    pair_ij = canonical_pair(i, j)
+
+    # одна открытая planar-дуга (2-точечное ребро) не замыкается в кольцо:
+    # без исключения, complete=False, unclosed содержит оба plate id, remainder.
+    rep = coverage_area_report(arcs=[(i, j, pts)])
+    assert rep["complete"] is False
+    assert i in rep["unclosed"] and j in rep["unclosed"], rep["unclosed"]
+    assert rep["remainder"] and rep["closed_arc_rings"] == []
+    assert rep["areas"] == {} and rep["total"] == 0.0
+
+    # смешанный отчёт: ячейки дают частичную сумму ~1.0, открытая дуга — remainder
+    # и complete=False; площади ячеек сохранены (частичное покрытие, не фейк сфер).
+    rep2 = coverage_area_report(cells, arcs=[(i, j, pts)])
+    assert rep2["complete"] is False
+    assert i in rep2["unclosed"] and j in rep2["unclosed"]
+    assert rep2["areas"] and abs(rep2["total"] - 1.0) < 0.05
+    assert rep2["closed_rings"] == len(cells)
+    assert any(r.get("pair") == pair_ij for r in rep2["remainder"])
+
+    # замкнувшаяся дуга (явное кольцо) измеряется и не даёт unclosed/complete=False
+    square = [[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0), (0.0, 0.0)]]
+    rep3 = coverage_area_report(arcs=[((2, 3), square)])
+    assert rep3["complete"] is True and rep3["unclosed"] == []
+    assert len(rep3["closed_arc_rings"]) == 1
+    arc = rep3["closed_arc_rings"][0]
+    assert arc["pair"] == (2, 3) and 0.0 < arc["area"] < 0.01
+
+
+def test_dominance_predicates_match_bisector():
+    si = lonlat_to_unit(-10.0, 0.0)
+    sj = lonlat_to_unit(10.0, 0.0)
+    dn = math.sqrt(sum((a - b) ** 2 for a, b in zip(si, sj)))
+
+    # порог для unit-seed — хордальное расстояние между seed
+    assert abs(weight_dominance_threshold(dn) - dn) < 1e-12
+
+    # совпадающие seed: границы нет
+    assert bisector_exists(0.0, 0.0, 0.0) is False
+    assert spherical_bisector(si, si, 0.0, 0.0) is None
+
+    # паритет предиката с spherical_bisector (None == глобальное доминирование)
+    for dw in (0.0, 0.1, dn - 0.01, dn, dn + 0.01, 1.0):
+        exists = bisector_exists(dn, 0.0, dw)
+        not_none = spherical_bisector(si, sj, 0.0, dw) is not None
+        assert exists == not_none, (dw, exists, not_none)
+
+    # ниже/на пороге граница есть; выше порога |w_j-w_i| > |seed_i-seed_j| — нет
+    assert bisector_exists(dn, 0.0, 0.1) is True
+    assert bisector_exists(dn, 0.0, 1.0) is False
+    assert spherical_bisector(si, sj, 0.0, 1.0) is None
+
+
 if __name__ == "__main__":
     test_closer_signed_sign()
     test_two_sites_shared_bisector_edge()
@@ -422,4 +582,11 @@ if __name__ == "__main__":
     test_spherical_shared_arc_weighted_and_dominance_skip()
     test_chain_arc_segments_reconstructs_polyline()
     test_a3_topology_remainder_and_honest_stubs()
+    test_spherical_ring_area_equator_hemisphere()
+    test_spherical_ring_area_cap_analytic_and_monotonic()
+    test_spherical_ring_area_seam_continuity()
+    test_spherical_ring_area_degenerate_and_seam_duplicates()
+    test_coverage_cell_areas_planar_voronoi_sum()
+    test_coverage_area_report_unclosed_arcs_partial()
+    test_dominance_predicates_match_bisector()
     print("vector_voronoi ok")
