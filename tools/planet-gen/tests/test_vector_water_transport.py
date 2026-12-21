@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""VEC-V3b-2: conservative water/moisture transport on vector domains."""
+"""VEC-V3b-3: conservative water/moisture transport on vector domains."""
 from __future__ import annotations
 
 import math
@@ -318,7 +318,7 @@ def main():
     test_mass_balance_helper()
     test_zero_flux_no_change()
     test_upwind_mass_flux_shape()
-    print("ALL VEC-V3b-2 TESTS OK")
+    print("ALL VEC-V3b-3 TESTS OK")
 
 
 if __name__ == "__main__":

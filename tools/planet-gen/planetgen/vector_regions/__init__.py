@@ -28,7 +28,6 @@ from .transport import (
     poisson_solve, flux_residual_sum, antisymmetry_check, is_finite_graph,
 )
 from .domain_transport import *
-from . import domain_transport
 
 __all__ = [
     "BoundaryEdge", "Domain", "DomainGraph", "AREA_REL_TOL",

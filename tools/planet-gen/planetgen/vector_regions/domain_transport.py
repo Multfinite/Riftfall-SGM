@@ -1,4 +1,4 @@
-"""Conservative water/moisture transport on arbitrary vector domains (VEC-V3b-2).
+"""Conservative water/moisture transport on arbitrary vector domains (VEC-V3b-3).
 
 Additive module on top of ``vector_regions.transport`` (V3b-1) and
 ``vector_regions.domain_graph`` (V1/V2).  Implements a single-process vertical
@@ -13,6 +13,7 @@ access is read-only.
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping
 from typing import Any
 
 import numpy as np
@@ -55,6 +56,13 @@ def cfl_substep_count(graph: Any, flux: Any, *, dt_seconds: float = 6.0 * 3600.0
     """
     g = _as_graph(graph)
     n = g.n_domains
+    for e in g.edges:
+        if not (math.isfinite(float(e.length_m)) and float(e.length_m) > 0.0):
+            raise ValueError("edge length_m must be finite and > 0")
+        if not (math.isfinite(float(e.shared_length_m)) and float(e.shared_length_m) > 0.0):
+            raise ValueError("edge shared_length_m must be finite and > 0")
+        if getattr(e, "normal_azimuth_deg_a_to_b", None) is not None and not math.isfinite(float(e.normal_azimuth_deg_a_to_b)):
+            raise ValueError("edge normal_azimuth_deg_a_to_b must be finite")
     flux_arr = np.asarray(flux, dtype=np.float64).reshape(-1)
     if flux_arr.size != g.n_edges:
         raise ValueError(f"flux: shape {flux_arr.shape}, expected ({g.n_edges},)")
@@ -158,7 +166,7 @@ def _extract_ep_from_aggregation(graph: Any, agg: Any, n: int) -> np.ndarray | N
     net = np.zeros(n, dtype=np.float64)
     has = False
     # Field-mapping style: agg is a mapping with array-valued fields.
-    if isinstance(agg, Mapping) and not all(isinstance(v, Mapping) for v in agg.values()) if agg else False:
+    if isinstance(agg, Mapping) and agg and any(not isinstance(v, Mapping) for v in agg.values()):
         # Could be field->array mapping (possibly mixed). Try direct fields.
         p = None
         e = None
@@ -453,9 +461,17 @@ def water_transport_step(graph: Any, w: Any, flux: Any, *,
         transport_net += mass_after_sub - mass_before_sub
 
     # Apply sources/sinks per macro step (after transport).
+    # Sink is limited to available mass (no silent mass loss): if sink_rate
+    # exceeds available (state + source) mass, only the available part is
+    # removed and the remainder is reported as sink_unmet_mass.
+    available_state = w + dt * source_arr
+    max_sink_rate = np.where(available_state > 0.0, available_state / dt, 0.0)
+    sink_actual = np.minimum(sink_arr, max_sink_rate)
+    sink_unmet_rate = sink_arr - sink_actual
     source_mass = float(np.sum(area_arr * source_arr * dt))
-    sink_mass = float(np.sum(area_arr * sink_arr * dt))
-    w = w + dt * source_arr - dt * sink_arr
+    sink_mass = float(np.sum(area_arr * sink_actual * dt))
+    sink_unmet_mass = float(np.sum(area_arr * sink_unmet_rate * dt))
+    w = w + dt * source_arr - dt * sink_actual
 
     # Non-negativity: clip tiny negatives and renormalize pure-transport mass.
     had_sources = bool(np.any(source_arr != 0.0) or np.any(sink_arr != 0.0))
@@ -497,6 +513,7 @@ def water_transport_step(graph: Any, w: Any, flux: Any, *,
         "transport_net": float(transport_net),
         "source_mass": float(source_mass),
         "sink_mass": float(sink_mass),
+        "sink_unmet_mass": float(sink_unmet_mass),
         "sources_net": float(sources_net),
         "ep_mass": float(ep_mass),
         "cfl_warning": cfl_warning,
@@ -526,7 +543,10 @@ def transport_water(graph: Any, w0: Any, flux: Any, *,
                    force_n_sub: bool = False) -> dict:
     """Run ``steps`` macro steps of conservative water transport.
 
-    Returns dict with ``w`` (np.ndarray), ``steps``, ``max_mass_residual``,
+    Supports optional E-P (precipitation/evaporation), source_rate/sink_rate
+    (sink clamped to available mass), area-weighted upwind FVM and CFL
+    sub-stepping.  Returns dict with ``w`` (np.ndarray), ``steps``,
+    ``max_mass_residual``,
     ``mass_residual``, ``n_sub``, ``min_w``, ``max_w``, plus per-step
     ``history`` (list of step info dicts) when ``steps`` small.
     """
