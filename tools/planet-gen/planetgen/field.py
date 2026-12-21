@@ -99,6 +99,27 @@ def _boundary_kind(motion_i: PlateMotion, motion_j: PlateMotion, r, seed_i, seed
     return "transform", approach
 
 
+def motion_components(motion_i, motion_j, r, seed_i, seed_j):
+    """Относительная скорость плит в точке границы r: (сближение, сдвиг), мм/год.
+
+    ``normal_speed`` — проекция v_i-v_j на нормаль границы (положительна при
+    сближении); ``strike_speed`` — касательная (сдвиговая) компонента, скорость
+    трансформ-фаулта. ``_boundary_kind`` отдаёт только нормаль и для сдвиговых
+    границ имеет approach~0, поэтому скольжение фаулта нельзя мерить через
+    |approach| — оно берётся из касательной: sqrt(|v_rel|^2 - normal^2).
+    """
+    approach_axis = _normalize(tuple(seed_j[k] - seed_i[k] for k in range(3)))
+    normal = _normalize(tuple(
+        approach_axis[k] - _dot(approach_axis, r) * r[k] for k in range(3)))
+    vi = motion_i.velocity(r)
+    vj = motion_j.velocity(r)
+    relative = (vi[0] - vj[0], vi[1] - vj[1], vi[2] - vj[2])
+    normal_speed = _dot(relative, normal)
+    total_sq = _dot(relative, relative)
+    strike_sq = max(0.0, total_sq - normal_speed * normal_speed)
+    return normal_speed, math.sqrt(strike_sq)
+
+
 def make_sphere_noise(rng, cells: int):
     """Значение шума в точке единичной сферы: решётка 3D, интерполяция трёхлинейная.
 

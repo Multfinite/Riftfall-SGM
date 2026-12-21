@@ -265,7 +265,7 @@ def _plate_geo_inputs(*, plates: Any, labels: Any,
 
     # ── границы/деформации по field.py (PlateMotion + _boundary_kind) ────────
     try:
-        from .field import PlateMotion, _boundary_kind, _unit
+        from .field import PlateMotion, _boundary_kind, _unit, motion_components
     except Exception:  # pragma: no cover - field.py всегда есть в пакете
         return result
     radius_m = float(getattr(params, "planet_radius_km", 9556.5) or 9556.5) * 1000.0
@@ -338,8 +338,15 @@ def _plate_geo_inputs(*, plates: Any, labels: Any,
         """Boundary type directly from relative Euler plate motion at a point."""
         try:
             r = _unit(lat, lon)
-            kind, approach = _boundary_kind(motions[p], motions[q], r, seeds[p], seeds[q])
-            has_slip = abs(float(approach)) >= 5.0
+            normal_speed, strike_speed = motion_components(
+                motions[p], motions[q], r, seeds[p], seeds[q])
+            if normal_speed > 5.0:
+                kind, approach = "convergent", normal_speed
+            elif normal_speed < -5.0:
+                kind, approach = "divergent", normal_speed
+            else:
+                kind, approach = "transform", normal_speed
+            has_slip = strike_speed >= 5.0
             code = boundary_type_code(kind, crusts[p], crusts[q], has_slip=has_slip)
         except Exception:
             return None
