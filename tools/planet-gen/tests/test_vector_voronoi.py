@@ -6,6 +6,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from planetgen.vector_voronoi import (
     vector_voronoi, clip_cell_against, closer_signed,
+    spherical_bisector, sample_bisector_lonlat, lonlat_to_unit,
 )
 from planetgen.vector_features import typed_lines_from_shared_edges
 
@@ -98,6 +99,41 @@ def test_shared_edges_none_or_raising_classifier_is_empty():
     assert typed_lines_from_shared_edges(edges, boom) == {}
 
 
+def test_spherical_unweighted_bisector_is_great_circle():
+    si = lonlat_to_unit(-10.0, 0.0)
+    sj = lonlat_to_unit(10.0, 0.0)
+    params = spherical_bisector(si, sj, 0.0, 0.0)
+    assert params is not None
+    dhat, cp, center, rho, u, v = params
+    assert abs(cp) < 1e-9 and abs(rho - 1.0) < 1e-9  # большой круг, веса равны
+    pts = sample_bisector_lonlat(params, 200)
+    assert len(pts) > 100
+    d = (si[0] - sj[0], si[1] - sj[1], si[2] - sj[2])
+    for lon, lat in pts:
+        r = lonlat_to_unit(lon, lat)
+        # точка на единичной сфере и на плоскости границы dot(d_hat,r)=c_prime
+        assert abs(sum(x * x for x in r) - 1.0) < 1e-9
+        assert abs(dhat[0] * r[0] + dhat[1] * r[1] + dhat[2] * r[2] - cp) < 1e-6
+        # и исходное уравнение dot(d,r) = w_j - w_i = 0
+        assert abs(d[0] * r[0] + d[1] * r[1] + d[2] * r[2]) < 1e-6
+
+
+def test_spherical_weighted_bisector_is_small_circle():
+    si = lonlat_to_unit(-10.0, 0.0)
+    sj = lonlat_to_unit(10.0, 0.0)
+    # умеренная разница весов (в единицах dot), чтобы граница существовала:
+    # |w_j - w_i| < |seed_i - seed_j|
+    params = spherical_bisector(si, sj, 0.0, 0.1)
+    assert params is not None
+    dhat, cp, center, rho, u, v = params
+    assert abs(cp) > 1e-6 and 0.0 < rho < 1.0  # малый круг, смещение весом
+    pts = sample_bisector_lonlat(params, 120)
+    assert pts
+    for lon, lat in pts:
+        r = lonlat_to_unit(lon, lat)
+        assert abs(dhat[0] * r[0] + dhat[1] * r[1] + dhat[2] * r[2] - cp) < 1e-6
+
+
 if __name__ == "__main__":
     test_closer_signed_sign()
     test_two_sites_shared_bisector_edge()
@@ -105,4 +141,6 @@ if __name__ == "__main__":
     test_clip_halfplane_keeps_closer_region()
     test_shared_edges_motion_typed_boundary_and_fault()
     test_shared_edges_none_or_raising_classifier_is_empty()
+    test_spherical_unweighted_bisector_is_great_circle()
+    test_spherical_weighted_bisector_is_small_circle()
     print("vector_voronoi ok")

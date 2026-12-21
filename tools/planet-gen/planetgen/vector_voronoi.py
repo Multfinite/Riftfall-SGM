@@ -18,9 +18,11 @@ sweep-line'ом; рекурсивный divide-and-conquer Вороного да
 """
 from __future__ import annotations
 
+import math
 from typing import Sequence
 
 Point = tuple[float, float]
+Point3 = tuple[float, float, float]
 # ребро: (id_площадки_a, id_площадки_b, [точка_начала, точка_конца])
 SharedEdge = tuple[int, int, list[Point]]
 
@@ -128,3 +130,77 @@ def edge_lonlat_parts(edge: SharedEdge):
     """
     _i, _j, pts = edge
     return [pts] if len(pts) >= 2 else []
+
+
+# ───────────────────────── сферический взвешенный Вороной ─────────────────────────
+# Растровый _label_grid выбирает плиту по argmax_i (dot(seed_i, r) + w_i).
+# Граница между двумя площадками i,j — точное векторное множество равенства:
+#   dot(seed_i, r) + w_i = dot(seed_j, r) + w_j
+#   dot(seed_i - seed_j, r) = w_j - w_i
+# Это плоскость dot(d, r) = c; её пересечение со сферой |r|=1 — большой круг
+# (c=0, равные веса) или малый круг (веса/радиусы различаются). Дуга этого круга
+# в пределах покрытия и есть векторное общее ребро — без растровой сетки.
+
+def _v3_cross(a, b):
+    return (a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0])
+
+
+def _v3_dot(a, b):
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+
+def _v3_norm(a):
+    n = math.sqrt(_v3_dot(a, a))
+    return (a[0] / n, a[1] / n, a[2] / n) if n > 1e-15 else (0.0, 0.0, 0.0)
+
+
+def lonlat_to_unit(lon_deg: float, lat_deg: float) -> Point3:
+    lo, la = math.radians(lon_deg), math.radians(lat_deg)
+    return (math.cos(la) * math.cos(lo), math.cos(la) * math.sin(lo), math.sin(la))
+
+
+def unit_to_lonlat(r) -> Point:
+    return (math.degrees(math.atan2(r[1], r[0])),
+            math.degrees(math.asin(max(-1.0, min(1.0, r[2])))))
+
+
+def spherical_bisector(seed_i, seed_j, w_i: float = 0.0, w_j: float = 0.0):
+    """Параметры окружности — векторной границы двух взвешенных площадок.
+
+    Возвращает ``(d_hat, c_prime, center, rho, u, v)``: ось плоскости, нормированное
+    смещение, центр окружности на оси, радиус и ортонормированный базис дуги;
+    либо ``None``, если площадки совпадают или одна полностью доминирует
+    (|c'| > 1 — пересечения со сферой нет, границы не существует).
+    """
+    d = (seed_i[0] - seed_j[0], seed_i[1] - seed_j[1], seed_i[2] - seed_j[2])
+    dn = math.sqrt(_v3_dot(d, d))
+    if dn < 1e-12:
+        return None
+    d_hat = (d[0] / dn, d[1] / dn, d[2] / dn)
+    c_prime = (w_j - w_i) / dn
+    if abs(c_prime) > 1.0 + 1e-9:
+        return None
+    c_prime = max(-1.0, min(1.0, c_prime))
+    center = (c_prime * d_hat[0], c_prime * d_hat[1], c_prime * d_hat[2])
+    rho = math.sqrt(max(0.0, 1.0 - c_prime * c_prime))
+    ref = (0.0, 0.0, 1.0) if abs(d_hat[2]) < 0.9 else (1.0, 0.0, 0.0)
+    u = _v3_norm(_v3_cross(d_hat, ref))
+    v = _v3_cross(d_hat, u)
+    return d_hat, c_prime, center, rho, u, v
+
+
+def sample_bisector_lonlat(params, n: int = 160) -> list[Point]:
+    """Дискретизация окружности границы в lon/lat (для полилинии/дуги)."""
+    _dhat, _cp, center, rho, u, v = params
+    pts: list[Point] = []
+    for k in range(n + 1):
+        th = 2.0 * math.pi * k / n
+        ct, st = math.cos(th), math.sin(th)
+        r = (center[0] + rho * (ct * u[0] + st * v[0]),
+             center[1] + rho * (ct * u[1] + st * v[1]),
+             center[2] + rho * (ct * u[2] + st * v[2]))
+        rn = _v3_norm(r)
+        pts.append(unit_to_lonlat(rn))
+    return pts
