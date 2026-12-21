@@ -142,11 +142,13 @@ def test_batch_etl_records_skips_not_supplied_and_provenance():
         "lithosphere.large_igneous_province_id": {"data": ellipse_grid()},
         "lithosphere.seamount_id": point_grid({(5, 10): 3}),   # сырой list, не card
         "lithosphere.ophiolite_id": {"data": zeros()},          # пустая маска
-        "lithosphere.slab_edge": {"data": thin_line_grid()},    # тонкая линия -> нет полигона
+        "lithosphere.slab_edge": {"data": thin_line_grid()},    # тонкая линия -> B4b centerline
     }
 
-    # предусловие честного остатка: 1-клеточная линия не контурится в площадь
+    # предусловие: 1-клеточная линия не контурится в площадь, но B4b-конвертер
+    # осевых линий mask_grid_to_lines строит по ней LineString (закрытие остатка B4).
     assert vf.mask_grid_to_geometry(thin_line_grid(), NY, NX) is None
+    assert vf.mask_grid_to_lines(thin_line_grid(), NY, NX) is not None
 
     report = etl.run_intraplate_etl(features, NY, NX)
 
@@ -161,19 +163,29 @@ def test_batch_etl_records_skips_not_supplied_and_provenance():
     by_field = {r["properties"]["fieldId"]: r for r in report["records"]}
     assert {"lithosphere.volcano_id",
             "lithosphere.large_igneous_province_id",
-            "lithosphere.seamount_id"} <= set(by_field)
-    # пустая и тонкая маски не дают записей и НЕ выдумывают геометрию
+            "lithosphere.seamount_id",
+            "lithosphere.slab_edge"} <= set(by_field)
+    # пустая маска не даёт записи; тонкая линия slab_edge теперь векторизуется
+    # B4b в осевую LineString (geometryKind line), а не пропускается как остаток.
     assert "lithosphere.ophiolite_id" not in by_field
-    assert "lithosphere.slab_edge" not in by_field
+    assert "lithosphere.slab_edge" in by_field
+    slab_rec = by_field["lithosphere.slab_edge"]
+    assert slab_rec["geometry"]["type"] in ("LineString", "MultiLineString")
+    assert slab_rec["geometry"]["coordinates"]
+    assert slab_rec["featureType"] in ("LineString", "MultiLineString")
+    assert slab_rec["properties"]["geometryKind"] == "line"
+    assert slab_rec["properties"]["litoform"] == "SlabEdge"
+    assert slab_rec["properties"]["sourceMask"] == "lithosphere.slab_edge"
+    assert slab_rec["recordId"] == "feat:slab_edge"
+    _assert_provenance(slab_rec)
     for rec in report["records"]:
         _assert_provenance(rec)
 
     skipped = {s["fieldId"]: s for s in report["skipped"]}
     assert "lithosphere.ophiolite_id" in skipped
     assert "empty" in skipped["lithosphere.ophiolite_id"]["reason"].lower()
-    assert "lithosphere.slab_edge" in skipped
-    slab_reason = skipped["lithosphere.slab_edge"]["reason"].lower()
-    assert "no geometry" in slab_reason or "thin" in slab_reason
+    # slab_edge с непустой тонкой линией больше не в skip: для неё построена ось.
+    assert "lithosphere.slab_edge" not in skipped
 
     not_supplied = {s["fieldId"]: s for s in report["notSupplied"]}
     # basin не передан (отдельный hydro вход) и отсутствующие в features поля — явные notSupplied
@@ -182,9 +194,10 @@ def test_batch_etl_records_skips_not_supplied_and_provenance():
     assert "basin_grid" in not_supplied["lithosphere.basin_id"]["reason"] or \
            "hydro" in not_supplied["lithosphere.basin_id"]["reason"].lower()
 
-    # list-обёртка возвращает только records (basin без basin_grid не обрабатывается)
+    # list-обёртка возвращает только records (basin без basin_grid не обрабатывается);
+    # записи: volcano, LIP, seamount + B4b-ось slab_edge = 4.
     lst = etl.vectorize_intraplate_features(features, NY, NX)
-    assert isinstance(lst, list) and len(lst) == len(report["records"]) == 3
+    assert isinstance(lst, list) and len(lst) == len(report["records"]) == 4
     assert all(isinstance(r, dict) and r.get("geometry") for r in lst)
 
 
@@ -221,6 +234,154 @@ def test_empty_and_missing_inputs_are_safe():
     assert etl.vectorize_intraplate_mask(
         "lithosphere.volcano_id", zeros(), NY, NX,
         litoform="Volcano", mode="point") is None
+
+
+# ───────────────────────────── B4b: line/ribbon фринжи ─────────────────────────────
+
+def test_b4b_thin_fringe_line_fallback_records():
+    """1-клеточная линейная маска (slab_edge) -> непустой LineString/MultiLineString.
+
+    Та же ETL-миграция с provenance etl:mask-vectorize, geometryKind line,
+    sourceMask/fieldId и корректным litoform; работают и batch-фолбэк, и явный
+    line-вход, и вертикальная линия.
+    """
+    g = thin_line_grid()  # горизонтальный ряд True, row 8, cols 4..20
+    assert vf.mask_grid_to_geometry(g, NY, NX) is None      # площади нет
+    assert vf.mask_grid_to_lines(g, NY, NX) is not None    # ось строится
+
+    # 1) batch ETL: полигонный конвертер вернул None -> centerline-фолбэк
+    report = etl.run_intraplate_etl({"lithosphere.slab_edge": {"data": g}}, NY, NX)
+    by_field = {r["properties"]["fieldId"]: r for r in report["records"]}
+    assert "lithosphere.slab_edge" in by_field
+    rec = by_field["lithosphere.slab_edge"]
+    assert rec["geometry"]["type"] in ("LineString", "MultiLineString")
+    assert rec["geometry"]["coordinates"]
+    assert rec["featureType"] in ("LineString", "MultiLineString")
+    assert rec["properties"]["geometryKind"] == "line"
+    assert rec["properties"]["fieldId"] == "lithosphere.slab_edge"
+    assert rec["properties"]["sourceMask"] == "lithosphere.slab_edge"
+    assert rec["properties"]["litoform"] == "SlabEdge"
+    assert rec["recordId"] == "feat:slab_edge"
+    _assert_provenance(rec)
+    assert all(s["fieldId"] != "lithosphere.slab_edge" for s in report["skipped"])
+
+    # 2) вертикальный ряд True тоже даёт линию через явный line-вход
+    gv = zeros()
+    for j in range(3, 12):
+        gv[j][15] = 1
+    rec_v = etl.vectorize_intraplate_line(
+        "lithosphere.slab_edge", gv, NY, NX,
+        litoform="SlabEdge", record_id="feat:slab_edge")
+    assert rec_v is not None
+    assert rec_v["geometry"]["type"] in ("LineString", "MultiLineString")
+    assert rec_v["properties"]["geometryKind"] == "line"
+    assert rec_v["properties"]["litoform"] == "SlabEdge"
+    _assert_provenance(rec_v)
+
+    # 3) явный mode="line" для другой верхнеплитной дуги (island_arc)
+    rec_arc = etl.vectorize_intraplate_mask(
+        "lithosphere.island_arc_id", thin_line_grid(), NY, NX,
+        litoform="IslandArc", mode="line", record_id="feat:island_arc_id")
+    assert rec_arc is not None
+    assert rec_arc["geometry"]["type"] in ("LineString", "MultiLineString")
+    assert rec_arc["properties"]["geometryKind"] == "line"
+    assert rec_arc["properties"]["litoform"] == "IslandArc"
+    assert rec_arc["recordId"] == "feat:island_arc_id"
+    _assert_provenance(rec_arc)
+
+
+def test_b4b_area_not_degraded_to_line_and_points_stay_points():
+    """Площадная маска остаётся полигоном (фолбэк не срабатывает), точечная — точками."""
+    area = ellipse_grid()
+    poly = etl.vectorize_intraplate_mask(
+        "lithosphere.large_igneous_province_id", area, NY, NX,
+        litoform="LargeIgneousProvince", mode="polygon",
+        record_id="feat:large_igneous_province_id")
+    assert poly is not None
+    assert poly["geometry"]["type"] in ("Polygon", "MultiPolygon")
+    assert poly["properties"]["geometryKind"] == "polygon"
+    _assert_provenance(poly)
+
+    pts = etl.vectorize_intraplate_mask(
+        "lithosphere.volcano_id", point_grid({(2, 3): 5, (9, 20): 7}), NY, NX,
+        litoform="Volcano", mode="point", record_id="feat:volcano_id")
+    assert pts is not None
+    assert pts["geometry"]["type"] == "MultiPoint"
+    assert pts["properties"]["geometryKind"] == "point"
+    _assert_provenance(pts)
+
+
+def test_b4b_motion_arc_names_skipped_euler_engine():
+    """Движковые Эйлеровы дуги не дублируются растровой линией: skip с явной причиной.
+
+    И одновременно верхнеплитные фринжи (slab_edge/island_arc/ophiolite/...) НЕ
+    считаются движковыми дугами — это разрешённый B4b line-фолбэк.
+    """
+    motion_features = {
+        "lithosphere.subduction_line": {"data": thin_line_grid()},
+        "lithosphere.mid_ocean_ridge": {"data": thin_line_grid()},
+        "lithosphere.transform_boundary": {"data": thin_line_grid()},
+    }
+    report = etl.run_intraplate_etl(motion_features, NY, NX)
+    by_field = {r["properties"]["fieldId"]: r for r in report["records"]}
+    skipped = {s["fieldId"]: s for s in report["skipped"]}
+    for fid in motion_features:
+        assert fid not in by_field
+        assert fid in skipped
+        assert "motion arc, use Euler engine" in skipped[fid]["reason"]
+
+    # прямой line-вызов для движковой дуги тоже отказывает (None), без исключения
+    assert etl.vectorize_intraplate_line(
+        "lithosphere.subduction_line", thin_line_grid(), NY, NX,
+        litoform="SubductionZone", record_id="feat:subduction_line") is None
+
+    # верхнеплитные/внутриплитные фринжи НЕ матчатся как движковые дуги
+    for fid in ("lithosphere.slab_edge", "lithosphere.island_arc_id",
+                "lithosphere.ophiolite_id", "lithosphere.passive_margin",
+                "lithosphere.transitional_crust", "lithosphere.pluton_id",
+                "lithosphere.terrane_id"):
+        assert etl._motion_arc_match(fid) is None, fid
+
+    # а канонические движковые имена — матчатся
+    for fid in ("lithosphere.subduction_line", "lithosphere.mid_ocean_ridge",
+                "lithosphere.continental_rift", "lithosphere.suture_line",
+                "lithosphere.fracture_zone_line", "lithosphere.transform_boundary"):
+        assert etl._motion_arc_match(fid) is not None, fid
+
+
+def test_b4b_isolated_cells_and_empty_honest_skip():
+    """Одиночные клетки без соседних пар (нет ни полигона, ни линии) и пустая маска.
+
+    Честный skip 'no polygon and no line geometry' / empty, без выдумывания
+    геометрии и без исключения.
+    """
+    isolated = point_grid({(5, 10): 1})  # одна активная клетка, соседей нет
+    assert vf.mask_grid_to_geometry(isolated, NY, NX) is None
+    assert vf.mask_grid_to_lines(isolated, NY, NX) is None
+
+    # прямой polygon-вызов с разрешённым line-фолбэком: оба конвертера None -> None
+    rec = etl.vectorize_intraplate_mask(
+        "lithosphere.pluton_id", isolated, NY, NX,
+        litoform="Pluton", mode="polygon", record_id="feat:pluton_id")
+    assert rec is None
+
+    # batch: честный skip с причиной "no polygon and no line geometry"
+    report = etl.run_intraplate_etl(
+        {"lithosphere.pluton_id": {"data": isolated}}, NY, NX)
+    assert "lithosphere.pluton_id" not in {
+        r["properties"]["fieldId"] for r in report["records"]}
+    skipped = {s["fieldId"]: s for s in report["skipped"]}
+    assert "lithosphere.pluton_id" in skipped
+    assert "no polygon and no line geometry" in \
+        skipped["lithosphere.pluton_id"]["reason"].lower()
+
+    # пустая фринж-маска -> empty skip, без записей и исключений
+    rep0 = etl.run_intraplate_etl(
+        {"lithosphere.slab_edge": {"data": zeros()}}, NY, NX)
+    assert rep0["records"] == []
+    sk0 = {s["fieldId"]: s for s in rep0["skipped"]}
+    assert "lithosphere.slab_edge" in sk0
+    assert "empty" in sk0["lithosphere.slab_edge"]["reason"].lower()
 
 
 # ───────────────────────────── реестр B4 ─────────────────────────────
@@ -329,6 +490,10 @@ if __name__ == "__main__":
     test_batch_etl_records_skips_not_supplied_and_provenance()
     test_batch_includes_basin_when_supplied()
     test_empty_and_missing_inputs_are_safe()
+    test_b4b_thin_fringe_line_fallback_records()
+    test_b4b_area_not_degraded_to_line_and_points_stay_points()
+    test_b4b_motion_arc_names_skipped_euler_engine()
+    test_b4b_isolated_cells_and_empty_honest_skip()
     test_registry_b4_scope_and_spec_consistency()
     test_module_is_pure_offline_no_io_no_forbidden_imports()
     print("intraplate_sources ok")
