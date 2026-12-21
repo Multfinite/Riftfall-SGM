@@ -347,12 +347,14 @@ def _plate_geo_inputs(*, plates: Any, labels: Any,
         co = str(crusts[q]).lower()
         if code == 1 or kind == "divergent":
             return "MidOceanRidge" if (ch == "oceanic" and co == "oceanic") else "ContinentalRift"
-        if code == 3 or kind == "subduction":
+        if kind == "transform" or code in (5, 7):
+            # сдвиговая граница: активное Эйлерово скольжение — трансформ-фаулт,
+            # без смещения — зона трещин (fracture zone). Векторные фаултовые дуги.
+            return "Transform" if (has_slip and code != 7) else "FractureZone"
+        if code == 3:
             return "SubductionZone"
         if code == 4:
             return "Suture"
-        if code == 7:
-            return "FractureZone"
         return None
 
     typed_geoms: dict = {}
