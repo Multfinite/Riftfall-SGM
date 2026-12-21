@@ -805,31 +805,93 @@ def build_geology_scaffold(*, ny: int, nx: int, water: Any = None,
     river_network = real.get("river_network", [])
     features = _lithosphere_features(ny, nx, real, water)
 
-    # V1/V3 (vector-first): векторные представления для хранения в state и
-    # прямого рендера просмотрщиком. Строятся из уже вычисленных контуров плит
-    # и масок особенностей; сбой векторизации не ломает растровый генератор.
+    # V1/V3/C2a (vector-first + offline ETL): векторные представления для хранения
+    # в state и прямого рендера просмотрщиком. Контуры плит — outline_records.
+    # Внутриплитные источники (13 типов B4/B4b) строятся через сохраняемую offline
+    # ETL-векторизацию intraplate_sources с provenance etl:mask-vectorize@1.0.0,
+    # а не инлайн mask_grid_to_points/geometry proxy в record-builder. Межплитные
+    # motion-дуги (ridge/rift/subduction/suture/transform/fracture) и typed_geoms
+    # остаются на Эйлеровом пути vector_records_from_features /
+    # derive_boundaries_from_outlines и через intraplate ETL НЕ проходят. Сбой
+    # векторизации не ломает растровый генератор.
     outline_records: list = []
     feature_records: list = []
     try:
         from . import vector_features as _vf
+        from . import intraplate_sources as _etl  # one-way: etl -> vf (без цикла)
+
         outline_records = _vf.outline_records(real.get("plate_outlines"))
         typed_overrides = real.get("typed_boundary_geoms") or {}
-        feature_records = _vf.vector_records_from_features(
-            features, ny, nx, overrides=typed_overrides)
-        # Basin: hydro basin_id — отдельная area-маска (не часть lithosphere features).
+
+        # Basin — отдельный hydro-вход: basin_id не входит в _lithosphere_features.
+        # Бинаризуем id-сетку в маску 0/1 (как прежний инлайн-путь), чтобы ETL
+        # контурировал заливку бассейна, а не интерполировал коды бассейнов. Если
+        # бассейнов нет (плейсхолдер u8_zero) — передаём None: ETL честно отметит
+        # basin в notSupplied и не создаст запись (старый guard тоже молча пропускал).
+        basin_grid_in = None
         try:
-            basin_grid = g("basin_id", u8_zero)
-            basin_arr = np.asarray(basin_grid)
+            basin_raw = g("basin_id", u8_zero)
+            basin_arr = np.asarray(basin_raw)
             if basin_arr.size and (basin_arr > 0).any():
-                basin_mask = (basin_arr > 0).astype(np.uint8).tolist()
-                basin_geom = _vf.mask_grid_to_geometry(basin_mask, ny, nx)
-                basin_rec = _vf.vector_record(
-                    "feat:basin", "lithosphere_feature", "Basin", basin_geom,
-                    {"fieldId": "lithosphere.basin_id", "geometryKind": "polygon"})
-                if basin_rec:
-                    feature_records.append(basin_rec)
+                basin_grid_in = (basin_arr > 0).astype(np.uint8).tolist()
         except Exception:
-            pass
+            basin_grid_in = None
+
+        # C2a: offline ETL внутриплитных масок -> сохраняемые vector records.
+        # ETL — приоритетный источник для 12 lithosphere-полей + basin; тонкие
+        # не-конвертируемые фринжи ETL честно пропускает (report.skipped), без
+        # фейковых полигонов. Диагностика report (skipped/notSupplied/remainder)
+        # в state не персистится — контракт state и таблиц не меняем; остатки
+        # передаются лиду в отчёте субагента.
+        etl_report = _etl.run_intraplate_etl(
+            features, ny, nx, basin_grid=basin_grid_in)
+        etl_records: list = list(etl_report.get("records") or [])
+
+        # Generic нижний слой: motion-дуги по typed_geoms (line — только override,
+        # без растрового отката) и вне-B4 полигональные proxy (hot_spot_trail,
+        # aseismic_ridge, terrane_boundary, transform_boundary, orogenic_belt).
+        # ETL-поля исключаем на уровне выбора (exclude_field_ids), чтобы не было
+        # двойных записей по тем же fieldId/recordId (общий feat:<short>).
+        # vector_features остаётся нижним слоем и НЕ импортирует intraplate_sources.
+        etl_owned_field_ids = set(_etl.INTRAPLATE_FIELD_IDS)
+        proxy_records = _vf.vector_records_from_features(
+            features, ny, nx, overrides=typed_overrides,
+            exclude_field_ids=etl_owned_field_ids)
+
+        # Финальный защитный дедуп: ETL-записи приоритетны; proxy не должен
+        # повторять тот же fieldId / litoform / recordId. exclude уже убирает
+        # реестр ETL (12 feature + basin), но фильтруем и по фактически выданным
+        # ETL-записям — защита от дрейфа реестра/имён. Motion-дуги (Transform,
+        # ridge/rift/subduction/suture/fracture) сюда не попадают: их нет в
+        # ETL-записях и в INTRAPLATE_FIELD_IDS, поэтому typed/proxy записи
+        # межплитных границ сохраняются без изменений.
+        seen_fields: set = set()
+        seen_lito: set = set()
+        seen_rids: set = set()
+        for rec in etl_records:
+            props = rec.get("properties") or {}
+            if props.get("fieldId"):
+                seen_fields.add(props["fieldId"])
+            if props.get("litoform"):
+                seen_lito.add(props["litoform"])
+            if rec.get("recordId"):
+                seen_rids.add(rec["recordId"])
+
+        def _duplicates_etl(rec: dict) -> bool:
+            props = rec.get("properties") or {}
+            fid = props.get("fieldId")
+            lito = props.get("litoform")
+            rid = rec.get("recordId")
+            if fid and (fid in etl_owned_field_ids or fid in seen_fields):
+                return True
+            if lito and lito in seen_lito:
+                return True
+            if rid and rid in seen_rids:
+                return True
+            return False
+
+        proxy_kept = [r for r in proxy_records if not _duplicates_etl(r)]
+        feature_records = etl_records + proxy_kept
     except Exception:  # pragma: no cover - защитный контур
         outline_records, feature_records = [], []
 

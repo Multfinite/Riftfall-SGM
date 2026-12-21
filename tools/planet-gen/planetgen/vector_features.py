@@ -645,14 +645,30 @@ def outline_records(plate_outlines: Iterable[tuple]) -> list[dict]:
 
 
 def vector_records_from_features(features: dict, ny: int, nx: int,
-                                 overrides: dict | None = None) -> list[dict]:
+                                 overrides: dict | None = None, *,
+                                 exclude_field_ids: Iterable[str] | None = None) -> list[dict]:
     """V3: маски литосферных особенностей -> vector-feature records.
 
     ``features`` — словарь fieldId -> geo_field dict (результат
     ``_lithosphere_features``), с ключом ``data`` (сетка).
+
+    ``exclude_field_ids`` — опциональный набор fieldId, которые этот нижний
+    proxy-слой НЕ строит: ими в живой сборке ``state_export`` владеет offline
+    ETL ``intraplate_sources`` (13 внутриплитных типов, provenance
+    ``etl:mask-vectorize@<ver>``). По умолчанию ``None`` — обратная
+    совместимость: standalone-вызовы и старые state/тесты получают инлайн
+    mask proxy ровно как раньше. ``intraplate_sources`` здесь НЕ импортируется
+    (нет цикла: ETL -> vector_features односторонний); ETL вызывается из
+    state_export, а vector_features остаётся нижним слоем конвертеров.
     """
+    excluded = set(exclude_field_ids) if exclude_field_ids else None
     records: list[dict] = []
     for field_id, (litoform, kind) in FEATURE_VECTOR_SPEC.items():
+        if excluded is not None and field_id in excluded:
+            # C2a: field принадлежит offline ETL (общий recordId feat:<short>);
+            # proxy не дублирует его запись. Motion-дуги (line/transform) сюда
+            # не входят — они остаются на overrides/typed_geoms ниже.
+            continue
         card = features.get(field_id)
         if not isinstance(card, dict):
             continue
