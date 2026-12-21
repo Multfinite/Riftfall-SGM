@@ -64,3 +64,42 @@
 ## От кого адресована доработка
 
 Доработка от исполнителя (Executor | Executor, зона «Сам») по результатам Reviewer | Executor: блокеры B1–B3 в `tools/planet-gen/planetgen/vector_regions/domain_aggregation.py` (+ поправка теста `tests/test_vector_domain_aggregation.py`), миноры M1–M5 в том же файле/`__init__.py`, исправление отчёта `docs/reviews/V3a-domain-aggregation.md`.
+
+## V3a-R1R (повторная проверка после V3a-F1, commit bb150dc)
+
+Повторная независимая проверка результатов после фикса V3a-F1 (коммит bb150dc «fix(vector): V3a-F1 review blockers — no graph mutation, empty-graph ValueError, real unassigned diagnostics»). Входные артефакты: `tools/planet-gen/planetgen/vector_regions/domain_aggregation.py`, `tools/planet-gen/tests/test_vector_domain_aggregation.py`, `tools/planet-gen/planetgen/vector_regions/__init__.py`, `docs/reviews/V3a-F1-fixes.md`, `docs/reviews/V3a-domain-aggregation.md`.
+
+### Перечерок B1–B3, M1–M6
+
+| № | Проверка | Статус | Доказательство |
+|---|---|---|---|
+| B1 | Нет мутации graph при `radius_m=` | fixed | grep: нет `graph.radius_m = ` / setattr; `radius = float(radius_m) if radius_m is not None else float(graph.radius_m)` (domain_aggregation.py:597-599); test_no_mutation_graph проверяет, что `g.radius_m` и `g.params` не изменились после вызова с `radius_m=999.0`. |
+| B2 | Пустой DomainGraph → ValueError до обработки растра | fixed | `if not getattr(graph, "domains", None): raise ValueError("domain graph has no domains")` (domain_aggregation.py:588-589) стоит до `_validate_rasters`; test_empty_graph_raises переписан: валидная 2x2 растра + пустой граф → ValueError с «no domains». |
+| B3 | Ячейки вне всех полигонов остаются unassigned | fixed | `_assign_cells_to_domains` (domain_aggregation.py:262-280) не присваивает ячейки без домна (остаются -1); `unassigned = int(np.sum(cell_domain < 0))` (строка 355); opt-in `fallback="nearest"` присваивает ячейки ближайшему центроиду и помечает диагностикой `fallback=nearest`; test_unassigned_cells. |
+| M1 | Неизвестные inputs/kwargs → ValueError | fixed | неизвестные ключи контейнеров/kwargs → `raise ValueError(f"unknown raster field: {k!r}")` (строки 161, 178); лишние kwargs → `raise ValueError(f"unknown argument(s): {sorted(kwargs)}")` (строка 206); test_unknown_input_raises. |
+| M2 | Мёртвые опции удалены; strict работает | частично | on_empty/return_diagnostics/include_minmax/mode/strategy удалены; strict реально работает в area_weighted (пустой домен + strict=True → ValueError); но параметр strict функции `_centroid_aggregate` (строка 485) не используется — остаточный минор R1. |
+| M3 | conservation report весит по area_weight_sum | fixed | domain_conservation_report использует `info.get("area_weight_sum")` с валидацией (w>0, finite), fallback на area_m2 только при отсутствии area_weight_sum (строки 651-661). |
+| M4 | Тесты закрывают B1-B3, M1 | fixed | test_empty_graph_raises исправлен (2x2 растра, проверка «no domains»); добавлены test_no_mutation_graph, test_unassigned_cells, test_unknown_input_raises, test_strict_empty_domain_raises. |
+| M5 | __init__ экспортирует алиасы | fixed | `conservation_report`, `conservation_report_domains`, `sample_inputs_to_domain_graph`, `aggregate_domain_inputs`, `build_domain_attributes` добавлены в импорт и `__all__`; импорт проверен без ImportError. |
+| M6 | Отчёт V3a правдив | fixed | V3a-domain-aggregation.md обновлён: unassigned_raster_cells>0; опциональный fallback='nearest' помечен диагностикой `fallback=nearest`; «Пустой граф доменов → ValueError» теперь соответствует реальному поведению. |
+
+### Остаточные миноры (не блокирующие)
+
+| # | Место | Дефект | Что исправить |
+|---|---|---|---|
+| R1 | domain_aggregation.py:485 | параметр strict не используется в `_centroid_aggregate` | убрать параметр или применить (в centroid нет концепции «пустого домена»). |
+| R2 | domain_aggregation.py:1-29 | модульный docstring не документирует незапасные ячейки и opt-in fallback='nearest' | дополнить docstring. |
+| R3 | domain_aggregation.py:357 | опция fallback не валидируется (любое значение, отличное от nearest, молча эквивалентно none) | добавить проверку допустимых значений (none/nearest). |
+| R4 | domain_aggregation.py:262 | параметр radius не используется в `_assign_cells_to_domains` | убрать параметр. |
+| R5 | domain_aggregation.py:431, :477-480 | при fallback='nearest' unassigned_raster_cells по-прежнему сообщает исходный счёт (до применения fallback), хотя сами ячейки присвоены | пересчитать unassigned после применения fallback или явно задокументировать семантику. |
+
+### Проверено повторно
+
+- `tools/planet-gen/tests/test_vector_domain_aggregation.py` — rc=0 (все тесты, включая новые: no mutation, unassigned, fallback nearest, unknown input, strict empty domain).
+- `tools/planet-gen/tests/test_vector_foundation.py` — rc=0.
+- `tools/planet-gen/tests/test_climate_sampling.py` — rc=0 (ранее; sampling в V3a-F1 не менялся).
+- Тяжёлые `test_climate_mesh.py`/`test_relief.py` не запускал (по инструкции).
+
+### Вердикт
+
+`pass` — V3a domain aggregation ACCEPTED для волны V3b.
