@@ -7,6 +7,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from planetgen.vector_voronoi import (
     vector_voronoi, clip_cell_against, closer_signed,
     spherical_bisector, sample_bisector_lonlat, lonlat_to_unit,
+    split_arc_antimeridian, wrap_dlon,
 )
 from planetgen.vector_features import typed_lines_from_shared_edges
 
@@ -134,6 +135,82 @@ def test_spherical_weighted_bisector_is_small_circle():
         assert abs(dhat[0] * r[0] + dhat[1] * r[1] + dhat[2] * r[2] - cp) < 1e-6
 
 
+def test_wrap_dlon_normalizes_seam_jump():
+    # восточный переход +179 -> -179: raw=-358, короткое смещение +2
+    assert abs(wrap_dlon(-358.0) - 2.0) < 1e-9
+    # западный переход -179 -> +179: raw=+358, короткое смещение -2
+    assert abs(wrap_dlon(358.0) - (-2.0)) < 1e-9
+    # обычные смещения и сам шов ±180 не сворачиваются
+    assert wrap_dlon(2.0) == 2.0
+    assert wrap_dlon(-180.0) == -180.0
+    assert wrap_dlon(180.0) == 180.0
+
+
+def _assert_parts_valid_no_giant_jump(parts):
+    assert len(parts) >= 1
+    for part in parts:
+        assert len(part) >= 2
+        for lon, lat in part:
+            assert -180.0 <= lon <= 180.0
+            assert -90.0 <= lat <= 90.0
+        # ни один сегмент внутри части не пересекает всю карту (прыжок >180)
+        for a, b in zip(part, part[1:]):
+            assert abs(b[0] - a[0]) <= 180.0 + 1e-9
+
+
+def test_split_arc_without_seam_is_single_part():
+    line = [(10.0, 10.0), (20.0, 10.0), (30.0, 10.0)]
+    parts = split_arc_antimeridian(line)
+    assert len(parts) == 1
+    assert parts[0] == line
+
+
+def test_split_arc_across_seam_makes_parts_without_giant_jump():
+    # плотная ломаная через антимеридиан на широте ~5°: +179 -> -179.
+    arc = [(170.0, 5.0), (175.0, 5.2), (179.0, 5.5),
+           (-179.0, 5.5), (-175.0, 5.2), (-170.0, 5.0)]
+    # до разрыва сырой прыжок через всю карту присутствует (тест про шов)
+    assert max(abs(b[0] - a[0]) for a, b in zip(arc, arc[1:])) > 180.0
+
+    parts = split_arc_antimeridian(arc)
+
+    # дуга возвращается несколькими частями, без перелёта через всю карту
+    assert len(parts) == 2
+    _assert_parts_valid_no_giant_jump(parts)
+
+    # части сходятся на шве: восточная заканчивается +180, западная начинается -180
+    assert parts[0][-1] == (180.0, 5.5)
+    assert parts[1][0] == (-180.0, 5.5)
+
+    # все исходные точки сохранены (добавлены только шовные вершины ±180)
+    flat = [p for part in parts for p in part]
+    for lon, lat in arc:
+        assert any(abs(lon - q[0]) < 1e-9 and abs(lat - q[1]) < 1e-9 for q in flat)
+
+
+def test_split_sampled_spherical_bisector_across_seam():
+    # сиды на одном меридиане 90°E: биссектор — большой круг, пересекающий
+    # антимеридиан вблизи экватора; полная сферическая выборка имеет прыжок шва.
+    si = lonlat_to_unit(90.0, 0.0)
+    sj = lonlat_to_unit(90.0, 30.0)
+    params = spherical_bisector(si, sj, 0.0, 0.0)
+    assert params is not None
+    pts = sample_bisector_lonlat(params, 240)
+
+    # выборка действительно пересекает шов (иначе тест не про antimeridian split)
+    assert any(abs(b[0] - a[0]) > 180.0 for a, b in zip(pts, pts[1:]))
+
+    parts = split_arc_antimeridian(pts)
+    assert len(parts) >= 2
+    _assert_parts_valid_no_giant_jump(parts)
+
+    # разрыв оставляет вершины шва с обеих сторон (+180 и -180, одна физ. точка)
+    seam_vertices = sum(
+        1 for part in parts for lon, _ in part if abs(abs(lon) - 180.0) < 1e-9
+    )
+    assert seam_vertices >= 2
+
+
 if __name__ == "__main__":
     test_closer_signed_sign()
     test_two_sites_shared_bisector_edge()
@@ -143,4 +220,8 @@ if __name__ == "__main__":
     test_shared_edges_none_or_raising_classifier_is_empty()
     test_spherical_unweighted_bisector_is_great_circle()
     test_spherical_weighted_bisector_is_small_circle()
+    test_wrap_dlon_normalizes_seam_jump()
+    test_split_arc_without_seam_is_single_part()
+    test_split_arc_across_seam_makes_parts_without_giant_jump()
+    test_split_sampled_spherical_bisector_across_seam()
     print("vector_voronoi ok")
