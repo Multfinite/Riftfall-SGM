@@ -21,12 +21,17 @@ from __future__ import annotations
 import math
 from typing import Sequence
 
+from . import vector as _vector  # нижний слой геометрии (vector.chain); без цикла
+
 Point = tuple[float, float]
 Point3 = tuple[float, float, float]
 # ребро: (id_площадки_a, id_площадки_b, [точка_начала, точка_конца])
 SharedEdge = tuple[int, int, list[Point]]
 
 _EPS = 1e-12
+# допуск совпадения точек дуг/шва в градусах lon/lat (≈1 см на экваторе);
+# грубее вычислительного _EPS, потому что шовные вершины интерполируются.
+_TOPO_EPS = 1e-7
 
 
 def closer_signed(p: Point, q: Point, x: Point) -> float:
@@ -340,3 +345,526 @@ def split_arc_antimeridian(points: Sequence[Point], *,
         parts.append(cur)
 
     return parts
+
+
+# ───────────────── A3: топология общих дуг покрытия (shared arcs) ─────────────────
+#
+# Плоский vector_voronoi уже отдаёт канонические рёбра (i<j), но как отдельные
+# 2-точечные отрезки. Сферический режим даёт полную биссекторную окружность пары,
+# разорванную по шву на несколько частей. Этот раздел собирает и то, и другое в
+# ПЕРЕИСПОЛЬЗУЕМЫЕ записи общих дуг с точным соседством площадок:
+#
+#   SharedArc = dict с ключами
+#     pair        : (a, b)  — каноническая неупорядоченная пара, a < b;
+#     plate_a/b   : int     — те же id по отдельности;
+#     parts       : [[Point, ...], ...] — части дуги в lon/lat (без перелётов);
+#     geometry    : GeoJSON LineString (одна часть) | MultiLineString (несколько);
+#     source      : "planar-voronoi" | "spherical-bisector" | ...;
+#     closed      : bool    — дуга является замкнутой окружностью (сферический сэмпл);
+#     seam_crossing: bool   — части сходятся на антимеридиане ±180;
+#     seam_links  : int     — число шовных стыков «конец части X → начало части Y».
+#
+# Дедуп — по канонической паре и геометрическому ключу (множество концов для
+# отрезка / каноническая ориентация полилинии), а НЕ по независимому сглаживанию
+# outline: кольца двух соседей совпадают на одном биссекторе, и пара id — точный
+# ключ соседства. Это чистые функции точек/дуг/весов: без сеток, IO и state.
+
+SharedArc = dict
+
+SOURCE_PLANAR = "planar-voronoi"
+SOURCE_SPHERICAL = "spherical-bisector"
+
+
+def canonical_pair(a: int, b: int) -> tuple[int, int]:
+    """Каноническая неупорядоченная пара площадок: ``(min, max)`` (P<Q)."""
+    a, b = int(a), int(b)
+    return (a, b) if a <= b else (b, a)
+
+
+def _pt_key(p: Point, ndigits: int = 9):
+    return (round(float(p[0]), ndigits), round(float(p[1]), ndigits))
+
+
+def _is_point(x) -> bool:
+    """Точка lon/lat — последовательность двух ЧИСЕЛ (а не вложенных точек)."""
+    return (isinstance(x, (tuple, list)) and len(x) >= 2
+            and isinstance(x[0], (int, float)))
+
+
+def _coerce_geom_to_parts(geom) -> list[list[Point]]:
+    """Нормализовать геометрию в список частей-полилиний.
+
+    Принимает:
+    * одну полилинию ``[p0, p1, ...]`` (включая planar-ребро ``[a, b]``) -> одна часть;
+    * список частей ``[[p0, ...], [q0, ...]]``;
+    * GeoJSON ``{"type": "LineString"|"MultiLineString", "coordinates": ...}``.
+    Пустые/вырожденные части (меньше двух точек) отбрасываются.
+    """
+    if geom is None:
+        return []
+
+    if isinstance(geom, dict):
+        gtype = geom.get("type")
+        coords = geom.get("coordinates") or []
+        if gtype == "LineString":
+            if len(coords) >= 2:
+                return [[(float(x), float(y)) for x, y in coords]]
+            return []
+        if gtype == "MultiLineString":
+            parts: list[list[Point]] = []
+            for line in coords:
+                if line and len(line) >= 2:
+                    parts.append([(float(x), float(y)) for x, y in line])
+            return parts
+        return []
+
+    if not geom:
+        return []
+
+    # Список точек? Тогда это одна полилиния (planar-ребро или одна дуга).
+    if _is_point(geom[0]):
+        part = [(float(p[0]), float(p[1])) for p in geom if p is not None and len(p) >= 2]
+        return [part] if len(part) >= 2 else []
+
+    # Голая точка (lon, lat), а не линия: линии из неё не построить.
+    if _is_point(geom):
+        return []
+
+    # Иначе — список частей (каждая часть — список точек).
+    parts = []
+    for raw_part in geom:
+        if raw_part and len(raw_part) >= 2 and _is_point(raw_part[0]):
+            parts.append([(float(p[0]), float(p[1])) for p in raw_part])
+    return parts
+
+
+def _part_key(part: Sequence[Point], ndigits: int = 9):
+    """Ключ части, независимый от направления обхода (разворот кольца соседа)."""
+    fwd = tuple(_pt_key(p, ndigits) for p in part)
+    rev = tuple(reversed(fwd))
+    return min(fwd, rev)
+
+
+def _add_part_dedup(parts: list[list[Point]], keys: set, part: Sequence[Point]) -> None:
+    key = _part_key(part)
+    if key in keys:
+        return
+    keys.add(key)
+    parts.append([(float(p[0]), float(p[1])) for p in part])
+
+
+def _on_seam_lon(lon: float, eps: float = _TOPO_EPS) -> bool:
+    """Точка лежит на антимеридиане ±180 (знак долготы не важен: это один меридиан)."""
+    return abs(abs(float(lon)) - 180.0) <= eps
+
+
+def seam_points_match(a: Point, b: Point, eps: float = _TOPO_EPS) -> bool:
+    """Физическое совпадение двух шовных вершин: ``(+180, lat)`` и ``(-180, lat)``.
+
+    На антимеридиане восточная и западная стороны — одна физическая точка при
+    одинаковой широте; знак долготы (+180/-180) — это только сторона разрыва.
+    Вне шва совпадением НЕ считается (для этого есть обычный ``_same_lonlat``).
+    На полюсе все меридианы сходятся, но полярное замыкание — отдельный остаток
+    A3 (``assemble_polar_caps``); здесь матчим только однозначный шов.
+    """
+    if not (_on_seam_lon(a[0], eps) and _on_seam_lon(b[0], eps)):
+        return False
+    return abs(float(a[1]) - float(b[1])) <= eps
+
+
+def _count_seam_links(parts: Sequence[Sequence[Point]], eps: float = _TOPO_EPS) -> int:
+    """Число шовных стыков между РАЗНЫМИ частями: конец X -> начало Y на ±180."""
+    starts = [(idx, part[0]) for idx, part in enumerate(parts) if len(part) >= 1]
+    ends = [(idx, part[-1]) for idx, part in enumerate(parts) if len(part) >= 1]
+    links = 0
+    seen_pairs: set[tuple[int, int]] = set()
+    for xi, end_pt in ends:
+        for yi, start_pt in starts:
+            if xi == yi:
+                continue  # замыкание одной части (кольцо) — не межчастевый шов
+            if seam_points_match(end_pt, start_pt, eps):
+                pair_idx = canonical_pair(xi, yi)
+                if pair_idx not in seen_pairs:
+                    seen_pairs.add(pair_idx)
+                    links += 1
+    return links
+
+
+def _has_seam_vertex(parts: Sequence[Sequence[Point]], eps: float = _TOPO_EPS) -> bool:
+    for part in parts:
+        for pt in part:
+            if _on_seam_lon(pt[0], eps):
+                return True
+    return False
+
+
+def _order_parts_by_seam(parts: list[list[Point]], eps: float = _TOPO_EPS) -> list[list[Point]]:
+    """Упорядочить части одной дуги по шовной связности (конец X -> начало Y).
+
+    Координатно части НЕ склеиваются через ±180: такая склейка создала бы сегмент
+    +180 -> -180 с raw-прыжком ~360° (перелёт через всю карту), который split_arc
+    только что убрал. «Сшивка» здесь логическая — распознать совпадающие шовные
+    вершины и поставить связанные части рядом в MultiLineString. Несвязанные части
+    (например, замыкание окружности не на шве) добавляются в исходном порядке;
+    ни одна часть не теряется.
+    """
+    n = len(parts)
+    if n <= 1:
+        return [list(p) for p in parts]
+
+    next_part: dict[int, int] = {}
+    for xi in range(n):
+        end_pt = parts[xi][-1]
+        for yi in range(n):
+            if xi == yi:
+                continue
+            if seam_points_match(end_pt, parts[yi][0], eps):
+                next_part[xi] = yi
+                break
+
+    has_prev = set(next_part.values())
+    head = next((i for i in range(n) if i not in has_prev), 0)
+
+    ordered: list[list[Point]] = []
+    seen: set[int] = set()
+    cur = head
+    while cur is not None and cur not in seen:
+        seen.add(cur)
+        ordered.append(list(parts[cur]))
+        cur = next_part.get(cur)
+
+    for i in range(n):  # несвязанные/замкнутые части — в исходном порядке
+        if i not in seen:
+            ordered.append(list(parts[i]))
+    return ordered
+
+
+def _parts_to_geometry(parts: Sequence[Sequence[Point]]):
+    """Одна часть -> LineString, несколько -> MultiLineString, ноль -> None."""
+    if not parts:
+        return None
+    if len(parts) == 1:
+        return {"type": "LineString",
+                "coordinates": [[float(x), float(y)] for x, y in parts[0]]}
+    return {"type": "MultiLineString",
+            "coordinates": [[[float(x), float(y)] for x, y in part] for part in parts]}
+
+
+def make_shared_arc(pair, parts: Sequence[Sequence[Point]], *,
+                    source: str = SOURCE_PLANAR, closed: bool = False,
+                    seam_eps: float = _TOPO_EPS) -> SharedArc:
+    """Собрать каноническую запись общей дуги для одной пары площадок.
+
+    Части дедуплицируются по геометрическому ключу; пара приводится к ``a<b``.
+    Шовные связи и флаг пересечения антимеридиана вычисляются по частям.
+    """
+    a, b = canonical_pair(pair[0], pair[1])
+    unique_parts: list[list[Point]] = []
+    keys: set = set()
+    for part in parts or []:
+        if part and len(part) >= 2:
+            _add_part_dedup(unique_parts, keys, part)
+
+    seam_links = _count_seam_links(unique_parts, seam_eps)
+    seam_crossing = seam_links > 0 or (
+        len(unique_parts) > 1 and _has_seam_vertex(unique_parts, seam_eps))
+
+    return {
+        "pair": (a, b),
+        "plate_a": a,
+        "plate_b": b,
+        "parts": unique_parts,
+        "geometry": _parts_to_geometry(unique_parts),
+        "source": str(source),
+        "closed": bool(closed),
+        "seam_crossing": bool(seam_crossing),
+        "seam_links": int(seam_links),
+    }
+
+
+def _normalize_item(item, default_source: str):
+    """Сырой элемент -> ``(pair, parts, source, closed)``.
+
+    Поддерживает:
+    * SharedArc dict (повторная канонизация);
+    * ``(i, j, geom)`` — planar SharedEdge или ``(i, j, parts)``;
+    * ``((a, b), parts)`` — вход stitch_seam_parts, сгруппированный по паре.
+    """
+    if isinstance(item, dict):
+        pair = item.get("pair")
+        if pair is None:
+            pair = (item.get("plate_a"), item.get("plate_b"))
+        raw_parts = item.get("parts")
+        if raw_parts:
+            # parts — список частей-полилиний (или одна полилиния); coerce
+            # нормализует оба представления и GeoJSON-геометрию заодно.
+            parts = _coerce_geom_to_parts(raw_parts)
+        else:
+            parts = _coerce_geom_to_parts(item.get("geometry"))
+        return (pair[0], pair[1]), parts, item.get("source", default_source), bool(item.get("closed", False))
+
+    if isinstance(item, (tuple, list)):
+        # (i, j, geom): первые два — id.
+        if len(item) == 3 and isinstance(item[0], int) and isinstance(item[1], int):
+            i, j, geom = item
+            return (i, j), _coerce_geom_to_parts(geom), default_source, False
+        # ((a, b), parts): первый элемент — пара-кортеж.
+        if (len(item) == 2 and isinstance(item[0], (tuple, list))
+                and len(item[0]) == 2 and isinstance(item[0][0], int)):
+            pair, geom = item
+            return (pair[0], pair[1]), _coerce_geom_to_parts(geom), default_source, False
+        # Фолбэк: трактуем как (i, j, geom).
+        if len(item) >= 3:
+            return (item[0], item[1]), _coerce_geom_to_parts(item[2]), default_source, False
+        if len(item) == 2 and isinstance(item[0], (tuple, list)):
+            pair, geom = item
+            return (pair[0], pair[1]), _coerce_geom_to_parts(geom), default_source, False
+
+    raise TypeError(f"неподдерживаемый элемент общей дуги: {item!r}")
+
+
+def _group_arcs(items, default_source: str, seam_eps: float, *, order_seam: bool):
+    """Сгруппировать сырые элементы по канонической паре и собрать SharedArc.
+
+    Части РАЗНЫХ пар никогда не смешиваются: ключ группы — каноническая пара.
+    Внутри пары части дедуплицируются; для seam-входа дополнительно упорядочиваются
+    по шовной связности (но не склеиваются через ±180).
+    """
+    groups: dict[tuple[int, int], dict] = {}
+    order: list[tuple[int, int]] = []
+
+    for item in items or []:
+        pair, parts, source, closed = _normalize_item(item, default_source)
+        cpair = canonical_pair(pair[0], pair[1])
+        if cpair not in groups:
+            groups[cpair] = {"parts": [], "keys": set(), "sources": set(), "closed": False}
+            order.append(cpair)
+        g = groups[cpair]
+        for part in parts:
+            if part and len(part) >= 2:
+                _add_part_dedup(g["parts"], g["keys"], part)
+        g["sources"].add(str(source))
+        g["closed"] = g["closed"] or closed
+
+    arcs: list[SharedArc] = []
+    for cpair in order:
+        g = groups[cpair]
+        parts = g["parts"]
+        if order_seam:
+            parts = _order_parts_by_seam(parts, seam_eps)
+        sources = g["sources"]
+        source = next(iter(sources)) if len(sources) == 1 else "+".join(sorted(sources))
+        arcs.append(make_shared_arc(cpair, parts, source=source,
+                                    closed=g["closed"], seam_eps=seam_eps))
+    return arcs
+
+
+def canonical_shared_edges(edges, *, source: str = SOURCE_PLANAR,
+                           seam_eps: float = _TOPO_EPS) -> list[SharedArc]:
+    """Канонический список общих дуг из coverage-рёбер / парных сэмплов.
+
+    Вход — итерируемый набор:
+    * planar SharedEdge ``(i, j, [a, b])`` из :func:`vector_voronoi`;
+    * ``(i, j, parts)`` со списком частей (сферический/шовный случай);
+    * SharedArc dict (повторная канонизация).
+
+    Возвращает по одной :data:`SharedArc` записи на каждую каноническую пару
+    ``a<b``. Каждое геометрическое ребро — один раз: обратная ориентация
+    ``(j, i, [b, a])`` и повторная эмиссия соседа схлопываются дедупом.
+    Геометрия — LineString/MultiLineString в lon/lat; источник по умолчанию
+    ``planar-voronoi`` (для сферических сэмплов передайте
+    ``source=SOURCE_SPHERICAL`` или используйте :func:`spherical_shared_arc`).
+    """
+    return _group_arcs(edges, source, seam_eps, order_seam=False)
+
+
+def stitch_seam_parts(arcs, *, source: str = SOURCE_SPHERICAL,
+                      seam_eps: float = _TOPO_EPS) -> list[SharedArc]:
+    """Сгруппировать части :func:`split_arc_antimeridian` обратно в общие дуги.
+
+    Вход ``arcs`` — итерируемый набор ``((a, b), parts)``, ``(i, j, parts)`` или
+    SharedArc, где ``parts`` — части одной биссекторной окружности/дуги пары,
+    уже разорванные по шву ±180. Части группируются по ключу пары; шовные вершины
+    ``(+180, lat)`` и ``(-180, lat)`` признаются одной физической точкой и
+    используются для упорядочивания частей одной дуги.
+
+    Жёсткие правила:
+    * части РАЗНЫХ пар/окружностей не сшиваются и не смешиваются (отдельные
+      SharedArc на каждую пару);
+    * координатно части не склеиваются через антимеридиан — это вернуло бы
+      перелёт +180 -> -180 через всю карту; результат — MultiLineString, где
+      шовные концы логически связаны (``seam_links``), но остаются разными
+      координатными массивами;
+    * ни одна часть и ни одна исходная точка не теряются.
+
+    Для дуги без шва возвращается одна LineString-часть.
+    """
+    return _group_arcs(arcs, source, seam_eps, order_seam=True)
+
+
+def chain_arc_segments(segments, *, tolerance: float = 1e-6) -> list[list[Point]]:
+    """Сшить отрезки одной дуги в упорядоченные полилинии через ``vector.chain``.
+
+    Вход — список пар точек ``[(a, b), ...]`` (геометрия дуги, НЕ растр и не
+    сетка; ``vector_features.mask_grid_to_lines`` делает то же для растра — сюда
+    растр не передаётся). Используется нижний слой :data:`vector` без импорта
+    ``vector_features`` (нет цикла). Несвязанные отрезки остаются отдельными
+    цепями; для плотных упорядоченных сэмплов биссектора соседние отрезки
+    собираются в одну линию.
+    """
+    if not segments:
+        return []
+    clean: list[tuple[Point, Point]] = []
+    for seg in segments:
+        try:
+            a, b = seg[0], seg[1]
+        except (TypeError, IndexError, KeyError):
+            continue
+        if not a or not b or len(a) < 2 or len(b) < 2:
+            continue
+        clean.append(((float(a[0]), float(a[1])), (float(b[0]), float(b[1]))))
+    if not clean:
+        return []
+    chains = _vector.chain(clean, tolerance=tolerance)
+    return [list(c) for c in chains if len(c) >= 2]
+
+
+def spherical_shared_arc(plate_a: int, plate_b: int,
+                         seed_i: Point3, seed_j: Point3,
+                         w_i: float = 0.0, w_j: float = 0.0, *,
+                         n: int = 160, seam_eps: float = _TOPO_EPS):
+    """Парная взвешенная биссекторная дуга в сферическом режиме.
+
+    Для unit-seed и весов как ``dot(seed, r) + w`` общая граница пары —
+    окружность равенства :func:`spherical_bisector`; сэмплируем её
+    :func:`sample_bisector_lonlat`, разрываем по шву
+    :func:`split_arc_antimeridian` и сшиваем в SharedArc через
+    :func:`stitch_seam_parts`.
+
+    Возвращает SharedArc с ``source="spherical-bisector"``, либо ``None``, если
+    :func:`spherical_bisector` вернул ``None``: площадки совпадают или одна
+    глобально доминирует (``|c'| > 1``, пересечения со сферой нет) — тогда общей
+    дуги не существует, и это честный пропуск без исключения.
+
+    Остаток A3 (НЕ фейк). Возвращается ПОЛНАЯ окружность равенства пары. В
+    покрытии из трёх и более площадок видимая общая дуга — лишь часть этой
+    окружности между стыками с другими парами; обрезка по N-кратным стыкам и
+    замыкание ячеек — ``assemble_junction_cells`` (остаток A3, волны A5/A6).
+    Для двух площадок полная окружность и есть их общая граница.
+    """
+    params = spherical_bisector(seed_i, seed_j, w_i, w_j)
+    if params is None:
+        return None
+    pts = sample_bisector_lonlat(params, n)
+    parts = split_arc_antimeridian(pts)
+    if not parts:
+        return None
+    pair = canonical_pair(plate_a, plate_b)
+    arcs = stitch_seam_parts([(pair, parts)], source=SOURCE_SPHERICAL, seam_eps=seam_eps)
+    return arcs[0] if arcs else None
+
+
+# ─────────────────── честный остаток A3: НЕ фейк-топология ───────────────────
+#
+# Парные биссекторные дуги, канонический дедуп P<Q>, шов ±180 и chain-сборка
+# закрыты выше и покрыты тестами. Три вещи НЕ делаются грубой выдумкой, потому
+# что молча неверная замкнутая сфера хуже небольшого числа корректных дуг. Это
+# явные remainder-notes для гейтированных волн A4–A7 (как A2 оставил полярный
+# край split, а B4b — тонкие фринжи источников).
+
+A3_TOPOLOGY_REMAINDER: list[dict] = [
+    {
+        "id": "polar-cap-closure",
+        "title": "Точное замыкание полярных крышек и шва на полюсе",
+        "reason": (
+            "На географическом полюсе все меридианы сходятся и lon не определена; "
+            "шов ±180 и полюс пересекаются, поэтому шаг raw=±180 через полюс "
+            "(пример (10,89.9)->(-170,89.9)) одновременно является шовным и "
+            "полярным, однозначной точки разрыва нет. split_arc_antimeridian "
+            "сознательно не рвёт такой переход (см. его полярный остаток): в "
+            "equirectangular он выглядит длинной горизонталью у кромки, хотя "
+            "физически это короткий шаг через полюс. Нужны полярные крышки/"
+            "особая топология схождения меридианов, а не линейная интерполяция "
+            "широты пересечения шва."
+        ),
+        "needed_by": ["A6", "A7"],
+        "status": "remainder-note",
+    },
+    {
+        "id": "n-junction-cell-assembly",
+        "title": "Сборка тройных/N-кратных стыков в замкнутые ячейки покрытия",
+        "reason": (
+            "Сферическая парная дуга — полная окружность равенства двух seed. "
+            "В покрытии 3+ площадок реальная общая граница пары ограничена "
+            "стыками с дугами других пар (тройные узлы Вороного); части окружности "
+            "вне этих стыков принадлежат другим соседствам. Нужно найти пересечения "
+            "биссекторных окружностей, нарезать дуги на стыках и собрать кольца "
+            "ячеек с точной топологией узлов. Плоский vector_voronoi уже даёт "
+            "замкнутые ячейки в боксе, но перенос этой сборки на сферу с швом и "
+            "полюсами не завершён; грубое замыкание дало бы молча неверные кольца."
+        ),
+        "needed_by": ["A5", "A6"],
+        "status": "remainder-note",
+    },
+    {
+        "id": "divergent-euler-arcs",
+        "title": "Топология расходящихся Эйлеровых дуг при разном вращении плит (риск R1)",
+        "reason": (
+            "При тектонической эволюции соседние плиты вращаются вокруг разных "
+            "полюсов Эйлера; общая граница как множество точек равенства весов "
+            "перестаёт быть одной статической окружностью и расходится "
+            "(normal/strike-компоненты движения, transform-дуги). Сохранение shared "
+            "topology на каждом шаге advance_plates, перестроение только на швах и "
+            "стыках без перерастеризации — отдельная динамическая задача волны A7 "
+            "после паритета статического покрытия A4–A6. В A3 динамика не "
+            "моделируется и дуги не двигаются."
+        ),
+        "needed_by": ["A7"],
+        "status": "remainder-note",
+    },
+]
+
+
+def a3_topology_remainder() -> list[dict]:
+    """Точный список незакрытых остатков A3 (копия, без мутации глобального)."""
+    return [dict(item) for item in A3_TOPOLOGY_REMAINDER]
+
+
+def assemble_polar_caps(*_args, **_kwargs):
+    """ЗАГЛУШКА A3: точное полярное замыкание крышек/шва не реализовано.
+
+    См. remainder ``polar-cap-closure`` и :data:`A3_TOPOLOGY_REMAINDER`.
+    Вызывает :class:`NotImplementedError`, чтобы фейковая топология крышек не
+    попала в генератор молча; реализация — отдельной гейтированной волной A6/A7.
+    """
+    raise NotImplementedError(
+        "assemble_polar_caps: полярное замыкание шва/крышек — остаток A3 "
+        "(polar-cap-closure), нужны полярные крышки и схождение меридианов; "
+        "см. a3_topology_remainder(). Не фейк."
+    )
+
+
+def assemble_junction_cells(*_args, **_kwargs):
+    """ЗАГЛУШКА A3: сборка N-кратных/тройных стыков в замкнутые ячейки не реализована.
+
+    См. remainder ``n-junction-cell-assembly``. Парные дуги и шов собраны;
+    нарезка сферических окружностей по стыкам и замыкание колец ячеек — волны
+    A5/A6 после паритета весов/площадей.
+    """
+    raise NotImplementedError(
+        "assemble_junction_cells: N-junction assembly сферических ячеек — остаток "
+        "A3 (n-junction-cell-assembly); парные биссекторные дуги и шов готовы, "
+        "замыкание колец и узлы — A5/A6; см. a3_topology_remainder(). Не фейк."
+    )
+
+
+def divergent_euler_arcs(*_args, **_kwargs):
+    """ЗАГЛУШКА A3: динамика расходящихся Эйлеровых дуг (R1) не реализована.
+
+    См. remainder ``divergent-euler-arcs`` и волну A7 (advance_plates);
+    статическая shared-топология A3 не двигается и не перестраивается.
+    """
+    raise NotImplementedError(
+        "divergent_euler_arcs: расходящиеся Эйлеровы дуги при разном вращении "
+        "плит (R1) — остаток A3 для A7; см. a3_topology_remainder(). Не фейк."
+    )
