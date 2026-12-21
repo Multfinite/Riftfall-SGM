@@ -19,6 +19,13 @@ from .domain_aggregation import (
     domain_conservation_report, conservation_report, conservation_report_domains,
     sample_inputs_to_domain_graph, aggregate_domain_inputs, build_domain_attributes,
 )
+from . import transport
+from . import graph_transport
+from .transport import (
+    as_mesh, enrich_boundary_edges, to_graph_operators, divergence, gradient,
+    project_flux, velocity_to_flux, flux_to_velocity, project_velocity,
+    poisson_solve, flux_residual_sum, antisymmetry_check, is_finite_graph,
+)
 
 __all__ = [
     "BoundaryEdge", "Domain", "DomainGraph", "AREA_REL_TOL",
@@ -33,4 +40,8 @@ __all__ = [
     "area_weighted_sample_to_domains", "domain_conservation_report",
     "conservation_report", "conservation_report_domains",
     "sample_inputs_to_domain_graph", "aggregate_domain_inputs", "build_domain_attributes",
+    "transport", "graph_transport",
+    "as_mesh", "enrich_boundary_edges", "to_graph_operators", "divergence", "gradient",
+    "project_flux", "velocity_to_flux", "flux_to_velocity", "project_velocity",
+    "poisson_solve", "flux_residual_sum", "antisymmetry_check", "is_finite_graph",
 ]
