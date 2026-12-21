@@ -520,6 +520,53 @@ def derive_boundaries_from_outlines(outlines: dict, classify, *,
     return result
 
 
+def typed_lines_from_shared_edges(edges, classify) -> dict[str, dict]:
+    """Чистый vector-to-vector вывод типизированных границ и фаултов.
+
+    Вход — общие рёбра векторного покрытия ``vector_voronoi``:
+    ``(plate_a, plate_b, [(lon, lat), (lon, lat)])``. Это векторная топология
+    с точным соседством, БЕЗ растра, label-сетки, ny/nx и центрлайнов.
+
+    ``classify(pid_a, pid_b, lon, lat) -> litoform | None`` — типизация дуги
+    вдоль её середины относительным Эйлеровым движением плит (в боевом пути —
+    замыкание ``state_export.classify_boundary`` на PlateMotion/_boundary_kind):
+    ridge/rift/subduction/suture; transform/fracture — векторные фаулты.
+
+    Возвращает ``{litoform: LineString|MultiLineString}`` в lon/lat. Рёбра
+    покрытия уже разорваны на стыках, поэтому дополнительный antimeridian-split
+    для плоского бокса не нужен; для сферической развёртки применяется
+    ``split_line_antimeridian`` при интеграции.
+    """
+    groups: dict[str, list] = {}
+    for edge in edges or []:
+        try:
+            i, j, pts = edge
+            a, b = pts[0], pts[1]
+        except (TypeError, ValueError, IndexError):
+            continue
+        if not a or not b or len(a) < 2 or len(b) < 2:
+            continue
+        mid_lon = 0.5 * (float(a[0]) + float(b[0]))
+        mid_lat = 0.5 * (float(a[1]) + float(b[1]))
+        lito = None
+        try:
+            lito = classify(int(i), int(j), mid_lon, mid_lat)
+        except Exception:
+            lito = None
+        if not lito:
+            continue
+        groups.setdefault(str(lito), []).append(
+            [[float(a[0]), float(a[1])], [float(b[0]), float(b[1])]])
+    result: dict[str, dict] = {}
+    for lito, segs in groups.items():
+        if not segs:
+            continue
+        result[lito] = (
+            {"type": "LineString", "coordinates": segs[0]} if len(segs) == 1
+            else {"type": "MultiLineString", "coordinates": segs})
+    return result
+
+
 def mask_grid_to_points(grid: list[list], ny: int, nx: int) -> dict | None:
     """Центры клеток с mask>0 как MultiPoint (id в properties.ids)."""
     pts: list[list[float]] = []
