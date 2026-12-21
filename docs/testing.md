@@ -151,6 +151,72 @@ pwsh -File scripts/build_env.ps1 build
 
 Ожидание: `SUCCESS!` в doctest и `SELF_CHECK_OK`.
 
+## Live C++ → PostgreSQL smoke (прямая запись дельт)
+
+Проверено 2026-12-21. Связка: хост `Multfinite-PC` (`192.168.100.1`) — Docker
+`riftfall-pg-test` (`0.0.0.0:55432->5432`, БД/юзер `riftfall_test`/`riftfall`),
+сборочная `WORKSTATION` (`192.168.100.11`) — MSVC, `build-sgm`, libpq из
+PostgreSQL 18. С WORKSTATION контейнер доступен по адресу хоста
+`192.168.100.1:55432`; `127.0.0.1:55432` на WORKSTATION — это не Docker (там
+локальный PG18 на порту 5433). Сборка нужна обычная вендорная
+(`scripts/build_env.ps1 build`, прямой PG-store в `bf6e307`); отдельный
+vcpkg-тулчейн для smoke не требуется.
+
+Пароль передаётся только через env сессии и в файлы/историю не пишется
+(локальные тестовые креды — как в разделе PostgreSQL-тестов выше).
+
+На WORKSTATION:
+
+```powershell
+$env:SGM_PG_DSN = 'postgresql://riftfall:<PGPASSWORD>@192.168.100.1:55432/riftfall_test?sslmode=disable'
+$env:PATH = 'C:\Program Files\PostgreSQL\18\bin;' + $env:PATH   # libpq.dll
+$data = 'E:\Sessions\service_sim_topology\smoke-pg-data'
+New-Item -ItemType Directory -Force -Path $data | Out-Null
+$exe = 'E:\Sessions\service_sim_topology\build-sgm\riftfall_sgm_service.exe'
+# фоново; stdout сервера буферизуется, о готовности суди по порту 19130
+Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe) `
+  -ArgumentList '--up','--host','127.0.0.1','--port','19130','--data-dir',$data
+$null = Test-NetConnection 127.0.0.1 -Port 19130   # TcpTestSucceeded=True
+```
+
+Отправка дельты. `deltaId` всегда новый: таблица `public.deltas` append-only
+с PK по `delta_id`, повтор даёт duplicate key, и сервис молча уходит в
+JSONL-fallback (ответ `accepted=1` приходит в обоих путях).
+
+```powershell
+$id = 'smoke-pg-' + [guid]::NewGuid().ToString('N').Substring(0,12)
+$json = '{"deltas":[{"deltaId":"' + $id + '","category":"BLOCK_CHANGE","t":12345,"epoch":1,' +
+  '"actor":{"kind":"player","id":"smoke-tester"},' +
+  '"cause":{"kind":"player_action","refId":"smoke","reasonCode":"TEST","reasonText":"live pg smoke"},' +
+  '"target":{"x":8,"y":64,"z":8,"blockAfter":"minecraft:stone"}}]}'
+Invoke-RestMethod -Uri 'http://127.0.0.1:19130/worlds/earth-0/deltas' -Method Post `
+  -ContentType 'application/json' -Body $json    # accepted=1 rejected=0
+```
+
+Критерий успеха — ОБА признака; одного `accepted` недостаточно:
+
+```powershell
+# 1) строка легла в PG (с хоста, где виден docker; пароль внутри контейнера не нужен)
+docker exec riftfall-pg-test psql -U riftfall -d riftfall_test -c "select delta_id, category, target_kind, x,y,z, payload_json from public.deltas where delta_id='$id';"
+# 2) JSONL-fallback не создан: <data>\deltas\earth-0.jsonl не существует
+Test-Path (Join-Path $data 'deltas\earth-0.jsonl')   # False
+```
+
+Ожидание: одна строка с `payload_json` вида
+`{"x":8,"y":64,"z":8,"blockAfter":"minecraft:stone"}` и `False` по JSONL.
+Остановка:
+
+```powershell
+Stop-Process -Name riftfall_sgm_service -Force -ErrorAction SilentlyContinue
+```
+
+Без `SGM_PG_DSN`, при недоступной PG или ошибке INSERT `PgDeltaStore`
+переходит в локальный JSONL (`isEnabled()=false`; ошибка вставки возвращается
+в HTTP-слой и запись тоже падает в файл). Поэтому проверка таблицы и
+отсутствия JSONL обязательны. Временный каталог `smoke-pg-data` содержит только
+shm и лежит вне репозитория; smoke-строки append-only и не удаляются
+триггером `reject_deltas_mutation`.
+
 ## Мод (Minecraft)
 
 ```bash
