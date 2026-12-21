@@ -138,10 +138,10 @@ def test_nan_raises():
 
 def test_empty_graph_raises():
     try:
-        da.sample_inputs_to_domains(DomainGraph(radius_m=1.0), [[1.0]], [[0]])
+        da.sample_inputs_to_domains(DomainGraph(radius_m=1.0), [[1.0, 2.0], [3.0, 4.0]], [[0, 0], [0, 0]])
         raise AssertionError("expected ValueError for empty graph")
-    except ValueError:
-        pass
+    except ValueError as exc:
+        assert "no domains" in str(exc).lower()
     print("empty graph raises ok")
 
 
@@ -189,6 +189,76 @@ def test_aliases_and_conservation_function():
     print("aliases ok")
 
 
+def test_no_mutation_graph():
+    height, water = _simple_height_water()
+    nx, ny = 4, 2
+    g = rb.build_relief_domain_graph(height, nx, ny, sea_level=0.0)
+    before = g.radius_m
+    before_params = dict(g.params)
+    _ = da.sample_inputs_to_domains(g, height, water, radius_m=999.0)
+    assert g.radius_m == before
+    assert g.params == before_params
+    print("no mutation ok")
+
+
+def test_unassigned_cells():
+    # domain polygon only covers part; use a tiny domain graph with one domain
+    # covering a small lon/lat box; raster cells outside remain unassigned.
+    from planetgen.vector_regions.domain_graph import Domain, DomainGraph
+    from planetgen.vector_regions import spherical_ops as so
+    poly = [[[-10.0, -10.0], [10.0, -10.0], [10.0, 10.0], [-10.0, 10.0], [-10.0, -10.0]]]
+    d = Domain(id=0, centroid_lon=0.0, centroid_lat=0.0, area_m2=1.0, polygon=poly,
+               neighbors=[], representative_xyz=(1.0, 0.0, 0.0))
+    g = DomainGraph(radius_m=1.0, domains=[d], edges=[])
+    height = [[1.0, 2.0], [3.0, 4.0]]
+    water = [[0, 0], [0, 0]]
+    res = da.sample_inputs_to_domains(g, height, water)
+    info = res[0]
+    assert info["unassigned_raster_cells"] > 0
+    # default: unassigned not assigned (cell_count may be < total)
+    print("unassigned ok", info["unassigned_raster_cells"], info["cell_count"])
+    # opt-in nearest
+    res2 = da.sample_inputs_to_domains(g, height, water, fallback="nearest")
+    assert res2[0]["unassigned_raster_cells"] > 0
+    assert "fallback=nearest" in " ".join(res2[0]["diagnostics"])
+    print("fallback nearest ok")
+
+
+def test_unknown_input_raises():
+    height, water = _simple_height_water()
+    nx, ny = 4, 2
+    g = rb.build_relief_domain_graph(height, nx, ny, sea_level=0.0)
+    try:
+        da.sample_inputs_to_domains(g, height, water, bogus=height)
+        raise AssertionError("expected ValueError for unknown kwarg")
+    except ValueError:
+        pass
+    try:
+        da.sample_inputs_to_domains(g, {"height_m": height, "bogus": water})
+        raise AssertionError("expected ValueError for unknown key")
+    except ValueError:
+        pass
+    print("unknown input raises ok")
+
+
+def test_strict_empty_domain_raises():
+    height, water = _simple_height_water()
+    nx, ny = 4, 2
+    g = rb.build_relief_domain_graph(height, nx, ny, sea_level=0.0)
+    # force a domain with no cells by using a tiny out-of-the-way polygon graph
+    from planetgen.vector_regions.domain_graph import Domain, DomainGraph
+    poly = [[[-179.0, -89.0], [-178.0, -89.0], [-178.0, -88.0], [-179.0, -88.0], [-179.0, -89.0]]]
+    d0 = Domain(id=0, centroid_lon=-178.5, centroid_lat=-88.5, area_m2=1.0, polygon=poly,
+                neighbors=[], representative_xyz=(1.0, 0.0, 0.0))
+    g2 = DomainGraph(radius_m=1.0, domains=[d0], edges=[])
+    try:
+        da.sample_inputs_to_domains(g2, height, water, strict=True)
+        raise AssertionError("expected ValueError for empty domain")
+    except ValueError:
+        pass
+    print("strict empty domain ok")
+
+
 def main():
     test_area_weighted_conservation_constant()
     test_water_fraction_ocean_land()
@@ -198,6 +268,10 @@ def main():
     test_determinism()
     test_nan_raises()
     test_empty_graph_raises()
+    test_no_mutation_graph()
+    test_unassigned_cells()
+    test_unknown_input_raises()
+    test_strict_empty_domain_raises()
     test_integration_relief_builder_small()
     test_aliases_and_conservation_function()
     print("ALL VEC-V3a TESTS OK")

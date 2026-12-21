@@ -16,7 +16,8 @@ from . import domain_aggregation
 from .domain_aggregation import (
     sample_inputs_to_domains, aggregate_rasters_to_domains, aggregate_to_domains,
     centroid_sample_to_domains, area_weighted_sample_to_domains,
-    domain_conservation_report,
+    domain_conservation_report, conservation_report, conservation_report_domains,
+    sample_inputs_to_domain_graph, aggregate_domain_inputs, build_domain_attributes,
 )
 
 __all__ = [
@@ -30,4 +31,6 @@ __all__ = [
     "domain_aggregation", "sample_inputs_to_domains", "aggregate_rasters_to_domains",
     "aggregate_to_domains", "centroid_sample_to_domains",
     "area_weighted_sample_to_domains", "domain_conservation_report",
+    "conservation_report", "conservation_report_domains",
+    "sample_inputs_to_domain_graph", "aggregate_domain_inputs", "build_domain_attributes",
 ]

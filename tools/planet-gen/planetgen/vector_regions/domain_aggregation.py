@@ -155,32 +155,32 @@ def _collect_rasters(graph, args, kwargs) -> tuple[DomainGraph, dict[str, Any], 
         for k, v in c.items():
             nk = FIELD_ALIASES.get(str(k).strip().lower(), None)
             if nk is None:
-                # keep unknown under its own name (maybe already canonical)
                 if str(k) in FIELD_ALIASES.values():
                     nk = str(k)
                 else:
-                    nk = str(k)
+                    raise ValueError(f"unknown raster field: {k!r}")
             rasters[nk] = v
 
     # kwargs arrays
     for k in list(kwargs.keys()):
         v = kwargs[k]
-        if k in ("lat_centers", "lon_centers", "method", "mode", "strategy",
-                 "radius_m", "strict", "on_empty", "return_diagnostics",
-                 "include_minmax"):
+        if k in ("lat_centers", "lon_centers", "method", "radius_m", "strict", "fallback"):
             opts[k] = v
             # keep in kwargs for later? move to opts
             del kwargs[k]
             continue
         if isinstance(v, (np.ndarray, list, tuple)) and not isinstance(v, (str, bytes)):
-            nk = FIELD_ALIASES.get(str(k).strip().lower(), str(k))
+            nk = FIELD_ALIASES.get(str(k).strip().lower(), None)
+            if nk is None:
+                if str(k) in FIELD_ALIASES.values():
+                    nk = str(k)
+                else:
+                    raise ValueError(f"unknown raster field: {k!r}")
             rasters[nk] = v
             del kwargs[k]
 
     # opts extraction for popped keys already done above; but some may remain in kwargs
-    for k in ("lat_centers", "lon_centers", "method", "mode", "strategy",
-              "radius_m", "strict", "on_empty", "return_diagnostics",
-              "include_minmax"):
+    for k in ("lat_centers", "lon_centers", "method", "radius_m", "strict", "fallback"):
         if k in kwargs:
             opts[k] = kwargs.pop(k)
 
@@ -200,9 +200,10 @@ def _collect_rasters(graph, args, kwargs) -> tuple[DomainGraph, dict[str, Any], 
     opts.setdefault("method", "area_weighted")
     opts.setdefault("radius_m", None)
     opts.setdefault("strict", False)
-    opts.setdefault("on_empty", "skip")
-    opts.setdefault("return_diagnostics", False)
-    opts.setdefault("include_minmax", True)
+    opts.setdefault("fallback", "none")
+
+    if kwargs:
+        raise ValueError(f"unknown argument(s): {sorted(kwargs)}")
 
     return g, rasters, opts
 
@@ -258,7 +259,7 @@ def _domain_geographies(graph: DomainGraph) -> list[Any]:
     return geogs
 
 
-def _assign_cells_to_domains(graph: DomainGraph, shape, lat_c, lon_c) -> np.ndarray:
+def _assign_cells_to_domains(graph: DomainGraph, shape, lat_c, lon_c, radius: float) -> np.ndarray:
     ny, nx = shape
     geogs = _domain_geographies(graph)
     cell_domain = np.full((ny, nx), -1, dtype=np.int64)
@@ -274,20 +275,8 @@ def _assign_cells_to_domains(graph: DomainGraph, shape, lat_c, lon_c) -> np.ndar
                         break
                 except Exception:
                     continue
-            # fallback: nearest domain centroid if unassigned
-            if cell_domain[j, i] < 0:
-                # nearest by haversine
-                best = None
-                best_d = None
-                for di, d in enumerate(graph.domains):
-                    dd = _haversine_m(float(lon_c[i]), float(lat_c[j]),
-                                      float(d.centroid_lon), float(d.centroid_lat),
-                                      float(graph.radius_m))
-                    if best_d is None or dd < best_d:
-                        best_d = dd
-                        best = di
-                if best is not None:
-                    cell_domain[j, i] = best
+            # No implicit fallback: cells outside all polygons stay unassigned (-1).
+    # (Optional nearest fallback is applied later, only if explicitly requested.)
     return cell_domain
 
 
@@ -358,10 +347,30 @@ def _empty_result_entry(d: Domain, method: str, diag: list[str]) -> dict[str, An
     }
 
 
-def _area_weighted_aggregate(graph, rasters, shape, lat_c, lon_c, method, strict):
+def _area_weighted_aggregate(graph, rasters, shape, lat_c, lon_c, method, strict, radius=None, fallback="none"):
+    if radius is None:
+        radius = float(graph.radius_m)
     weights = _sampling._raster_area_weights(shape, lat_c, lon_c)
-    cell_domain = _assign_cells_to_domains(graph, shape, lat_c, lon_c)
+    cell_domain = _assign_cells_to_domains(graph, shape, lat_c, lon_c, float(radius))
     unassigned = int(np.sum(cell_domain < 0))
+    used_fallback = False
+    if fallback == "nearest" and unassigned > 0:
+        used_fallback = True
+        for j in range(shape[0]):
+            for i in range(shape[1]):
+                if cell_domain[j, i] >= 0:
+                    continue
+                best = None
+                best_d = None
+                for di, d in enumerate(graph.domains):
+                    dd = _haversine_m(float(lon_c[i]), float(lat_c[j]),
+                                      float(d.centroid_lon), float(d.centroid_lat),
+                                      float(radius))
+                    if best_d is None or dd < best_d:
+                        best_d = dd
+                        best = di
+                if best is not None:
+                    cell_domain[j, i] = best
 
     # precompute masks
     has = {name: (name in rasters) for name in FIELD_ALIASES.values()}
@@ -465,9 +474,10 @@ def _area_weighted_aggregate(graph, rasters, shape, lat_c, lon_c, method, strict
             if "unassigned_raster_cells" not in result[did]:
                 result[did]["unassigned_raster_cells"] = unassigned
             if unassigned > 0:
-                result[did]["diagnostics"] = list(result[did].get("diagnostics", [])) + [
-                    f"unassigned_raster_cells={unassigned}"
-                ]
+                diag_extra = [f"unassigned_raster_cells={unassigned}"]
+                if used_fallback:
+                    diag_extra.append("fallback=nearest")
+                result[did]["diagnostics"] = list(result[did].get("diagnostics", [])) + diag_extra
 
     return result
 
@@ -574,6 +584,9 @@ def sample_inputs_to_domains(*args, **kwargs):
     if graph is None:
         # maybe args first was graph but _collect missed? try kwargs
         raise ValueError("domain graph is required")
+    graph = _as_graph(graph)
+    if not getattr(graph, "domains", None):
+        raise ValueError("domain graph has no domains")
 
     lat_centers = opts.get("lat_centers", None)
     lon_centers = opts.get("lon_centers", None)
@@ -581,7 +594,9 @@ def sample_inputs_to_domains(*args, **kwargs):
     strict = bool(opts.get("strict", False))
     radius_m = opts.get("radius_m", None)
     if radius_m is not None:
-        graph.radius_m = float(radius_m)
+        radius = float(radius_m)
+    else:
+        radius = float(graph.radius_m)
 
     rasters, shape = _validate_rasters(rasters)
 
@@ -591,7 +606,8 @@ def sample_inputs_to_domains(*args, **kwargs):
     if method == "centroid":
         result = _centroid_aggregate(graph, rasters, shape, lat_c, lon_c, method, strict)
     else:
-        result = _area_weighted_aggregate(graph, rasters, shape, lat_c, lon_c, method, strict)
+        result = _area_weighted_aggregate(graph, rasters, shape, lat_c, lon_c, method, strict, radius=radius,
+                                         fallback=str(opts.get("fallback", "none")))
 
     return result
 
@@ -630,12 +646,19 @@ def domain_conservation_report(result, raster, *, lat_centers=None, lon_centers=
     den = 0.0
     for did, info in result.items():
         val = info.get(field_key, None)
-        area = info.get(area_key, None)
-        if val is None or area is None:
+        if val is None:
+            continue
+        weight = info.get("area_weight_sum", None)
+        if weight is None:
+            weight = info.get(area_key, None)
+        if weight is None:
             continue
         try:
-            num += float(area) * float(val)
-            den += float(area)
+            w = float(weight)
+            if not (w > 0.0 and math.isfinite(w)):
+                continue
+            num += w * float(val)
+            den += w
         except (TypeError, ValueError):
             continue
     domain_mean = float(num / den) if den > 0 else float("nan")

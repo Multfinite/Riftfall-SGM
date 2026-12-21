@@ -58,8 +58,9 @@ area_weighted_sample_to_domains(...)  # method="area_weighted"
 
 2. **`area_weighted` (по умолчанию)** — детерминированная аппроксимация:
    - raster-ячейки назначаются домену, полигон которого содержит центр ячейки
-     (сферический `spherely.contains`; при отсутствии совпадения — fallback по
-     ближайшему центроиду, с диагностикой `unassigned_raster_cells`);
+     (сферический `spherely.contains`; при отсутствии совпадения ячейка остаётся
+     неназначенной, `unassigned_raster_cells` > 0; опциональный fallback='nearest'
+     помечается диагностикой `fallback=nearest`);
    - статистики взвешиваются весами `climate.sampling._raster_area_weights`
      (широтные/долготные площади ячеек).
    Это **sampling-аппроксимация**, а не exact spherical overlay. Комментарий
@@ -115,7 +116,7 @@ area_weighted_sample_to_domains(...)  # method="area_weighted"
 - `test_vector_domain_aggregation.py` — rc=0
 - `test_vector_relief_builder.py` — rc=0
 - `test_vector_foundation.py` — rc=0
-- `test_climate_mesh.py` — rc=0
-- `test_relief.py` — rc=0
+- `test_climate_mesh.py` — rc=0 (прогнано локально после V3a-F1)
+- `test_relief.py` — rc=0 (прогнано локально после V3a-F1)
 
 Коммит не выполнялся (по правилам лида).
