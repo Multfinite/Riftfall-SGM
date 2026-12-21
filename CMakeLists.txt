@@ -80,6 +80,32 @@ if(RIFTFALL_BUILD_STAGE1)
 
     find_package(Threads REQUIRED)
 
+    option(RIFTFALL_WITH_PG "PostgreSQL delta store via sqlpp11 + connector" ON)
+
+    set(SGM_PG_SOURCES "")
+    set(SGM_PG_LIBS "")
+    set(SGM_PG_INCLUDE_DIRS "")
+    if(RIFTFALL_WITH_PG)
+        set(PostgreSQL_ROOT "C:/Program Files/PostgreSQL/18" CACHE PATH "PostgreSQL install root")
+        find_package(PostgreSQL REQUIRED)
+        set(SQLPP11_DIR "${RIFTFALL_DEPS_DIR}/sqlpp11")
+        set(SQLPP_PG_DIR "${RIFTFALL_DEPS_DIR}/sqlpp11-connector-postgresql")
+        if(EXISTS "${SQLPP11_DIR}/CMakeLists.txt")
+            add_subdirectory("${SQLPP11_DIR}" sqlpp11_build EXCLUDE_FROM_ALL)
+        endif()
+        if(EXISTS "${SQLPP_PG_DIR}/CMakeLists.txt")
+            add_subdirectory("${SQLPP_PG_DIR}" sqlpp_pg_build EXCLUDE_FROM_ALL)
+        endif()
+        list(APPEND SGM_PG_SOURCES src/pg_delta_store.cpp)
+        list(APPEND SGM_PG_LIBS sqlpp11-connector-postgresql ${PostgreSQL_LIBRARIES})
+        list(APPEND SGM_PG_INCLUDE_DIRS
+            "${SQLPP11_DIR}/include"
+            "${SQLPP_PG_DIR}/include"
+            "${RIFTFALL_DEPS_DIR}/date/include"
+            "${CMAKE_CURRENT_SOURCE_DIR}/include/generated"
+            ${PostgreSQL_INCLUDE_DIRS})
+    endif()
+
     add_library(riftfall_sgm_lib STATIC
         src/topology.cpp
         src/projection.cpp
@@ -88,6 +114,7 @@ if(RIFTFALL_BUILD_STAGE1)
         src/shm_vector_writer.cpp
         src/save_store.cpp
         src/http_server.cpp
+        ${SGM_PG_SOURCES}
     )
     target_link_libraries(riftfall_sgm_lib
         PUBLIC
@@ -96,7 +123,12 @@ if(RIFTFALL_BUILD_STAGE1)
             ${SGM_HTTP_TARGET}
             ${SGM_JSON_TARGET}
             Threads::Threads
+            ${SGM_PG_LIBS}
     )
+    if(SGM_PG_INCLUDE_DIRS)
+        target_include_directories(riftfall_sgm_lib PRIVATE ${SGM_PG_INCLUDE_DIRS})
+        target_compile_definitions(riftfall_sgm_lib PUBLIC RIFTFALL_WITH_PG=1)
+    endif()
     if(MSVC)
         # `/WX` включается обратно после чистки предупреждений C4244/C4324 (S0 плана).
         target_compile_options(riftfall_sgm_lib PRIVATE /W4)

@@ -1,0 +1,14 @@
+{
+  "name": "riftfall-sgm",
+  "version-string": "0.2.0",
+  "description": "Riftfall SGM server: topology, projections, save epochs, delta store",
+  "dependencies": [
+    "date",
+    "libpq",
+    {
+      "name": "sqlpp11",
+      "features": [ "postgresql" ]
+    }
+  ],
+  "builtin-baseline": "d320630b28aeb59b24424eb2a7ef3905314107a1"
+}
