@@ -1,0 +1,190 @@
+#!/usr/bin/env python3
+"""VEC-V3b-2: conservative water/moisture transport on vector domains."""
+from __future__ import annotations
+
+import math
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+import numpy as np
+
+from planetgen.field import solve_planet
+from planetgen.params import PlanetParams
+from planetgen.vector_regions import (
+    AREA_REL_TOL,
+    DomainGraph,
+    domain_transport as dt,
+    relief_builder as rb,
+    transport as tr,
+)
+
+
+def _make_graph(seed=1):
+    params = PlanetParams(plates_min=6, plates_max=6, grid=(24, 12),
+                          band_step_m=1000.0, land_fraction=0.35)
+    plates, field = solve_planet(seed, 360.0, 180.0, params, "pcg32")
+    g = rb.build_relief_domain_graph(field, 24, 12, sea_level=0.0)
+    return tr.enrich_boundary_edges(g)
+
+
+def test_mass_conservation_pure_transport():
+    g = _make_graph()
+    rng = np.random.default_rng(123)
+    w0 = rng.uniform(0.0, 10.0, size=g.n_domains)
+    flux = rng.normal(size=g.n_edges) * 1e3
+    res = dt.transport_water(g, w0, flux, dt_seconds=3600.0, steps=3)
+    mb0 = abs(res["history"][0]["mass_before"]) if res["history"] else 1.0
+    assert abs(res["mass_residual"]) / max(mb0, 1.0) < 1e-9, res["mass_residual"]
+    for info in res["history"]:
+        rel = abs(info["mass_residual"]) / max(abs(info["mass_before"]), 1e-12)
+        assert rel < 1e-9, info["mass_residual"]
+    print("mass conservation ok", res["mass_residual"])
+
+
+def test_antisymmetry_flux():
+    g = _make_graph()
+    rng = np.random.default_rng(7)
+    w0 = rng.uniform(1.0, 5.0, size=g.n_domains)
+    flux = rng.normal(size=g.n_edges) * 1e3
+    r1 = dt.transport_water(g, w0, flux, dt_seconds=3600.0, steps=1)
+    r2 = dt.transport_water(g, w0, -flux, dt_seconds=3600.0, steps=1)
+    # mass conserved both ways
+    assert abs(r1["mass_residual"]) / max(abs(r1["history"][0]["mass_before"]), 1.0) < 1e-9
+    assert abs(r2["mass_residual"]) / max(abs(r2["history"][0]["mass_before"]), 1.0) < 1e-9
+    print("antisymmetry flux ok")
+
+
+def test_non_negative():
+    g = _make_graph()
+    rng = np.random.default_rng(99)
+    w0 = rng.uniform(0.0, 10.0, size=g.n_domains)
+    flux = rng.normal(size=g.n_edges) * 1e4
+    res = dt.transport_water(g, w0, flux, dt_seconds=3600.0, steps=2,
+                             cfl_limit=0.8)
+    w = res["w"]
+    assert np.all(w >= -1e-9), w.min()
+    assert np.all(np.isfinite(w))
+    print("non-negative ok", w.min())
+
+
+def test_direction_of_transport():
+    g = _make_graph()
+    w0 = np.zeros(g.n_domains)
+    # put water in domain 0
+    w0[0] = 5.0
+    # flux from 0 -> neighbor positive
+    # find first edge incident to 0
+    e0 = None
+    for idx, e in enumerate(g.edges):
+        if e.a == 0:
+            e0 = idx
+            break
+    assert e0 is not None
+    flux = np.zeros(g.n_edges)
+    flux[e0] = 1.0e3  # a->b positive
+    res = dt.transport_water(g, w0, flux, dt_seconds=3600.0, steps=1)
+    w = res["w"]
+    b = g.edges[e0].b
+    assert w[b] > w0[b] + 1e-9, (w[b], w0[b])
+    assert w[0] < w0[0], (w[0], w0[0])
+    print("direction ok", w[0], w[b])
+
+
+def test_determinism():
+    g1 = _make_graph(1)
+    g2 = _make_graph(1)
+    rng = np.random.default_rng(5)
+    w0 = rng.uniform(0.0, 10.0, size=g1.n_domains)
+    flux = rng.normal(size=g1.n_edges) * 1e3
+    r1 = dt.transport_water(g1, w0.copy(), flux.copy(), dt_seconds=1800.0, steps=4)
+    r2 = dt.transport_water(g2, w0.copy(), flux.copy(), dt_seconds=1800.0, steps=4)
+    assert np.array_equal(r1["w"], r2["w"])
+    print("determinism ok")
+
+
+def test_substeps_balance():
+    g = _make_graph()
+    rng = np.random.default_rng(42)
+    w0 = rng.uniform(0.0, 10.0, size=g.n_domains)
+    flux = rng.normal(size=g.n_edges) * 1e4
+    info = dt.water_transport_step(g, w0, flux, dt_seconds=3600.0, cfl_limit=0.8)
+    assert info["n_sub"] >= 1
+    assert abs(info["mass_residual"]) / max(abs(info["mass_before"]), 1.0) < 1e-9
+    assert np.all(np.isfinite(info["w"]))
+    print("substeps ok", info["n_sub"], info["cfl_max"])
+
+
+def test_cfl_substep_count():
+    g = _make_graph()
+    rng = np.random.default_rng(1)
+    flux = rng.normal(size=g.n_edges) * 1e4
+    info = dt.cfl_substep_count(g, flux, dt_seconds=3600.0, cfl_limit=0.8)
+    assert info["n_sub"] >= 1
+    assert info["dt_sub"] > 0
+    assert info["cfl_max"] <= 0.8 + 1e-9
+    print("cfl count ok", info)
+
+
+def test_step_function_alias():
+    g = _make_graph()
+    rng = np.random.default_rng(3)
+    w0 = rng.uniform(0.0, 5.0, size=g.n_domains)
+    flux = rng.normal(size=g.n_edges) * 1e3
+    a = dt.water_transport_step(g, w0, flux, dt_seconds=1200.0)
+    b = dt.step_water(g, w0, flux, dt_seconds=1200.0)
+    assert np.array_equal(a["w"], b["w"])
+    print("alias step ok")
+
+
+def test_mass_balance_helper():
+    g = _make_graph()
+    rng = np.random.default_rng(2)
+    w0 = rng.uniform(0.0, 5.0, size=g.n_domains)
+    flux = rng.normal(size=g.n_edges) * 1e3
+    res = dt.transport_water(g, w0, flux, dt_seconds=3600.0, steps=1)
+    mb = dt.mass_balance(g, w0, res["w"], flux, dt_seconds=3600.0)
+    assert abs(mb["mass_residual"]) / max(abs(mb["mass_before"]), 1.0) < 1e-9
+    print("mass_balance helper ok")
+
+
+def test_zero_flux_no_change():
+    g = _make_graph()
+    rng = np.random.default_rng(4)
+    w0 = rng.uniform(0.0, 5.0, size=g.n_domains)
+    flux = np.zeros(g.n_edges)
+    res = dt.transport_water(g, w0, flux, dt_seconds=3600.0, steps=3)
+    assert np.allclose(res["w"], w0, atol=1e-12)
+    print("zero flux no change ok")
+
+
+def test_upwind_mass_flux_shape():
+    g = _make_graph()
+    rng = np.random.default_rng(6)
+    w = rng.uniform(0.0, 5.0, size=g.n_domains)
+    flux = rng.normal(size=g.n_edges)
+    fm = dt.upwind_mass_flux(g, w, flux)
+    assert fm.shape == (g.n_edges,)
+    assert np.all(np.isfinite(fm))
+    print("upwind mass flux ok")
+
+
+def main():
+    test_mass_conservation_pure_transport()
+    test_antisymmetry_flux()
+    test_non_negative()
+    test_direction_of_transport()
+    test_determinism()
+    test_substeps_balance()
+    test_cfl_substep_count()
+    test_step_function_alias()
+    test_mass_balance_helper()
+    test_zero_flux_no_change()
+    test_upwind_mass_flux_shape()
+    print("ALL VEC-V3b-2 TESTS OK")
+
+
+if __name__ == "__main__":
+    main()

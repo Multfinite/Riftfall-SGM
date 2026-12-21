@@ -21,10 +21,15 @@ from .domain_aggregation import (
 )
 from . import transport
 from . import graph_transport
+from . import domain_transport
 from .transport import (
     as_mesh, enrich_boundary_edges, to_graph_operators, divergence, gradient,
     project_flux, velocity_to_flux, flux_to_velocity, project_velocity,
     poisson_solve, flux_residual_sum, antisymmetry_check, is_finite_graph,
+)
+from .domain_transport import (
+    water_transport_step, transport_water, water_transport,
+    cfl_substep_count, upwind_mass_flux, mass_balance, non_negative,
 )
 
 __all__ = [
