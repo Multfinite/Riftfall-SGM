@@ -173,9 +173,12 @@ def derive_vector_diagnostic_grids(
 ) -> dict[str, Any]:
     """Rasterize vector arcs into SIM diagnostic grids as an explicit cache.
 
-    Writes ``layers.diagnostic.lithosphere.{boundary_type,strain_rate,
-    fault_density}`` only when the vector tables are present, and only when
-    the cache is missing/stale (``force`` overrides). Returns a summary dict;
+    Writes the derived fields into their contract layers only when the
+    vector tables are present, and only when the cache is missing/stale
+    (``force`` overrides): ``diagnostic.lithosphere.{boundary_type,
+    strain_rate, fault_density, fault_id, fault_type}``,
+    ``static.lithosphere.{fault_id, fault_type}`` and
+    ``initial.lithosphere.fault_slip_rate_mm_yr``. Returns a summary dict;
     ``{"status": "no-vector-input"}`` when there is nothing to derive.
     """
     arcs = _collect_arcs(state)

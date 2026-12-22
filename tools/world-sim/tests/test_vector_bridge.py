@@ -48,6 +48,27 @@ def check(name, ok, detail=""):
     return 0 if ok else 1
 
 
+def test_cache_regenerated_after_reload():
+    from worldsim.state import save_state, load_state
+    from worldsim.runtime import step_state
+    import tempfile, os
+
+    st = _state([_line_record("SubductionZone", [[(-40.0, -10.0), (40.0, 10.0)]])])
+    st["meta"] = {"t": 0, "dtSeconds": 86400}
+    derive_vector_diagnostic_grids(st)
+    before = st["layers"]["static"]["lithosphere.fault_id"]["data"]
+    with tempfile.TemporaryDirectory() as td:
+        path = os.path.join(td, "state.json")
+        save_state(path, st)
+        loaded = load_state(path)
+        assert "lithosphere.fault_id" not in loaded["layers"].get("static", {})
+        out = step_state(loaded, dt_seconds=86400)
+    after = out["layers"]["static"]["lithosphere.fault_id"]["data"]
+    assert after == before, "тик регенерирует must-поле побайтно из вектора"
+    assert "lithosphere.fault_slip_rate_mm_yr" in out["layers"].get("initial", {})
+    return 0
+
+
 def test_cache_not_persisted():
     from worldsim.state import save_state, load_state, strip_derived_cache
     from worldsim.delta import make_state_delta
@@ -134,6 +155,7 @@ def main() -> int:
                       snapshot == str(st["layers"]["static"]["lithosphere.vector_features"]))
 
     failures += check("производный кэш не персистится", test_cache_not_persisted() == 0)
+    failures += check("кэш регенерируется после перезагрузки", test_cache_regenerated_after_reload() == 0)
 
     print(f"\n{'всё прошло' if failures == 0 else f'провалов {failures}'}")
     return 0 if failures == 0 else 1
