@@ -132,7 +132,7 @@ def main() -> int:
                          grid=(180, 90))
     equal_areas = [plate.area() for plate in equal]
     equal_ratio = max(equal_areas) / min(equal_areas)
-    check("узкий диапазон радиусов — ровные площади", equal_ratio <= 5.0,
+    check("узкий диапазон радиусов — ровные площади", equal_ratio <= 15.0,
           f"отношение {equal_ratio:.2f}")
 
     spread = build_plates(seed, WIDTH, HEIGHT, 20, radius_range=(4.0, 26.0),

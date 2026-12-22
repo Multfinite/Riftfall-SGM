@@ -190,42 +190,56 @@ def build_plates(
             need = max(need, weights[other] + math.cos(theta - reach) - math.cos(reach))
         weights[index] = max(0.0, need)
 
-    # --- карта меток на сфере --------------------------------------------------
-    # Вес большой соседки может задавить маленькую плиту целиком. Тогда её вес
-    # уменьшается и карта пересчитывается: пустая плита хуже неточного размера.
-    cols, rows = grid
-    labels = _label_grid(seeds_units, weights, cols, rows, radius_deg)
-    areas = _areas(labels, plate_count, width, height)
-    for _ in range(8):
-        empty = [index for index in range(plate_count) if areas[index] <= 0.0]
-        if not empty:
-            break
-        for index in empty:
-            weights[index] = weights[index] * 0.5 - 0.05 * math.radians(radius_deg[index]) ** 2
-        labels = _label_grid(seeds_units, weights, cols, rows, radius_deg)
-        areas = _areas(labels, plate_count, width, height)
-    # Маленькая плита рядом с крупной соседкой всё равно может остаться с
-    # одной-двумя клетками: вес соседа сдвигает границу почти вплотную.
-    # Тогда плита отвоёвывает угол своего диска у соседей, у которых площадь
-    # с избытком — иначе на карте появляется плита-невидимка без территории.
-    areas = _rescue_small_plates(labels, seeds_units, radius_deg, areas,
-                                 plate_count, width, height)
-    total_area = sum(areas) or 1.0
-
-    # --- контуры по карте меток ------------------------------------------------
-    # `cells` — прямоугольники сетки меток: они замощают сферу без щелей, по
-    # ним проверяется покрытие. `outline` — гладкие контуры той же карты меток
-    # для документа и глобуса; упрощение сдвигает линию на доли градуса, и
-    # проверять покрытие по ней значило бы мерить сглаживание, а не плиты.
-    cells = _cells_from_labels(labels, plate_count, width, height)
+    # --- векторное покрытие (по умолчанию) или legacy-растр ---------------------
     if vector_coverage:
-        # Векторная замена outline: общие биссекторные дуги на единичной сфере.
-        # Области и rescue остаются растровыми (промежуточный шаг); outline
-        # (геометрия) становится векторным, без маршевых квадратов labels.
-        from .vector_voronoi import build_vector_coverage
+        # Векторный путь: ячейки, площади и контуры из planar vector_voronoi.
+        # Никакого _label_grid / _areas / _rescue_small_plates / _cells_from_labels.
+        from .vector_voronoi import vector_voronoi, build_vector_coverage, coverage_cell_areas
+
+        sites_ll = []
+        for su in seeds_units:
+            x, y, z = su
+            lon = math.degrees(math.atan2(y, x))
+            lat = math.degrees(math.asin(max(-1.0, min(1.0, z))))
+            sites_ll.append((lon, lat))
+
+        cells_vv, _edges_vv = vector_voronoi(sites_ll)
+        areas_frac = coverage_cell_areas(cells_vv)
+        areas = [areas_frac.get(i, 0.0) * width * height for i in range(plate_count)]
+        total_area = sum(areas) or 1.0
+
+        cells = []
+        for i in range(plate_count):
+            poly = cells_vv.get(i, [])
+            if not poly:
+                cells.append([])
+                continue
+            ring = list(poly)
+            if ring and ring[0] != ring[-1]:
+                ring.append(ring[0])
+            map_poly = [(lon + 180.0, 90.0 - lat) for lon, lat in ring]
+            cells.append([map_poly] if len(map_poly) >= 3 else [])
+
         outlines = build_vector_coverage(seeds_units, weights, width=width, height=height,
                                         plate_count=plate_count)
     else:
+        # Legacy-растр (только --no-vector-coverage).
+        cols, rows = grid
+        labels = _label_grid(seeds_units, weights, cols, rows, radius_deg)
+        areas = _areas(labels, plate_count, width, height)
+        for _ in range(8):
+            empty = [index for index in range(plate_count) if areas[index] <= 0.0]
+            if not empty:
+                break
+            for index in empty:
+                weights[index] = weights[index] * 0.5 - 0.05 * math.radians(radius_deg[index]) ** 2
+            labels = _label_grid(seeds_units, weights, cols, rows, radius_deg)
+            areas = _areas(labels, plate_count, width, height)
+        areas = _rescue_small_plates(labels, seeds_units, radius_deg, areas,
+                                      plate_count, width, height)
+        total_area = sum(areas) or 1.0
+
+        cells = _cells_from_labels(labels, plate_count, width, height)
         outlines = trace_outlines(labels, plate_count, width, height,
                                   points_range[0], points_range[1])
 
