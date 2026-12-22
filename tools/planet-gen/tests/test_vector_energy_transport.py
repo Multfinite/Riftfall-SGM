@@ -354,7 +354,22 @@ def main():
     test_seasonal_monthly_forms()
     test_synthetic_graph_basic()
     test_clamp_temperature()
+    test_cfl_conservative_single_edge()
     print("ALL VEC-V3b-5a TESTS OK")
+
+
+def test_cfl_conservative_single_edge():
+    from planetgen.vector_regions.domain_graph import Domain, BoundaryEdge, DomainGraph
+    domains = [Domain(id=0, centroid_lon=0.0, centroid_lat=0.0, area_m2=1000.0,
+                      polygon=[], neighbors=[1]),
+               Domain(id=1, centroid_lon=1.0, centroid_lat=0.0, area_m2=1.0,
+                      polygon=[], neighbors=[0])]
+    edges = [BoundaryEdge(a=0, b=1, length_m=1.0, shared_length_m=1.0)]
+    g = DomainGraph(radius_m=6_371_000.0, domains=domains, edges=edges)
+    info = de.cfl_substep_count(g, [1.0], dt_seconds=3600.0, cfl_limit=0.8)
+    assert info["max_rate"] == 1.0, info
+    assert info["n_sub"] == 4500, info
+    print("cfl conservative single edge ok", info["max_rate"], info["n_sub"])
 
 
 if __name__ == "__main__":

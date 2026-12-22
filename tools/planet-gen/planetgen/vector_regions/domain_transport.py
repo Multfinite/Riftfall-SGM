@@ -85,10 +85,12 @@ def cfl_substep_count(graph: Any, flux: Any, *, dt_seconds: float = 6.0 * 3600.0
 
     edge_a = np.asarray([e.a for e in g.edges], dtype=np.int64)
     edge_b = np.asarray([e.b for e in g.edges], dtype=np.int64)
-    out_a = np.where(flux_arr > 0.0, flux_arr, 0.0)
-    out_b = np.where(flux_arr < 0.0, -flux_arr, 0.0)
-    outflow = (np.bincount(edge_a, weights=out_a, minlength=n).astype(np.float64)
-               + np.bincount(edge_b, weights=out_b, minlength=n).astype(np.float64))
+    # Conservative CFL: a receiving domain also changes at rate |flux|/area,
+    # so the worst case over in- and outflow must be used (not only outflow,
+    # which underestimates n_sub for small-area receiving domains).
+    mag = np.abs(flux_arr)
+    outflow = (np.bincount(edge_a, weights=mag, minlength=n).astype(np.float64)
+               + np.bincount(edge_b, weights=mag, minlength=n).astype(np.float64))
     rate = outflow / np.maximum(area_arr, _MASS_TINY)
     max_rate = float(np.max(rate)) if n else 0.0
     cfl_macro = max_rate * float(dt_seconds)
