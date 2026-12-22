@@ -29,7 +29,6 @@ OMEGA_RANGE = (0.05, 0.60)
 # взвешена `cos(lat)` и умножена на π/2, поэтому сумма площадей всех плит
 # ровно равна `width × height`. Так доля суши остаётся долей карты, а не
 # искажается сжатием к полюсам.
-AREA_NORMALISATION = math.pi / 2.0
 
 
 @dataclass
@@ -200,7 +199,11 @@ def build_plates(
         lat = math.degrees(math.asin(max(-1.0, min(1.0, z))))
         sites_ll.append((lon, lat))
 
-    cells_vv, _edges_vv = vector_voronoi(sites_ll)
+    # Плоская степенная диаграмма (взвешенный Вороной в lon/lat-чарте):
+    # веса учитываются, топология соседства чистая. Сферическая сборка
+    # (weighted_spherical_cells) реализована, но в живой путь не включена:
+    # точный сферический паритет остаётся открытым риском (UML §7).
+    cells_vv, _edges_vv = vector_voronoi(sites_ll, weights=[2.0 * w for w in weights])
     areas_frac = coverage_cell_areas(cells_vv)
     areas = [areas_frac.get(i, 0.0) * width * height for i in range(plate_count)]
     total_area = sum(areas) or 1.0
@@ -214,8 +217,10 @@ def build_plates(
         ring = list(poly)
         if ring and ring[0] != ring[-1]:
             ring.append(ring[0])
+        # Без modulo: вершина lon=180 должна давать x=360, а не 0 (иначе
+        # кольцо рвётся на шве и ячейки «перекрываются» в тесте покрытия).
         map_poly = [(lon + 180.0, 90.0 - lat) for lon, lat in ring]
-        cells.append([map_poly] if len(map_poly) >= 3 else [])
+        cells.append([map_poly])
 
     outlines = build_vector_coverage(seeds_units, weights, width=width, height=height,
                                     plate_count=plate_count)
@@ -290,40 +295,6 @@ def build_plates(
 
 
 
-def _smooth(points, passes: int = 2):
-    """Сглаживает цепочку: каждая точка тянется к середине соседей."""
-    for _ in range(max(0, passes)):
-        if len(points) < 3:
-            return points
-        smoothed = [points[0]]
-        for index in range(1, len(points) - 1):
-            ax, ay = points[index - 1]
-            bx, by = points[index]
-            cx, cy = points[index + 1]
-            smoothed.append(((ax + 2.0 * bx + cx) / 4.0, (ay + 2.0 * by + cy) / 4.0))
-        smoothed.append(points[-1])
-        points = smoothed
-    return points
-
-
-def _fit_points(points, points_min: int, points_max: int,
-                start_tolerance: float = 0.05):
-    """Подбирает допуск упрощения под целевое число точек."""
-    from . import vector
-
-    tolerance = max(start_tolerance, 1e-4)
-    simplified = vector.simplify(points, tolerance)
-    for _ in range(10):
-        if len(simplified) > points_max:
-            tolerance *= 1.7
-        elif len(simplified) < points_min:
-            tolerance /= 1.7
-        else:
-            break
-        simplified = vector.simplify(points, tolerance)
-    return simplified
-
-
 def _assign_crust_by_area(rng, shares: list[float], land_fraction: float,
                           bonus: float = 0.03) -> list[str]:
     """Континентальная кора набирается по площади до заданной доли.
@@ -376,60 +347,4 @@ def _assign_crust_by_area(rng, shares: list[float], land_fraction: float,
     if "oceanic" not in result:
         result[ordered[-1]] = "oceanic"
     return result
-
-
-def _label_grid(seeds, weights, cols: int, rows: int, radius_deg=None):
-    """РљРѕРјСѓ РїСЂРёРЅР°РґР»РµР¶РёС‚ РєР°Р¶РґР°СЏ РєР»РµС‚РєР°: Р±Р»РёР¶Р°Р№С€Р°СЏ РїР»РёС‚Р° РЅР° СЃС„РµСЂРµ.
-
-    РЎСЂР°РІРЅРµРЅРёРµ РёРґС‘С‚ РїРѕ `dot + w`: С‡РµРј Р±Р»РёР¶Рµ Р·РµСЂРЅРѕ Рё С‡РµРј Р±РѕР»СЊС€Рµ РІРµСЃ, С‚РµРј РјРµРЅСЊС€Рµ
-    РІРµР»РёС‡РёРЅР° `1 в€’ dot в€’ w`. РЁРёСЂРѕС‚Р° вЂ” РїРѕ С†РµРЅС‚СЂСѓ СЃС‚СЂРѕРєРё, РґРѕР»РіРѕС‚Р° вЂ” РїРѕ С†РµРЅС‚СЂСѓ
-    СЃС‚РѕР»Р±С†Р°, РїРѕСЌС‚РѕРјСѓ РїРѕР»СЋСЃРЅС‹Рµ СЃС‚СЂРѕРєРё СЃР¶Р°С‚С‹ РїРѕ РїР»РѕС‰Р°РґРё С‚Р°Рє Р¶Рµ, РєР°Рє РєР°СЂС‚Р°.
-
-    РџРµСЂРµР±РѕСЂ РІСЃРµС… РїР»РёС‚ РІ РєР°Р¶РґРѕР№ РєР»РµС‚РєРµ вЂ” СЌС‚Рѕ 720Г—360Г—114 в‰€ 30 РјР»РЅ РѕРїРµСЂР°С†РёР№ РЅР°
-    РїСЂРѕС…РѕРґ, Р° РїСЂРѕС…РѕРґРѕРІ РЅРµСЃРєРѕР»СЊРєРѕ. РџРѕСЌС‚РѕРјСѓ СЃРЅР°С‡Р°Р»Р° СЃС‚СЂРѕРёС‚СЃСЏ РєР°СЂС‚Р° Р±Р°РєРµС‚РѕРІ:
-    РґР»СЏ РєР°Р¶РґРѕР№ РїР»РёС‚С‹ РїРѕРјРµС‡Р°СЋС‚СЃСЏ Р±Р°РєРµС‚С‹ РІ РїСЂРµРґРµР»Р°С… РµС‘ СЂР°РґРёСѓСЃР°, Рё РєР»РµС‚РєР°
-    РїСЂРѕРІРµСЂСЏРµС‚ С‚РѕР»СЊРєРѕ РїР»РёС‚С‹ СЃРІРѕРµРіРѕ Р±Р°РєРµС‚Р°.
-    """
-    if radius_deg is None:
-        radius_deg = [12.0] * len(seeds)
-
-    bucket_cols = max(8, cols // 20)
-    bucket_rows = max(4, rows // 20)
-    bucket_size = 180.0 / bucket_rows
-    candidates: list[list[int] | None] = [None] * (bucket_cols * bucket_rows)
-    for bj in range(bucket_rows):
-        for bi in range(bucket_cols):
-            centre = _unit_of((bi + 0.5) * 360.0 / bucket_cols,
-                              (bj + 0.5) * 180.0 / bucket_rows, 360.0, 180.0)
-            near = []
-            for index, seed in enumerate(seeds):
-                reach = math.radians(max(radius_deg[index], bucket_size) * 1.6)
-                if _angle(centre, seed) <= reach:
-                    near.append(index)
-            candidates[bj * bucket_cols + bi] = near or None
-
-    labels = [[0] * cols for _ in range(rows)]
-    for j in range(rows):
-        lat = math.radians(90.0 - 180.0 * (j + 0.5) / rows)
-        cos_lat = math.cos(lat)
-        sin_lat = math.sin(lat)
-        bj = min(bucket_rows - 1, int((j + 0.5) * bucket_rows / rows))
-        row = labels[j]
-        for i in range(cols):
-            lon = math.radians(360.0 * (i + 0.5) / cols - 180.0)
-            px = cos_lat * math.cos(lon)
-            py = cos_lat * math.sin(lon)
-            bi = min(bucket_cols - 1, int((i + 0.5) * bucket_cols / cols))
-            near = candidates[bj * bucket_cols + bi]
-            if near is None:
-                near = range(len(seeds))
-            best, best_value = 0, 1e9
-            for index in near:
-                sx, sy, sz = seeds[index]
-                value = 1.0 - (px * sx + py * sy + sin_lat * sz) - weights[index]
-                if value < best_value:
-                    best, best_value = index, value
-            row[i] = best
-    return labels
-
 

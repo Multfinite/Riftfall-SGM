@@ -128,26 +128,35 @@ def main() -> int:
           {int(v) for v in plate_ids} <= {r["plateId"] for r in table}
           and all(r["ageUnit"] == "s" for r in table), f"rows={len(table)}")
 
-    # --- границы (vector-native): vector_features + typed_boundary_geoms ---
+    # --- границы (vector-native): дуги в vector_features ---
     vf_table = layers["static"].get("lithosphere.vector_features", {}).get("data", [])
-    to_table = layers["static"].get("lithosphere.typed_boundary_geoms", {})
-    if isinstance(to_table, dict):
-        to_table = to_table.get("data", [])
-    if not isinstance(to_table, list):
-        to_table = []
-    check("vector_features: непустые записи границ/фаултов",
-          len(vf_table) > 0 or len(to_table) > 0,
-          "vf=%d typed=%d" % (len(vf_table), len(to_table)))
-    all_geoms = vf_table + to_table
     litoforms = set()
-    for r in all_geoms:
+    geom_types = set()
+    for r in vf_table:
         if isinstance(r, dict):
-            prop = r.get("properties") or {}
-            litoforms.add(prop.get("litoform"))
-    check("vector features: есть межплитные дуги",
-          bool(litoforms & {"MidOceanRidge", "ContinentalRift", "SubductionZone",
-                            "Transform", "FractureZone", "Suture"}),
-          "litoforms=%s" % sorted(litoforms))
+            litoforms.add((r.get("properties") or {}).get("litoform"))
+            geom_types.add((r.get("geometry") or {}).get("type"))
+    motion = {"MidOceanRidge", "ContinentalRift", "SubductionZone",
+              "Transform", "FractureZone", "Suture", "IslandArc"}
+    check("vector_features: межплитные дуги присутствуют",
+          len(litoforms & motion) >= 2, "litoforms=%s" % sorted(litoforms))
+    check("vector_features: дуги - LineString/MultiLineString (не маска)",
+          bool(geom_types) and geom_types <= {"LineString", "MultiLineString",
+                                              "Point", "MultiPoint", "Polygon",
+                                              "MultiPolygon"},
+          "geom=%s" % sorted(str(g) for g in geom_types))
+    check("state: сетки границ/фаултов помечены производным кэшем",
+          all(layers["static"].get(k, {}).get("cache") == "derived-regenerable"
+              for k in ("lithosphere.fault_id", "lithosphere.fault_type")
+              if k in layers["static"])
+          and all(layers.get("diagnostic", {}).get(k, {}).get("cache") == "derived-regenerable"
+                  for k in ("lithosphere.boundary_type", "lithosphere.strain_rate")
+                  if k in layers.get("diagnostic", {})),
+          "static=%s" % [k for k in layers["static"] if "boundary" in k or "fault" in k])
+    intraplate = {"Volcano", "SlabEdge", "IslandArc", "TerraneBoundary",
+                  "Ophiolite", "Pluton", "LargeIgneousProvince"}
+    check("vector_features: внутриплитные записи из ETL присутствуют",
+          len(litoforms & intraplate) >= 2, "litoforms=%s" % sorted(litoforms))
 
     # --- бассейны/реки/озёра (hydro.py) ---
     rivers = layers["static"]["hydrosphere.river_network"]["data"]

@@ -549,20 +549,19 @@ def render_svg(state, out_path, *, title="Карты планеты", dt_my=1.0)
                    "empty": None if legend else "нет особенностей с данными"})
     # 4. по панели на каждую особенность
     for name, meta in LITOFORM_TYPES.items():
-        mask = masks[name]
-        cells = sum(sum(r) for r in mask)
+        # D2/M6: панель говорит только о векторных записях; растровая маска
+        # (cells) больше не влияет ни на пустоту, ни на заголовок.
         color = _hsl(sum(ord(ch) for ch in name))
-        # V4 vector-first: прямой рендер векторных записей state, если они есть.
         vec_geoms = vectors_by_name.get(name)
         paths = _vector_geometry_paths(vec_geoms, color) if vec_geoms else []
         arc_only = name in MOTION_ARC_LITOFORMS
-        # D2: no raster fallback. Intraplate features come from vector records.
         if arc_only:
             empty = None if paths else "нет векторной дуги движения"
         else:
-            empty = None if (cells or paths) else notes.get(name, "пусто")
+            empty = None if paths else notes.get(name, "нет векторных записей")
         panels.append({
-            "key": name, "title": f"{name} ({meta.get('role', '')}) — {cells} клеток",
+            "key": name,
+            "title": f"{name} ({meta.get('role', '')}) — {len(vec_geoms or [])} векторных записей",
             "paths": paths,
             "arrows": [], "legend": notes.get(name, ""),
             "empty": empty,

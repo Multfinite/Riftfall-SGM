@@ -578,94 +578,18 @@ def parity_report(*, cols: int = 72, rows: int = 36,
     except Exception as exc:
         report["notes"].append(f"dominance analytic case failed: {type(exc).__name__}: {exc}")
 
-    # ── РАСТРОВАЯ часть: ленивый импорт plates, изолированные синтетические копии ──
-    try:
-        from . import plates  # лениво: только если реально вызываем растр на синтетике
-
-        cols_i, rows_i = int(cols), int(rows)
-        sites_ll, seeds3, weights, radii = _synthetic_equal_two(cols_i, rows_i)
-
-        if not hasattr(plates, "_label_grid"):
-            raise RuntimeError("_label_grid removed (F3); raster parity no longer available")
-        labels = plates._label_grid(seeds3, weights, cols_i, rows_i, list(radii))
-        if not hasattr(plates, "_areas"):
-            raise RuntimeError("_areas removed (F3); raster parity no longer available")
-        areas = plates._areas(labels, 2, width, height)
-        total = sum(areas) or (width * height)
-        rf = [float(a) / float(total) for a in areas]
-
-        # Изолированная ГЛУБОКАЯ копия для мутирующего _rescue_small_plates.
-        if labels is None:
-            labels_copy = None
-            areas_copy = list(areas) if areas else [0.0, 0.0]
-            radii_copy = list(radii)
-        else:
-            labels_copy = [row[:] for row in labels]
-            areas_copy = list(areas)
-            radii_copy = list(radii)
-        areas_after = (plates._rescue_small_plates(
-            labels_copy, seeds3, radii_copy, areas_copy, 2, width, height)
-            if hasattr(plates, "_rescue_small_plates") else list(areas_copy))
-        rescue_mutated = False
-        if labels is not None and labels_copy is not None:
-            rescue_mutated = any(
-                labels_copy[j][i] != labels[j][i]
-                for j in range(rows_i) for i in range(cols_i)
-            )
-
-        report["raster_comparable"] = True
-        report["raster_fractions"]["equal_two"] = [round(x, 6) for x in rf]
-        if vf and len(rf) >= 2 and all(i in vf for i in range(2)):
-            report["max_area_divergence"] = max(
-                abs(vf[i] - rf[i]) for i in range(2))
-            report["area_cases"].append({
-                "case": "equal-two area parity",
-                "vector_fractions": {str(i): round(vf[i], 6) for i in range(2)},
-                "raster_fractions": [round(x, 6) for x in rf],
-                "max_divergence": report["max_area_divergence"],
-            })
-
-        # На равных больших половинах rescue не должен воровать (areas >> want):
-        # это изолированный вызов mutating-функции на копии без мутации боевых.
-        thr_syn = report["threshold"].get("synthetic_grid", {}).get("want_fraction", 1e-3)
-        for pid in range(2):
-            vdec = "keep" if vf.get(pid, 0.0) >= thr_syn else "rescue"
-            raster_action = "rescue-noop" if not rescue_mutated else "rescue-steal"
-            match = (vdec == "keep" and raster_action == "rescue-noop") or \
-                    (vdec == "rescue" and raster_action == "rescue-steal")
-            report["rescue_cases"].append({
-                "case": "equal-two isolated raster rescue on deep copy",
-                "plate_id": pid,
-                "vector_decision": vdec,
-                "raster_action": raster_action,
-                "raster_areas_before": [round(a, 3) for a in areas],
-                "raster_areas_after": [round(float(a), 3) for a in areas_after],
-                "labels_mutated_copy": bool(rescue_mutated),
-                "match": bool(match),
-            })
-            if match:
-                report["decision_matches"] += 1
-            else:
-                report["decision_mismatches"] += 1
-                report["divergent_cases"].append({
-                    "case": f"equal-two rescue decision mismatch plate {pid}",
-                    "vector_decision": vdec,
-                    "raster_action": raster_action,
-                    "status": "measured on isolated synthetic copy; не фейк parity; гейт A6/0x5eed.",
-                })
-
-        report["notes"].append(
-            f"raster synthetic probe OK: comparable=True, equal-two raster fractions="
-            f"{[round(x, 4) for x in rf]}, rescue_mutated_copy={rescue_mutated} "
-            f"(ожидался no-op для больших половин); боевые labels/radii/state не передавались.")
-    except Exception as exc:  # растр изолированно не вызвался — честно, без мока
-        report["raster_comparable"] = False
-        report["raster_comparability_reason"] = f"{type(exc).__name__}: {exc}"
-        report["notes"].append(
-            "растровые функции изолированно не вызвались (требуют иной grid/radii или "
-            "импорт); НЕ форсирую и НЕ мокаю молча: raster_comparable=False. Векторные "
-            "предикаты покрыты аналитическими тестами; точный parity-прогон против реального "
-            "растра — лид-гейт перед A6 (сид 0x5eed, Q:\\Temp).")
+    # ── РАСТРОВАЯ часть: недоступна после удаления grid-хелперов (F3) ──
+    # _label_grid/_areas/_rescue_small_plates удалены из plates.py; честно
+    # сообщаем об этом, не мокая растр и не фейкуя паритет.
+    report["raster_comparable"] = False
+    report["raster_comparability_reason"] = (
+        "raster helpers removed from plates.py (F3: vector-native core); "
+        "raster parity no longer computable")
+    report["notes"].append(
+        "растровые функции _label_grid/_areas/_rescue_small_plates удалены "
+        "вместе с legacy-путём (F3); raster_comparable=False. Векторные "
+        "предикаты покрыты аналитическими тестами; точный parity-прогон "
+        "против растра был лид-гейтом A6 и больше не воспроизводим.")
 
     return report
 

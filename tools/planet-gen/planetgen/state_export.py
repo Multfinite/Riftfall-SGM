@@ -332,8 +332,69 @@ def _plate_geo_inputs(*, plates: Any, labels: Any,
         typed_geoms = {}
     result["typed_boundary_geoms"] = typed_geoms
 
+    # B3/C3: сетки границ/фаултов больше не источник - они выводятся
+    # ОДНОНАПРАВЛЕННО из векторных дуг (typed_boundary_geoms) как явный
+    # регенерируемый кэш с provenance. Растр не порождает вектор.
+    arc_grid = _rasterize_typed_arcs(typed_geoms, ny, nx)
+    if arc_grid is None:
+        arc_grid = np.zeros((ny, nx), dtype=np.uint8)
+    _SPEED_MM_YR = {
+        BOUNDARY_TYPE_NAMES.index("divergent"): 20.0,
+        BOUNDARY_TYPE_NAMES.index("convergent"): 50.0,
+        BOUNDARY_TYPE_NAMES.index("subduction"): 70.0,
+        BOUNDARY_TYPE_NAMES.index("collision"): 45.0,
+        BOUNDARY_TYPE_NAMES.index("transform"): 30.0,
+        BOUNDARY_TYPE_NAMES.index("passive"): 5.0,
+        BOUNDARY_TYPE_NAMES.index("fracture_zone"): 10.0,
+        BOUNDARY_TYPE_NAMES.index("accretionary"): 25.0,
+        BOUNDARY_TYPE_NAMES.index("other"): 10.0,
+    }
+    _FAULT_OF = {
+        BOUNDARY_TYPE_NAMES.index("transform"): FAULT_TYPE_NAMES.index("strike_slip"),
+        BOUNDARY_TYPE_NAMES.index("fracture_zone"): FAULT_TYPE_NAMES.index("transform_fault"),
+        BOUNDARY_TYPE_NAMES.index("subduction"): FAULT_TYPE_NAMES.index("thrust"),
+        BOUNDARY_TYPE_NAMES.index("convergent"): FAULT_TYPE_NAMES.index("thrust"),
+        BOUNDARY_TYPE_NAMES.index("collision"): FAULT_TYPE_NAMES.index("reverse"),
+        BOUNDARY_TYPE_NAMES.index("divergent"): FAULT_TYPE_NAMES.index("normal"),
+    }
+    radius_m = float(getattr(params, "planet_radius_km", 9556.5) or 9556.5) * 1000.0
+    cell_width_m = math.pi * radius_m / max(1, ny)
+    cell_width_km = max(1e-6, cell_width_m / 1000.0)
+    boundary_type_grid = arc_grid
+    strain_rate = np.zeros((ny, nx), dtype=np.float32)
+    fault_density = np.zeros((ny, nx), dtype=np.float32)
+    fault_type = np.zeros((ny, nx), dtype=np.uint8)
+    slip_rate = np.zeros((ny, nx), dtype=np.float32)
+    for code, speed in _SPEED_MM_YR.items():
+        m = arc_grid == code
+        if not m.any():
+            continue
+        strain_rate[m] = speed * 1e-3 / SECONDS_PER_YEAR / cell_width_m
+        fault_density[m] = 1.0 / cell_width_km
+        slip_rate[m] = speed
+        fault_type[m] = _FAULT_OF.get(code, FAULT_TYPE_NAMES.index("other"))
+    fault_id_grid = arc_grid
+    faults_table = []
+    for code in sorted({int(v) for v in arc_grid.flat if v > 0}):
+        same = slip_rate[fault_id_grid == code]
+        faults_table.append({
+            "recordId": f"fault:{code}", "recordSchema": GEO_RECORD_SCHEMA,
+            "type": "fault", "faultId": code,
+            "faultType": FAULT_TYPE_NAMES[int(fault_type[fault_id_grid == code][0])],
+            "boundaryId": 0,
+            "slipRateMmYr": round(float(same[np.argmax(np.abs(same))]), 3) if same.size else 0.0,
+            "derivedFrom": "lithosphere.vector_features",
+            "proxy": True, "source": "derived", "producer": "lithosphere.faults@0.2.0",
+        })
+
     result.update({
         "faults_table": faults_table,
+        "boundary_type": boundary_type_grid,
+        "strain_rate": strain_rate,
+        "fault_density": fault_density,
+        "fault_id": fault_id_grid,
+        "fault_type": fault_type,
+        "fault_slip_rate": slip_rate,
     })
     return result
 
@@ -549,6 +610,68 @@ def _relative_motion_cells(ny: int, nx: int, plate, crust, poles):
     return {"convergent": conv, "divergent": div, "transform": trans}
 
 
+def _rasterize_typed_arcs(typed_geoms, ny: int, nx: int):
+    """Однонаправленный кэш: типизированные векторные дуги -> сетка кодов границ.
+
+    Используется ТОЛЬКО для вывода внутриплитных масок (slab_edge, island_arc,
+    ophiolite, ridge/rift/fracture/suture/subduction линии и т.п.). Сетка не
+    экспортируется в state и не является источником: каноничны векторные дуги
+    (``typed_boundary_geoms``), кэш регенерируем. Код в клетке — максимальный
+    из прошедших дуг (как раньше делала растровая классификация).
+    """
+    if not typed_geoms:
+        return None
+    code_of = {
+        "MidOceanRidge": "divergent", "ContinentalRift": "divergent",
+        "SubductionZone": "subduction", "IslandArc": "convergent",
+        "Suture": "collision", "OrogenicBelt": "collision",
+        "Transform": "transform", "FractureZone": "fracture_zone",
+        "PassiveContinentalBoundary": "passive",
+        "TerraneBoundary": "accretionary", "AseismicRidge": "other",
+    }
+    names = list(BOUNDARY_TYPE_NAMES)
+    grid = np.zeros((ny, nx), dtype=np.uint8)
+
+    def walk(a, b, code):
+        x0 = (a[0] + 180.0) / 360.0 * nx
+        y0 = (90.0 - a[1]) / 180.0 * ny
+        x1 = (b[0] + 180.0) / 360.0 * nx
+        y1 = (90.0 - b[1]) / 180.0 * ny
+        dx = x1 - x0
+        if abs(dx) > nx / 2.0:
+            dx = dx - nx if dx > 0 else dx + nx
+        dy = y1 - y0
+        steps = max(1, int(round(max(abs(dx), abs(dy)) * 2)))
+        for k in range(steps + 1):
+            t = k / steps
+            i = int((x0 + dx * t) % nx)
+            j = max(0, min(ny - 1, int(y0 + dy * t)))
+            if code > grid[j, i]:
+                grid[j, i] = code
+
+    for lito, entry in typed_geoms.items():
+        kind = code_of.get(str(lito))
+        if not kind or kind not in names:
+            continue
+        code = names.index(kind)
+        geom = None
+        if isinstance(entry, dict):
+            # typed_geoms хранит геометрию напрямую ({type, coordinates}) либо
+            # обёрнутой в record с ключом geometry.
+            geom = entry.get("geometry") if "geometry" in entry else entry
+        if not isinstance(geom, dict) or "coordinates" not in geom:
+            continue
+        gtype = geom.get("type")
+        coords = geom.get("coordinates") or []
+        lines = [coords] if gtype == "LineString" else (coords if gtype == "MultiLineString" else [])
+        for line in lines:
+            pts = [(float(pt[0]), float(pt[1])) for pt in line
+                   if isinstance(pt, (list, tuple)) and len(pt) >= 2]
+            for a, b in zip(pts, pts[1:]):
+                walk(a, b, code)
+    return grid
+
+
 def _lithosphere_features(ny: int, nx: int, real: dict, water: Any = None) -> dict:
     """Маски литосферных особенностей (litoform) из геовходов GEN.
 
@@ -568,8 +691,11 @@ def _lithosphere_features(ny: int, nx: int, real: dict, water: Any = None) -> di
     crust = arr("crust_type")
     prov = arr("province_type")
     bound = arr("boundary_type")
-    if bound is None:
-        bound = np.zeros((ny, nx), dtype=np.uint8)
+    if bound is None or not bound.any():
+        # Vector-native: коды границ выводятся из типизированных дуг
+        # (однонаправленный кэш только для масок; дуги каноничны).
+        derived = _rasterize_typed_arcs(real.get("typed_boundary_geoms"), ny, nx)
+        bound = derived if derived is not None else np.zeros((ny, nx), dtype=np.uint8)
     if crust is None:
         crust = np.full((ny, nx), 1, dtype=np.uint8)
     water_a = None
@@ -869,11 +995,13 @@ def build_geology_scaffold(*, ny: int, nx: int, water: Any = None,
                 legend=_geo_legend(BASIN_TYPE_NAMES)),
             "lithosphere.fault_id": _geo_field(
                 kind="mask", units="code", data=g("fault_id", u8_zero), tier="must",
-                producer="lithosphere.faults@0.1.0", legend={"0": "no fault"}),
+                producer="lithosphere.faults@0.2.0", legend={"0": "no fault"},
+                cache="derived-regenerable", derivedFrom="lithosphere.vector_features"),
             "lithosphere.fault_type": _geo_field(
                 kind="mask", units="code", data=g("fault_type", u8_zero), tier="must",
-                producer="lithosphere.faults@0.1.0",
-                legend=_geo_legend(FAULT_TYPE_NAMES)),
+                producer="lithosphere.faults@0.2.0",
+                legend=_geo_legend(FAULT_TYPE_NAMES),
+                cache="derived-regenerable", derivedFrom="lithosphere.vector_features"),
             "hydrosphere.river_mask": _geo_field(
                 kind="mask", units="code", data=g("river_mask", u8_zero), tier="must",
                 producer="hydrosphere.rivers@0.1.0", legend={"0": "no river", "1": "river"}),
@@ -914,7 +1042,8 @@ def build_geology_scaffold(*, ny: int, nx: int, water: Any = None,
                 producer="lithosphere.basins@0.1.0"),
             "lithosphere.fault_slip_rate_mm_yr": _geo_field(
                 kind="scalar", units="mm/year", data=g("fault_slip_rate", f32_zero), tier="must",
-                producer="lithosphere.faults@0.1.0"),
+                producer="lithosphere.faults@0.2.0",
+                cache="derived-regenerable", derivedFrom="lithosphere.vector_features"),
             "energy.heat_flow_wm2": _geo_field(
                 kind="scalar", units="W/m2", data=heat, tier="must",
                 producer="energy.heat_flow@0.1.0"),
@@ -931,14 +1060,17 @@ def build_geology_scaffold(*, ny: int, nx: int, water: Any = None,
         "diagnostic": {
             "lithosphere.boundary_type": _geo_field(
                 kind="mask", units="code", data=g("boundary_type", u8_zero), tier="must",
-                producer="lithosphere.boundaries@0.1.0",
-                legend=_geo_legend(BOUNDARY_TYPE_NAMES)),
+                producer="lithosphere.boundaries@0.2.0",
+                legend=_geo_legend(BOUNDARY_TYPE_NAMES),
+                cache="derived-regenerable", derivedFrom="lithosphere.vector_features"),
             "lithosphere.strain_rate": _geo_field(
                 kind="scalar", units="1/s", data=g("strain_rate", f32_zero), tier="must",
-                producer="lithosphere.boundaries@0.1.0"),
+                producer="lithosphere.boundaries@0.2.0",
+                cache="derived-regenerable", derivedFrom="lithosphere.vector_features"),
             "lithosphere.fault_density": _geo_field(
                 kind="scalar", units="km/km2", data=g("fault_density", f32_zero), tier="must",
-                producer="lithosphere.faults@0.1.0"),
+                producer="lithosphere.faults@0.2.0",
+                cache="derived-regenerable", derivedFrom="lithosphere.vector_features"),
             "lithosphere.seismic_potential": _geo_field(
                 kind="mask", units="code", data=u8_zero, tier="must",
                 producer="lithosphere.seismicity@0.1.0",

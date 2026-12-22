@@ -22,8 +22,7 @@ def _plates(seed=11, count=8):
 
 def test_advance_moves_plates_but_keeps_count():
     plates = _plates()
-    moved = advance_plates(plates, 5.0, grid=GRID, width=WIDTH, height=HEIGHT,
-                           points_range=(12, 40))
+    moved = advance_plates(plates, 5.0, width=WIDTH, height=HEIGHT)
     assert len(moved) == len(plates)
     changed = sum(1 for a, b in zip(plates, moved) if abs(a.seed_point[0] - b.seed_point[0]) > 1e-9
                   or abs(a.seed_point[1] - b.seed_point[1]) > 1e-9)

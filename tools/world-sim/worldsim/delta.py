@@ -124,6 +124,19 @@ def apply_delta(old: Any, delta: dict[str, Any]) -> Any:
     raise ValueError(f"unknown delta op: {op!r}")
 
 
+def _strip_derived_cache(layer_obj: dict[str, Any]) -> dict[str, Any]:
+    """Выкинуть поля с cache='derived-regenerable' (производный кэш не хранится).
+
+    Такие поля (например, диагностические сетки из векторных дуг,
+    worldsim.vector_bridge) регенерируются из канонических векторных таблиц
+    при каждом тике и не являются ни источником, ни объектом хранения.
+    """
+    if not isinstance(layer_obj, dict):
+        return layer_obj
+    return {k: v for k, v in layer_obj.items()
+            if not (isinstance(v, dict) and v.get("cache") == "derived-regenerable")}
+
+
 def make_state_delta(base_state: dict[str, Any], new_state: dict[str, Any], *, base_ref: str) -> dict[str, Any]:
     base_layers = base_state.get("layers", {})
     new_layers = new_state.get("layers", {})
@@ -131,7 +144,9 @@ def make_state_delta(base_state: dict[str, Any], new_state: dict[str, Any], *, b
     # [А] Q1/Q2/Q12: event/history are additive layer classes; record growth is
     # expressed as ordered append changes. Old deltas without these keys stay valid.
     for lname in ("initial", "diagnostic", "static", "event", "history"):
-        d = diff_data(base_layers.get(lname, {}), new_layers.get(lname, {}))
+        base_obj = _strip_derived_cache(base_layers.get(lname, {}))
+        new_obj = _strip_derived_cache(new_layers.get(lname, {}))
+        d = diff_data(base_obj, new_obj)
         if d is not None:
             layer_delta[lname] = d
     meta_d = diff_data(base_state.get("meta", {}), new_state.get("meta", {}))

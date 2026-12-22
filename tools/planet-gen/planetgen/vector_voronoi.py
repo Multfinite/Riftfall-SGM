@@ -19,7 +19,7 @@ sweep-line'ом; рекурсивный divide-and-conquer Вороного да
 from __future__ import annotations
 
 import math
-from typing import Sequence
+from typing import Optional, Sequence
 
 from . import vector as _vector  # нижний слой геометрии (vector.chain); без цикла
 
@@ -57,7 +57,7 @@ def _dedupe_ring(poly: list[Point]) -> list[Point]:
     return out
 
 
-def clip_cell_against(poly: list[Point], p: Point, q: Point):
+def clip_cell_against(poly: list[Point], p: Point, q: Point, weight_diff: float = 0.0):
     """Отсечь выпуклый полигон ячейки p полуплоскостью «ближе к p, чем к q».
 
     Возвращает ``(new_poly, edge)``, где ``edge = (enter, exit)`` — отрезок на
@@ -69,10 +69,10 @@ def clip_cell_against(poly: list[Point], p: Point, q: Point):
     out: list[Point] = []
     crossings: list[Point] = []
     s_prev = poly[-1]
-    f_prev = closer_signed(p, q, s_prev)
+    f_prev = closer_signed(p, q, s_prev) - weight_diff
     in_prev = f_prev >= -_EPS
     for cur in poly:
-        f_cur = closer_signed(p, q, cur)
+        f_cur = closer_signed(p, q, cur) - weight_diff
         in_cur = f_cur >= -_EPS
         if in_cur != in_prev:
             denom = f_prev - f_cur
@@ -93,12 +93,16 @@ def clip_cell_against(poly: list[Point], p: Point, q: Point):
 
 
 def vector_voronoi(sites: Sequence[Point],
-                   domain: tuple[float, float, float, float] = (-180.0, -90.0, 180.0, 90.0)
+                   domain: tuple[float, float, float, float] = (-180.0, -90.0, 180.0, 90.0),
+                   weights: Optional[Sequence[float]] = None,
                    ) -> tuple[dict[int, list[Point]], list[SharedEdge]]:
-    """Построить векторную диаграмму Вороного в ограниченном боксе.
+    """Построить векторную диаграмму Вороного/степенную в ограниченном боксе.
 
     ``domain = (min_lon, min_lat, max_lon, max_lat)``; базовый бокс обходится
-    против часовой стрелки. Возвращает ``(cells, edges)``:
+    против часовой стрелки. ``weights`` (опционально) включает взвешенную
+    (степенную) диаграмму: площадка ``i`` владеет точкой ``x``, если
+    ``|x-s_i|² - w_i`` минимально; границы остаются прямыми (радикальные оси).
+    Возвращает ``(cells, edges)``:
 
     * ``cells[i]`` — замкнутый полигон ячейки площадки ``i`` (список точек);
     * ``edges`` — общие биссекторные рёбра ``(i, j, [a, b])``, каждое ровно один
@@ -107,6 +111,7 @@ def vector_voronoi(sites: Sequence[Point],
     n = len(sites)
     x0, y0, x1, y1 = domain
     base = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]  # CCW
+    w: list[float] = [float(x) for x in weights] if weights is not None else [0.0] * n
 
     cells: dict[int, list[Point]] = {}
     edges: list[SharedEdge] = []
@@ -117,7 +122,7 @@ def vector_voronoi(sites: Sequence[Point],
             if i == j or len(poly) < 3:
                 continue
             q = sites[j]
-            poly, edge = clip_cell_against(poly, p, q)
+            poly, edge = clip_cell_against(poly, p, q, w[j] - w[i])
             # общее ребро канонически излучается стороной с меньшим id,
             # чтобы каждая пара соседей была один раз (вторая сторона даёт
             # ту же геометрию, но с i>j — пропускаем).
@@ -1229,42 +1234,357 @@ def bisector_exists(dn: float, w_i: float = 0.0, w_j: float = 0.0) -> bool:
     return abs(w_j - w_i) <= dn * (1.0 + _A4_DOM_EPS)
 
 
+
+# ───────────────── сферическая сборка покрытия (отсечение полушариями) ─────────────────
+# Точный взвешенный сферический Вороной без сетки: ячейка i = пересечение
+# шапок dot(s_i - s_j, r) >= w_j - w_i на сфере. Кольцо хранится как вершины +
+# плоскость каждого ребра (n, c): ребро k лежит на круге dot(n_k, r) = c_k,
+# внутренность всегда dot(n_k, r) >= c_k (инвариант поддерживается отсечением).
+# Никакой растеризации: только аналитические круги, сэмплированные по углу.
+
+_SPH_TOL = 1e-9
+_ARC_STEP_DEG = 2.0
+_BASE_ARC_STEPS = 192
+
+
+def _ll_unit(lon_deg: float, lat_deg: float):
+    lo, la = math.radians(lon_deg), math.radians(lat_deg)
+    return (math.cos(la) * math.cos(lo), math.cos(la) * math.sin(lo), math.sin(la))
+
+
+def _unit_ll(r):
+    lon = math.degrees(math.atan2(r[1], r[0]))
+    lat = math.degrees(math.asin(max(-1.0, min(1.0, r[2]))))
+    return lon, lat
+
+
+def _norm3(v):
+    n = math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
+    return (v[0] / n, v[1] / n, v[2] / n) if n > 1e-15 else (0.0, 0.0, 0.0)
+
+
+def _circle_basis(n, c):
+    """Базис круга dot(n,r)=c: (u, v, alpha), r(θ)=cos(α)n+sin(α)(u cosθ+v sinθ)."""
+    c = max(-1.0, min(1.0, c))
+    alpha = math.acos(c)
+    helper = (0.0, 0.0, 1.0) if abs(n[2]) < 0.9 else (1.0, 0.0, 0.0)
+    u = _norm3((helper[1] * n[2] - helper[2] * n[1],
+                helper[2] * n[0] - helper[0] * n[2],
+                helper[0] * n[1] - helper[1] * n[0]))
+    v = (n[1] * u[2] - n[2] * u[1], n[2] * u[0] - n[0] * u[2], n[0] * u[1] - n[1] * u[0])
+    return u, v, alpha
+
+
+def _circle_point(n, c, u, v, alpha, theta):
+    ca, sa = math.cos(alpha), math.sin(alpha)
+    return (ca * n[0] + sa * (u[0] * math.cos(theta) + v[0] * math.sin(theta)),
+            ca * n[1] + sa * (u[1] * math.cos(theta) + v[1] * math.sin(theta)),
+            ca * n[2] + sa * (u[2] * math.cos(theta) + v[2] * math.sin(theta)))
+
+
+def _plane_intersection(pl1, pl2):
+    """Две точки пересечения кругов dot(n1,r)=c1 и dot(n2,r)=c2 на сфере."""
+    n1, c1 = pl1
+    n2, c2 = pl2
+    cr = (n1[1] * n2[2] - n1[2] * n2[1],
+          n1[2] * n2[0] - n1[0] * n2[2],
+          n1[0] * n2[1] - n1[1] * n2[0])
+    crn = math.sqrt(cr[0] * cr[0] + cr[1] * cr[1] + cr[2] * cr[2])
+    if crn < 1e-12:
+        return []
+    cr = (cr[0] / crn, cr[1] / crn, cr[2] / crn)
+    dd = n1[0] * n2[0] + n1[1] * n2[1] + n1[2] * n2[2]
+    denom = 1.0 - dd * dd
+    if abs(denom) < 1e-12:
+        return []
+    a = (c1 - c2 * dd) / denom
+    b = (c2 - c1 * dd) / denom
+    base = (a * n1[0] + b * n2[0], a * n1[1] + b * n2[1], a * n1[2] + b * n2[2])
+    h2 = 1.0 - (base[0] ** 2 + base[1] ** 2 + base[2] ** 2)
+    if h2 < -1e-9:
+        return []
+    h = math.sqrt(max(0.0, h2))
+    return [_norm3((base[0] + h * cr[0], base[1] + h * cr[1], base[2] + h * cr[2])),
+            _norm3((base[0] - h * cr[0], base[1] - h * cr[1], base[2] - h * cr[2]))]
+
+
+def _ang3(a, b):
+    d = max(-1.0, min(1.0, a[0] * b[0] + a[1] * b[1] + a[2] * b[2]))
+    return math.acos(d)
+
+
+def _arc_samples(pl, a, b, step_deg=_ARC_STEP_DEG):
+    """Точки дуги круга ``pl`` от ``a`` до ``b`` (без концов), кратчайшая дуга."""
+    n, c = pl
+    u, v, alpha = _circle_basis(n, c)
+    ta = math.atan2(sum(x * y for x, y in zip(a, v)), sum(x * y for x, y in zip(a, u)))
+    tb = math.atan2(sum(x * y for x, y in zip(b, v)), sum(x * y for x, y in zip(b, u)))
+    delta = (tb - ta) % (2.0 * math.pi)
+    if delta > math.pi:
+        delta -= 2.0 * math.pi
+    steps = max(1, int(abs(math.degrees(delta)) / step_deg))
+    return [_circle_point(n, c, u, v, alpha, ta + delta * (q / steps))
+            for q in range(1, steps)]
+
+
+def _point_in_ring(pt, poly) -> bool:
+    """Even-odd попадание точки lon/lat в кольцо (последняя вершина = первой)."""
+    x, y = pt
+    inside = False
+    n = len(poly)
+    j = n - 1
+    for i in range(n):
+        xi, yi = poly[i]
+        xj, yj = poly[j]
+        if (yi > y) != (yj > y):
+            xc = (xj - xi) * (y - yi) / (yj - yi) + xi
+            if x < xc:
+                inside = not inside
+        j = i
+    return inside
+
+
+def _loop_ok(planes, point) -> bool:
+    return all(point[0] * n[0] + point[1] * n[1] + point[2] * n[2] >= c - 1e-7
+               for n, c in planes)
+
+
+def _clip_loop(pts, planes, clip):
+    """Отсечь выпуклое сферическое кольцо полушарием ``clip``: (pts, planes, arcs)."""
+    m, d = clip
+    cnt = len(pts)
+    f = [pt[0] * m[0] + pt[1] * m[1] + pt[2] * m[2] - d for pt in pts]
+    inside = [x >= -_SPH_TOL for x in f]
+    out_pts, out_planes, arcs = [], [], []
+    crossings = []  # (index в out_pts, точка, входит ли)
+    for k in range(cnt):
+        nxt = (k + 1) % cnt
+        cur_pt, nxt_pt = pts[k], pts[nxt]
+        cur_in, nxt_in = inside[k], inside[nxt]
+        if cur_in and nxt_in:
+            out_pts.append(cur_pt)
+            out_planes.append(planes[k])
+        elif cur_in and not nxt_in:
+            cand = _plane_intersection(planes[k], clip)
+            on = min(cand, key=lambda q: abs(_ang3(cur_pt, q) + _ang3(q, nxt_pt) - _ang3(cur_pt, nxt_pt))) if cand else None
+            out_pts.append(cur_pt)
+            out_planes.append(planes[k])
+            if on is not None:
+                out_pts.append(on)
+                # ребро от выхода идёт по кругу отсечения до следующего входа
+                out_planes.append(clip)
+                crossings.append((len(out_pts) - 1, on, False))
+        elif not cur_in and nxt_in:
+            cand = _plane_intersection(planes[k], clip)
+            on = min(cand, key=lambda q: abs(_ang3(cur_pt, q) + _ang3(q, nxt_pt) - _ang3(cur_pt, nxt_pt))) if cand else None
+            if on is not None:
+                out_pts.append(on)
+                # ребро от входа к cur лежит на исходном ребре k
+                out_planes.append(planes[k])
+                crossings.append((len(out_pts) - 1, on, True))
+    # Заполнить арки на плоскости отсечения между выходом и следующим входом.
+    if len(crossings) >= 2:
+        for idx, (pos, pt, entering) in enumerate(crossings):
+            if entering:
+                continue
+            nxt = crossings[(idx + 1) % len(crossings)]
+            if not nxt[2]:
+                continue
+            arc = _arc_samples(clip, pt, nxt[1])
+            if arc and not _loop_ok(planes, arc[len(arc) // 2]):
+                arc = list(reversed(_arc_samples(clip, nxt[1], pt)))
+            insert_at = nxt[0]
+            out_pts[insert_at:insert_at] = arc
+            out_planes[insert_at:insert_at] = [clip] * len(arc)
+            arcs.append((pts and [pt] + arc + [nxt[1]]))
+            # пересчитать позиции crossings после вставки
+            shift = len(arc)
+            for q in range(idx + 1, len(crossings)):
+                crossings[q] = (crossings[q][0] + shift, crossings[q][1], crossings[q][2])
+    return out_pts, out_planes, arcs
+
+
+def _cell_of(i, sites_units, weights):
+    """Ячейка площадки i: (ring, arcs, whole). ring пуст при доминировании."""
+    si = sites_units[i]
+    cons = []
+    for j in range(len(sites_units)):
+        if i == j:
+            continue
+        sj = sites_units[j]
+        d = (si[0] - sj[0], si[1] - sj[1], si[2] - sj[2])
+        dn = math.sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2])
+        if dn < 1e-12:
+            continue
+        n = (d[0] / dn, d[1] / dn, d[2] / dn)
+        cc = (weights[j] - weights[i]) / dn
+        if cc >= 1.0 - 1e-12:
+            return [], [], False  # полностью задавлена
+        if cc <= -1.0 + 1e-12:
+            continue
+        cons.append(((n, cc), j))
+    if not cons:
+        return [], [], True  # вся сфера
+    (n0, c0), j0 = cons[0]
+    u, v, alpha = _circle_basis(n0, c0)
+    pts = [_circle_point(n0, c0, u, v, alpha, 2.0 * math.pi * k / _BASE_ARC_STEPS)
+           for k in range(_BASE_ARC_STEPS)]
+    planes = [(n0, c0)] * len(pts)
+    arcs = [(min(i, j0), max(i, j0),
+             [_circle_point(n0, c0, u, v, alpha, 2.0 * math.pi * k / 48)
+              for k in range(49)])]
+    for clip, j in cons[1:]:
+        pts, planes, new_arcs = _clip_loop(pts, planes, clip)
+        if not pts:
+            return [], [], False
+        if i < j:
+            for arc in new_arcs:
+                if arc and len(arc) >= 2:
+                    arcs.append((i, j, arc))
+    dense = []
+    cnt = len(pts)
+    for k in range(cnt):
+        a = pts[k]
+        b = pts[(k + 1) % cnt]
+        dense.append(a)
+        dense.extend(_arc_samples(planes[k], a, b))
+    ring = []
+    prev_lon = None
+    for r in dense:
+        lon, lat = _unit_ll(r)
+        if prev_lon is not None:
+            while lon - prev_lon > 180.0:
+                lon -= 360.0
+            while lon - prev_lon < -180.0:
+                lon += 360.0
+        ring.append((lon, lat))
+        prev_lon = lon
+    if ring and (abs(ring[0][0] - ring[-1][0]) > 1e-9 or abs(ring[0][1] - ring[-1][1]) > 1e-9):
+        ring.append(ring[0])
+    if len(ring) < 4:
+        return [], arcs, False
+    # Определить, какая сторона кольца — ячейка: точка seed_i почти всегда внутри.
+    si_lon, si_lat = _unit_ll(si)
+    ring_lons = [pt[0] for pt in ring]
+    shift = 360.0 * round((sum(ring_lons) / len(ring_lons) - si_lon) / 360.0)
+    probe = (si_lon + shift, si_lat)
+    if _point_in_ring(probe, ring):
+        return ring, arcs, False
+    # Ячейка — дополнение (крышка больше полушария): рендер-кольцо = бокс минус дырка.
+    box = [(-180.0 + shift, -90.0), (180.0 + shift, -90.0),
+           (180.0 + shift, 90.0), (-180.0 + shift, 90.0)]
+    corner = min(box, key=lambda c: (c[0] - ring[0][0]) ** 2 + (c[1] - ring[0][1]) ** 2)
+    idx = box.index(corner)
+    hole = ring[:-1] if ring[0] == ring[-1] else list(ring)
+    bridged = hole + [hole[0], corner] + box[idx:] + box[:idx] + [corner, hole[0]]
+    return bridged, arcs, False
+
+
+def ring_covers_seed(ring, seed_unit) -> bool:
+    """True, если кольцо ``ring`` содержит направление ``seed_unit`` (even-odd).
+
+    Для ячеек больше полушария кольцо хранится как бокс минус дырка: точка
+    внутри дырки (т.е. само «малое» кольцо) даёт False. Помогает понять,
+    представляет кольцо ячейку напрямую или через дополнение.
+    """
+    if not ring:
+        return False
+    lon, lat = _unit_ll(seed_unit)
+    ring_lons = [pt[0] for pt in ring]
+    shift = 360.0 * round((sum(ring_lons) / len(ring_lons) - lon) / 360.0)
+    return _point_in_ring((lon + shift, lat), ring)
+
+
+def coverage_areas_with_complement(cells, sites_units, whole=None) -> dict[int, float]:
+    """Доли сферы по кольцам с учётом дополнений: ``dict[id -> fraction]``, сумма 1.
+
+    Кольца из :func:`weighted_spherical_cells` для ячеек больше полушария
+    хранятся как «бокс минус дырка», и наивный телесный угол даёт площадь
+    дырки. Если кольцо не покрывает собственный seed, берётся дополнение
+    ``1 - measured``; остаток (если дополнений несколько) раздаётся поровну
+    между ними. ``whole`` (ячейки на всю сферу) получают остаток целиком,
+    когда они единственные.
+    """
+    measured = coverage_cell_areas(cells)
+    total = sum(measured.values())
+    fractions = {int(k): float(v) for k, v in measured.items()}
+    complement = []
+    whole = set(whole or ())
+    for i, ring in (cells.items() if isinstance(cells, dict) else enumerate(cells)):
+        i = int(i)
+        if not ring:
+            if i in whole:
+                fractions[i] = 1.0
+            continue
+        seed = sites_units[i] if i < len(sites_units) else None
+        if seed is not None and not ring_covers_seed(ring, seed):
+            complement.append(i)
+    if complement:
+        deficit = max(0.0, 1.0 - total)
+        share = deficit / len(complement)
+        for i in complement:
+            fractions[i] = share
+    elif whole and len(whole) == 1 and total < 1.0 - 1e-9:
+        fractions[next(iter(whole))] = 1.0 - total
+    return fractions
+
+
+def weighted_spherical_cells(sites_units, weights, *, only=None):
+    """Точные взвешенные сферические ячейки Вороного отсечением шапками.
+
+    ``sites_units`` — единичные векторы, ``weights`` — веса ``w`` в метрике
+    ``dot(seed, r) + w``. ``only`` ограничивает расчёт одной площадкой (для
+    локального rescue без пересчёта всех ячеек). Возвращает
+    ``(cells, arcs, whole_sphere)``: ``cells[i]`` — замкнутое lon/lat кольцо
+    (развёрнутое по шву; пусто, если площадка задавлена). Для ячеек больше
+    полушария кольцо дополняется границей бокса (even-odd: бокс минус дырка),
+    поэтому площадь такого кольца нельзя мерить наивно — см. ``cell_is_whole``
+    и ``_point_in_ring``; ``arcs`` — общие дуги ``(i, j, [pts])``
+    (каноническая пара ``i < j``), ``whole_sphere`` — id с ячейкой на всю сферу.
+    """
+    indices = [only] if only is not None else range(len(sites_units))
+    cells: dict[int, list] = {}
+    arcs: list = []
+    whole: set[int] = set()
+    for i in indices:
+        ring, cell_arcs, is_whole = _cell_of(i, sites_units, weights)
+        cells[i] = ring
+        arcs.extend(cell_arcs)
+        if is_whole:
+            whole.add(i)
+    return cells, arcs, whole
+
 def build_vector_coverage(seeds_units, weights, width=360.0, height=180.0,
                          plate_count=None, points_range=(24, 160),
                          cap_radius_deg=6.0, polar_plates="random",
                          cap_min_plates=2, cap_crust=None):
-    """Построить контуры плит из чистого векторного покрытия (planar Voronoi + Chaikin).
+    """Построить контуры плит из векторного покрытия (planar power diagram + Chaikin).
 
     Векторная замена ``trace_outlines``: контуры плит строятся из общих
     рёбер planar ``vector_voronoi`` (чистые полигоны, диагональные рёбра,
-    без растровых меток), а не маршевыми квадратами по label-сетке.
-    Рёбра planar Voronoi — диагональные (не 90°) и сшиваются через
-    ``vector.chain``; каждая ячейка — замкнутый полигон (после замыкания).
-    Применяется Чайкин (2 итерации) для скругления углов. Сферические
-    веса/радиусы/полярные шапки НЕ учитываются (равновесная planar Voronoi);
-    это промежуточная векторная замена, а не полная vector-native тектоника
-    (A7).
+    без растровых меток). Веса площадок учитываются как степенная диаграмма
+    (W = 2w; локальная эквивалентность сферической метрике ``dot(seed,r)+w``),
+    поэтому плиты с большим радиусом получают большие ячейки. Рёбра
+    диагональные (не 90°) и сшиваются через ``vector.chain``; каждая ячейка
+    замыкается, затем Чайкин (2 итерации) скругляет углы.
 
     Параметры:
       seeds_units — список единичных векторов (x,y,z), по одному на плиту.
-      weights — веса площадок (не используются, зарезервировано).
+      weights — веса площадок в метрике ``dot(seed, r) + w``.
       width/height — размер карты в градусах (по умолчанию 360×180).
       plate_count — число плит (если None, берётся len(seeds_units)).
 
     Возвращает: list of list of pieces, каждая piece — список (x_map, y_map)
-    в map-координатах [0,width]×[0,height], совместимо с ``Plate.outline``
-    из ``trace_outlines``.
+    в map-координатах [0,width]×[0,height], совместимо с ``Plate.outline``.
 
     Ограничения (честно):
-      - Равновесная planar Voronoi: все площадки равного веса, плоская
-        метрика lon/lat. Реальные плиты — взвешенные сферические Вороной
-        (dot + weight, полярные шапки, rescue). Planar даёт другие контуры
-        (равномерные ячейки), но они векторные и диагональные (не 90°).
-      - Полярные шапки и изолированные площадки получают круговой контур.
-      - Площади/ячейки/rescue НЕ пересчитываются — остаются растровые
-        (A4/A5/A6 интеграция).
-      - Это промежуточная векторная замена outline, не полная vector-native
-        тектоника (A7).
+      - Плоская метрика lon/lat со степенными весами (W=2w): топология
+        соседства приближает сферический взвешенный Вороной, но границы -
+        прямые в чарте, а не малые круги; у полюсов возможны искажения.
+        Сферическая сборка (``weighted_spherical_cells``) существует как
+        отдельное ядро, но в живой путь не включена: точный паритет остаётся
+        открытым риском (UML §7).
+      - Rescue малых плит здесь не выполняется (делается в ``build_plates``).
     """
     import math
 
@@ -1274,41 +1594,26 @@ def build_vector_coverage(seeds_units, weights, width=360.0, height=180.0,
     if n == 0:
         return []
 
-    # seeds_units -> (lon, lat) градусы
     sites = []
-    for su in seeds_units:
+    for su in seeds_units[:n]:
         x, y, z = su
         lon = math.degrees(math.atan2(y, x))
         lat = math.degrees(math.asin(max(-1.0, min(1.0, z))))
         sites.append((lon, lat))
 
-    # 1. Planar vector Voronoi (чистый вектор, без растра).
-    cells, edges = vector_voronoi(sites)
+    power_weights = [2.0 * float(w) for w in weights[:n]] if weights is not None else None
+    cells, _edges = vector_voronoi(sites, weights=power_weights)
 
-    # 2. Для каждой площадки: ячейка -> замкнутое кольцо в map-координатах.
     outlines = []
     for i in range(n):
         poly = cells.get(i, [])
         if not poly or len(poly) < 3:
-            # Изолированная площадка (шапка, доминант): круговой контур.
-            lon, lat = sites[i]
-            radius = 6.0
-            ring = []
-            for t in range(0, 360, 11.25):
-                tr = math.radians(t)
-                ring.append((lon + radius * math.cos(tr), lat + radius * math.sin(tr)))
-            if ring and ring[0] != ring[-1]:
-                ring.append(ring[0])
-            map_ring = [((lon + 180.0) % 360.0, 90.0 - lat) for lon, lat in ring]
-            outlines.append([map_ring] if len(map_ring) >= 4 else [])
+            outlines.append([])
             continue
-
-        # Замкнуть кольцо, если не замкнуто.
         ring = list(poly)
-        if ring and ring[0] != ring[-1]:
+        if ring[0] != ring[-1]:
             ring.append(ring[0])
-
-        # Сглаживание Чайкиным (2 итерации, замкнутое кольцо).
+        # Чайкин (2 итерации) для скругления углов.
         if len(ring) >= 4:
             closed = ring[0] == ring[-1]
             pts = ring[:-1] if closed else list(ring)
@@ -1318,37 +1623,43 @@ def build_vector_coverage(seeds_units, weights, width=360.0, height=180.0,
                 for k in range(nn):
                     p0 = pts[k]
                     p1 = pts[(k + 1) % nn]
-                    q = (p0[0] + (p1[0] - p0[0]) * 0.25,
-                         p0[1] + (p1[1] - p0[1]) * 0.25)
-                    r = (p0[0] + (p1[0] - p0[0]) * 0.75,
-                         p0[1] + (p1[1] - p0[1]) * 0.75)
+                    q = (p0[0] + (p1[0] - p0[0]) * 0.25, p0[1] + (p1[1] - p0[1]) * 0.25)
+                    r = (p0[0] + (p1[0] - p0[0]) * 0.75, p0[1] + (p1[1] - p0[1]) * 0.75)
                     new_pts.append(q)
                     new_pts.append(r)
                 pts = new_pts
             if closed:
                 pts.append(pts[0])
             ring = pts
-
-        # Перевод в map-координаты [0,width]×[0,height].
         map_ring = [((lon + 180.0) % 360.0, 90.0 - lat) for lon, lat in ring]
-        if len(map_ring) < 4:
-            # Fallback: круговой контур.
-            lon, lat = sites[i]
-            radius = 6.0
-            ring = []
-            for t in range(0, 360, 11.25):
-                tr = math.radians(t)
-                ring.append((lon + radius * math.cos(tr), lat + radius * math.sin(tr)))
-            if ring and ring[0] != ring[-1]:
-                ring.append(ring[0])
-            map_ring = [((lon + 180.0) % 360.0, 90.0 - lat) for lon, lat in ring]
-            if len(map_ring) >= 4:
-                outlines.append([map_ring])
-            else:
-                outlines.append([])
-        else:
-            outlines.append([map_ring])
-
+        # Разрезать по шву, чтобы куски не перелетали через карту.
+        pieces = []
+        cur = [map_ring[0]]
+        for a, b in zip(map_ring, map_ring[1:]):
+            dx = b[0] - a[0]
+            on_seam = (min(abs(a[0]), abs(a[0] - 360.0)) < 1e-6
+                       or min(abs(b[0]), abs(b[0] - 360.0)) < 1e-6)
+            if on_seam:
+                dx = 0.0
+            if dx > 180.0:
+                t = (0.0 - a[0]) / (b[0] - 360.0 - a[0])
+                y0 = a[1] + t * (b[1] - a[1])
+                cur.append((0.0, y0))
+                pieces.append(cur)
+                cur = [(360.0, y0)]
+            elif dx < -180.0:
+                t = (360.0 - a[0]) / (b[0] + 360.0 - a[0])
+                y0 = a[1] + t * (b[1] - a[1])
+                cur.append((360.0, y0))
+                pieces.append(cur)
+                cur = [(0.0, y0)]
+            cur.append(b)
+        pieces.append(cur)
+        good = []
+        for piece in pieces:
+            if len(piece) >= 3:
+                if piece[0] != piece[-1]:
+                    piece = piece + [piece[0]]
+                good.append(piece)
+        outlines.append(good)
     return outlines
-
-

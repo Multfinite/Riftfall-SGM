@@ -1,12 +1,12 @@
-"""РўРµРєС‚РѕРЅРёРєР° РІРѕ РІСЂРµРјРµРЅРё: С€Р°РіРё РґРІРёР¶РµРЅРёСЏ РїР»РёС‚ РІРїРµСЂС‘Рґ Рё РІРѕР·РѕР±РЅРѕРІР»РµРЅРёРµ СЃ РјРѕРјРµРЅС‚Р°.
+"""Тектоника во времени: шаги движения плит вперёд и возобновление с момента.
 
-РџР»РёС‚Р° РґРІРёР¶РµС‚СЃСЏ РїРѕ РјРѕРґРµР»Рё Р­Р№Р»РµСЂР°: РїРѕРІРѕСЂРѕС‚ РІРѕРєСЂСѓРі СЃРІРѕРµРіРѕ РїРѕР»СЋСЃР° РЅР° `omegaВ·dt`.
-РћРґРёРЅ С€Р°Рі СЃРёРјСѓР»СЏС†РёРё = РїРѕРІРµСЂРЅСѓС‚СЊ Р·С‘СЂРЅР° РІСЃРµС… РїР»РёС‚, РїРµСЂРµСЃС‡РёС‚Р°С‚СЊ РєР°СЂС‚Сѓ РјРµС‚РѕРє Рё
-РєРѕРЅС‚СѓСЂС‹, СЃРѕС…СЂР°РЅРёС‚СЊ СЃРЅРёРјРѕРє `riftfall.tectonics-step/1` СЃ РјРѕРјРµРЅС‚РѕРј `t_my`.
-Р’РѕР·РѕР±РЅРѕРІР»РµРЅРёРµ С‡РёС‚Р°РµС‚ РїРѕСЃР»РµРґРЅРёР№ СЃРЅРёРјРѕРє РёР· РєР°С‚Р°Р»РѕРіР° Рё РїСЂРѕРґРѕР»Р¶Р°РµС‚ СЃ РЅРµРіРѕ.
+Плита движется по модели Эйлера: поворот вокруг своего полюса на `omega·dt`.
+Один шаг симуляции = повернуть зёрна всех плит, пересчитать карту меток и
+контуры, сохранить снимок `riftfall.tectonics-step/1` с моментом `t_my`.
+Возобновление читает последний снимок из каталога и продолжает с него.
 
-Р’ РєРѕРЅС†Рµ (РїРѕ Р¶РµР»Р°РЅРёСЋ) СЌРєСЃРїРѕСЂС‚РёСЂСѓРµС‚СЃСЏ СЂРµСЃСѓСЂСЃ `planet.plate-history/1`
-(manifest + РєР°РґСЂС‹) вЂ” РµРіРѕ С‡РёС‚Р°РµС‚ СЃРёРјСѓР»СЏС†РёСЏ РєР°Рє РІРЅРµС€РЅСЋСЋ РёСЃС‚РѕСЂРёСЋ РїР»РёС‚.
+В конце (по желанию) экспортируется ресурс `planet.plate-history/1`
+(manifest + кадры) — его читает симуляция как внешнюю историю плит.
 """
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ SECONDS_PER_YEAR = 31_557_600.0
 
 
 def _rotate(v, axis, angle):
-    """Р¤РѕСЂРјСѓР»Р° Р РѕРґСЂРёРіР°: РїРѕРІРѕСЂРѕС‚ РІРµРєС‚РѕСЂР° РІРѕРєСЂСѓРі РѕСЃРё РЅР° СѓРіРѕР» (СЂР°РґРёР°РЅС‹)."""
+    """Формула Родрига: поворот вектора вокруг оси на угол (радианы)."""
     ax, ay, az = axis
     cross = (ay * v[2] - az * v[1], az * v[0] - ax * v[2], ax * v[1] - ay * v[0])
     dot = ax * v[0] + ay * v[1] + az * v[2]
@@ -34,14 +34,12 @@ def _rotate(v, axis, angle):
             v[2] * c + cross[2] * s + az * dot * (1 - c))
 
 
-def advance_plates(plates: list[Plate], dt_my: float, *, grid=(720, 360),
-                   width: float = 360.0, height: float = 180.0,
-                   points_range: tuple[int, int] = (24, 160),
-                                  labels_out: list | None = None) -> list[Plate]:
-    """РЎРґРІРёРЅСѓС‚СЊ РІСЃРµ РїР»РёС‚С‹ РЅР° `dt_my` РјР»РЅ Р»РµС‚ Рё РїРµСЂРµСЃС‡РёС‚Р°С‚СЊ РёС… РіРµРѕРјРµС‚СЂРёСЋ.
+def advance_plates(plates: list[Plate], dt_my: float, *,
+                   width: float = 360.0, height: float = 180.0) -> list[Plate]:
+    """Сдвинуть все плиты на `dt_my` млн лет и пересчитать их геометрию.
 
-    Р•СЃР»Рё РїРµСЂРµРґР°РЅ `labels_out`, РІ РЅРµРіРѕ РєРѕРїРёСЂСѓРµС‚СЃСЏ РєР°СЂС‚Р° РјРµС‚РѕРє С€Р°РіР° вЂ”
-    РѕРЅР° РЅСѓР¶РЅР° РєР»Р°СЃСЃРёС„РёРєР°С‚РѕСЂСѓ РіСЂР°РЅРёС†.
+    Если передан `labels_out`, в него копируется карта меток шага —
+    она нужна классификатору границ.
     """
     count = len(plates)
     seeds = []
@@ -55,14 +53,20 @@ def advance_plates(plates: list[Plate], dt_my: float, *, grid=(720, 360),
 
     weights = [plate.weight for plate in plates]
     radii = [plate.radius_deg for plate in plates]
-    from .vector_voronoi import vector_voronoi, build_vector_coverage, coverage_cell_areas
+    from .vector_voronoi import (build_vector_coverage, coverage_cell_areas,
+                                 vector_voronoi)
     sites_ll = []
     for su in seeds:
         x, y, z = su
         lon = math.degrees(math.atan2(y, x))
         lat = math.degrees(math.asin(max(-1.0, min(1.0, z))))
         sites_ll.append((lon, lat))
-    cells_vv, _edges_vv = vector_voronoi(sites_ll)
+    sites_ll = []
+    for su in seeds:
+        x, y, z = su
+        sites_ll.append((math.degrees(math.atan2(y, x)),
+                         math.degrees(math.asin(max(-1.0, min(1.0, z))))))
+    cells_vv, _edges_vv = vector_voronoi(sites_ll, weights=[2.0 * w for w in weights])
     areas_frac = coverage_cell_areas(cells_vv)
     areas = [areas_frac.get(i, 0.0) * width * height for i in range(count)]
     cells = []
@@ -71,15 +75,11 @@ def advance_plates(plates: list[Plate], dt_my: float, *, grid=(720, 360),
         if not poly:
             cells.append([])
             continue
-        ring = list(poly)
-        if ring and ring[0] != ring[-1]:
-            ring.append(ring[0])
-        map_poly = [(lon + 180.0, 90.0 - lat) for lon, lat in ring]
+        # Без modulo: lon=180 -> x=360, иначе кольцо рвётся на шве.
+        map_poly = [(lon + 180.0, 90.0 - lat) for lon, lat in poly]
         cells.append([map_poly] if len(map_poly) >= 3 else [])
     outlines = build_vector_coverage(seeds, weights, width=width, height=height,
                                     plate_count=count)
-    if labels_out is not None:
-        labels_out.extend([[] for _ in range(count)])
 
     out = []
     for index, plate in enumerate(plates):
@@ -93,28 +93,117 @@ def advance_plates(plates: list[Plate], dt_my: float, *, grid=(720, 360),
     return out
 
 
-def _labels_of(plates: list[Plate], grid, width: float, height: float):
-    """Карта меток текущего положения плит (для снимка t0)."""
-    from .plates import _label_grid
-    seeds = [_unit_of(x, y, width, height) for x, y in (p.seed_point for p in plates)]
-    weights = [p.weight for p in plates]
-    radii = [p.radius_deg for p in plates]
-    return _label_grid(seeds, weights, grid[0], grid[1], radii)
+def classify_boundaries_vector(plates: list[Plate], *, width: float = 360.0,
+                               height: float = 180.0,
+                               grid=(720, 360)) -> list[dict]:
+    """Типы границ из ВЕКТОРНЫХ общих рёбер покрытия (без карты меток).
+
+    Каждое общее ребро planar Voronoi ``(i, j, [a, b])`` принадлежит паре
+    соседних плит. Для пары суммируется угловая длина рёбер; средняя точка
+    (на сфере) даёт нормаль/касательную относительной скорости Эйлера, как в
+    :func:`classify_boundaries`. Площадь границы = длина (град) × ширина пояса
+    (``height/rows``, эквивалент растровой ячейки), поэтому бюджет коры
+    сохраняет прежнюю единицу deg².
+    """
+    from .vector_voronoi import vector_voronoi
+
+    rows = int(grid[1]) if grid else 360
+    belt_deg = float(height) / max(1, rows)
+    sites = [((x / width) * 360.0 - 180.0, 90.0 - (y / height) * 180.0)
+             for x, y in (p.seed_point for p in plates)]
+    _cells, edges = vector_voronoi(sites)
+
+    def ang_between(a, b):
+        va = _unit_of(a[0] + 180.0, 90.0 - a[1], width, height)
+        vb = _unit_of(b[0] + 180.0, 90.0 - b[1], width, height)
+        dot = sum(x * y for x, y in zip(va, vb))
+        return math.degrees(math.acos(max(-1.0, min(1.0, dot))))
+
+    pairs: dict[tuple[int, int], dict] = {}
+    for (i, j, pts) in edges:
+        a, b = pts[0], pts[1]
+        key = (min(i, j), max(i, j))
+        rec = pairs.setdefault(key, {"lengthDeg": 0.0, "lon": 0.0, "lat": 0.0})
+        length = ang_between(a, b)
+        rec["lengthDeg"] += length
+        # Середина дуги на сфере (устойчиво к шву через единичные векторы).
+        ua = _unit_of(a[0] + 180.0, 90.0 - a[1], width, height)
+        ub = _unit_of(b[0] + 180.0, 90.0 - b[1], width, height)
+        mid = tuple(x + y for x, y in zip(ua, ub))
+        norm = math.sqrt(sum(v * v for v in mid)) or 1.0
+        mid = tuple(v / norm for v in mid)
+        half = length / 2.0
+        rec["lon"] += mid[1] and (math.degrees(math.atan2(mid[1], mid[0])) * half)
+        rec["lat"] += math.degrees(math.asin(max(-1.0, min(1.0, mid[2])))) * half
+
+    by_id = {int(p.plate_id): p for p in plates}
+    out = []
+    for (a, b), rec in sorted(pairs.items()):
+        if a not in by_id or b not in by_id:
+            continue
+        total_len = rec["lengthDeg"] or 1.0
+        lon = rec["lon"] / total_len
+        lat = rec["lat"] / total_len
+        r = _unit_of(lon + 180.0, 90.0 - lat, width, height)
+        pa, pb = by_id[a], by_id[b]
+
+        def vel(plate):
+            axis = _unit_of(plate.pole_lon + 180.0, 90.0 - plate.pole_lat, width, height)
+            omega = math.radians(plate.omega_deg_my)
+            cross = (axis[1] * r[2] - axis[2] * r[1],
+                     axis[2] * r[0] - axis[0] * r[2],
+                     axis[0] * r[1] - axis[1] * r[0])
+            return tuple(omega * c for c in cross)
+
+        va, vb = vel(pa), vel(pb)
+        rel = tuple(x - y for x, y in zip(va, vb))
+        ca = _unit_of(pa.seed_point[0], pa.seed_point[1], width, height)
+        cb = _unit_of(pb.seed_point[0], pb.seed_point[1], width, height)
+        d = tuple(y - x for x, y in zip(ca, cb))
+        dot = sum(x * y for x, y in zip(d, r))
+        n = tuple(x - dot * y for x, y in zip(d, r))
+        norm = math.sqrt(sum(x * x for x in n)) or 1.0
+        n = tuple(x / norm for x in n)
+        normal = sum(x * y for x, y in zip(rel, n))
+        total = math.sqrt(sum(x * x for x in rel))
+        tangential = math.sqrt(max(0.0, total * total - normal * normal))
+        if total < 1e-9:
+            kind = "transform"
+        elif abs(normal) >= 0.5 * total:
+            kind = "convergent" if normal > 0 else "divergent"
+        else:
+            kind = "transform"
+        style = None
+        if kind == "convergent":
+            style = "collision" if (pa.crust == "continental" and pb.crust == "continental") else "subduction"
+        elif kind == "divergent":
+            style = "spreading"
+        # cells-эквивалент: площадь полосы границы / площадь ячейки сетки.
+        cells = int(round(total_len * belt_deg / ((width / grid[0]) * (height / grid[1])))) if grid else 0
+        out.append({
+            "plateA": a, "plateB": b, "kind": kind, "style": style,
+            "cells": max(1, cells), "lat": round(lat, 3), "lon": round(lon, 3),
+            "relativeDegMy": round(math.degrees(total), 6),
+            "normalDegMy": round(math.degrees(normal), 6),
+            "tangentialDegMy": round(math.degrees(tangential), 6),
+            "lengthDeg": round(total_len, 6),
+        })
+    return out
 
 def classify_boundaries(plates: list[Plate], labels, *, width: float = 360.0,
                         height: float = 180.0) -> list[dict]:
-    """РўРёРїС‹ РіСЂР°РЅРёС† РјРµР¶РґСѓ СЃРѕСЃРµРґРЅРёРјРё РїР»РёС‚Р°РјРё РїРѕ РѕС‚РЅРѕСЃРёС‚РµР»СЊРЅРѕР№ СЃРєРѕСЂРѕСЃС‚Рё.
+    """Типы границ между соседними плитами по относительной скорости.
 
-    РЎРєРѕСЂРѕСЃС‚СЊ С‚РѕС‡РєРё РіСЂР°РЅРёС†С‹ РѕС‚ РІСЂР°С‰РµРЅРёСЏ РїР»РёС‚С‹: ``v = omega Г— r`` (П‰ РІ СЂР°РґРёР°РЅР°С… Р·Р°
-    РјР»РЅ Р»РµС‚). РќРѕСЂРјР°Р»СЊ РіСЂР°РЅРёС†С‹ РЅР°РїСЂР°РІР»РµРЅР° РѕС‚ РїР»РёС‚С‹ A Рє РїР»РёС‚Рµ B, РїРѕСЌС‚РѕРјСѓ
-    РїРѕР»РѕР¶РёС‚РµР»СЊРЅР°СЏ РЅРѕСЂРјР°Р»СЊРЅР°СЏ СЃРѕСЃС‚Р°РІР»СЏСЋС‰Р°СЏ РѕС‚РЅРѕСЃРёС‚РµР»СЊРЅРѕР№ СЃРєРѕСЂРѕСЃС‚Рё РѕР·РЅР°С‡Р°РµС‚
-    СЃР±Р»РёР¶РµРЅРёРµ (РєРѕРЅРІРµСЂРіРµРЅС†РёСЏ), РѕС‚СЂРёС†Р°С‚РµР»СЊРЅР°СЏ вЂ” СЂР°СЃС…РѕР¶РґРµРЅРёРµ (РґРёРІРµСЂРіРµРЅС†РёСЏ),
-    Р° РјР°Р»Р°СЏ РЅРѕСЂРјР°Р»СЊРЅР°СЏ РїСЂРё Р±РѕР»СЊС€РѕР№ РєР°СЃР°С‚РµР»СЊРЅРѕР№ вЂ” С‚СЂР°РЅСЃС„РѕСЂРјРЅС‹Р№ СЃРґРІРёРі.
+    Скорость точки границы от вращения плиты: ``v = omega × r`` (ω в радианах за
+    млн лет). Нормаль границы направлена от плиты A к плите B, поэтому
+    положительная нормальная составляющая относительной скорости означает
+    сближение (конвергенция), отрицательная — расхождение (дивергенция),
+    а малая нормальная при большой касательной — трансформный сдвиг.
 
-    Р”Р»СЏ РєРѕРЅРІРµСЂРіРµРЅС†РёРё СѓС‚РѕС‡РЅСЏРµС‚СЃСЏ РІРёРґ: СЃСѓР±РґСѓРєС†РёСЏ (С…РѕС‚СЏ Р±С‹ РѕРґРЅР° РїР»РёС‚Р°
-    РѕРєРµР°РЅРёС‡РµСЃРєР°СЏ), РєРѕР»Р»РёР·РёСЏ (РѕР±Рµ РєРѕРЅС‚РёРЅРµРЅС‚Р°Р»СЊРЅС‹Рµ); РґР»СЏ РґРёРІРµСЂРіРµРЅС†РёРё РЅР°
-    РѕРєРµР°РЅРёС‡РµСЃРєРѕР№ РєРѕСЂРµ СЌС‚Рѕ СЃРїСЂРµРґРёРЅРі. Р­С‚Рѕ РєР»Р°СЃСЃРёС„РёРєР°С†РёСЏ РєРёРЅРµРјР°С‚РёРєРё, РќР• РјРѕРґРµР»СЊ
-    РёР·СЉСЏС‚РёСЏ/СЃРѕР·РґР°РЅРёСЏ РєРѕСЂС‹.
+    Для конвергенции уточняется вид: субдукция (хотя бы одна плита
+    океаническая), коллизия (обе континентальные); для дивергенции на
+    океанической коре это спрединг. Это классификация кинематики, НЕ модель
+    изъятия/создания коры.
     """
     if not labels or not labels[0]:
         return []
@@ -157,7 +246,7 @@ def classify_boundaries(plates: list[Plate], labels, *, width: float = 360.0,
 
         va, vb = vel(pa), vel(pb)
         rel = tuple(x - y for x, y in zip(va, vb))
-        # РЅРѕСЂРјР°Р»СЊ: РѕС‚ A Рє B РІ РєР°СЃР°С‚РµР»СЊРЅРѕР№ РїР»РѕСЃРєРѕСЃС‚Рё
+        # нормаль: от A к B в касательной плоскости
         ca = _unit_of(pa.seed_point[0], pa.seed_point[1], width, height)
         cb = _unit_of(pb.seed_point[0], pb.seed_point[1], width, height)
         d = tuple(y - x for x, y in zip(ca, cb))
@@ -193,7 +282,7 @@ def classify_boundaries(plates: list[Plate], labels, *, width: float = 360.0,
 
 
 def boundary_summary(boundaries: list[dict]) -> dict:
-    """РЎС‡С‘С‚ РїРѕ РІРёРґР°Рј Рё СЃС‚РёР»СЏРј РіСЂР°РЅРёС† РґР»СЏ РѕС‚С‡С‘С‚Р°/СЃРЅРёРјРєР°."""
+    """Счёт по видам и стилям границ для отчёта/снимка."""
     kinds: dict[str, int] = {}
     styles: dict[str, int] = {}
     cells: dict[str, int] = {}
@@ -207,13 +296,13 @@ def boundary_summary(boundaries: list[dict]) -> dict:
 
 def crust_budget(boundaries: list[dict], grid, *, width: float = 360.0,
                  height: float = 180.0) -> dict:
-    """Р‘СЋРґР¶РµС‚ РєРѕСЂС‹ С€Р°РіР° РїРѕ РєР»Р°СЃСЃРёС„РёС†РёСЂРѕРІР°РЅРЅС‹Рј РіСЂР°РЅРёС†Р°Рј, РІ РєРІР°РґСЂР°С‚РЅС‹С… РіСЂР°РґСѓСЃР°С….
+    """Бюджет коры шага по классифицированным границам, в квадратных градусах.
 
-    РџР»РѕС‰Р°РґСЊ РіСЂР°РЅРёС†С‹ = ``cells * cell_area``, РіРґРµ ``cell_area`` вЂ” РїР»РѕС‰Р°РґСЊ
-    СЏС‡РµР№РєРё СЃРµС‚РєРё РјРµС‚РѕРє ``(width/cols)*(height/rows)``. РљРѕРЅРІРµСЂРіРµРЅС†РёСЏ РёР·С‹РјР°РµС‚
-    РєРѕСЂСѓ РїСЂРё СЃСѓР±РґСѓРєС†РёРё (consumed) Рё СѓС‚РѕР»С‰Р°РµС‚ РµС‘ РїСЂРё РєРѕР»Р»РёР·РёРё (thickened),
-    РґРёРІРµСЂРіРµРЅС†РёСЏ СЃРѕР·РґР°С‘С‚ РЅРѕРІСѓСЋ РєРѕСЂСѓ (created), С‚СЂР°РЅСЃС„РѕСЂРјРЅС‹Р№ СЃРґРІРёРі РїР»РѕС‰Р°РґСЊ
-    РЅРµ РјРµРЅСЏРµС‚. Р—Р°РјС‹РєР°РЅРёРµ: ``netArea == createdArea - consumedArea -
+    Площадь границы = ``cells * cell_area``, где ``cell_area`` — площадь
+    ячейки сетки меток ``(width/cols)*(height/rows)``. Конвергенция изымает
+    кору при субдукции (consumed) и утолщает её при коллизии (thickened),
+    дивергенция создаёт новую кору (created), трансформный сдвиг площадь
+    не меняет. Замыкание: ``netArea == createdArea - consumedArea -
     thickenedArea``.
     """
     cols, rows = grid
@@ -236,7 +325,7 @@ def crust_budget(boundaries: list[dict], grid, *, width: float = 360.0,
                 bucket["consumedArea"] += area
         elif rec["kind"] == "divergent":
             bucket["createdArea"] += area
-        # transform: РїР»РѕС‰Р°РґСЊ РєРѕСЂС‹ СЃРѕС…СЂР°РЅСЏРµС‚СЃСЏ
+        # transform: площадь коры сохраняется
     created = sum(b["createdArea"] for b in per_style.values())
     consumed = sum(b["consumedArea"] for b in per_style.values())
     thickened = sum(b["thickenedArea"] for b in per_style.values())
@@ -337,10 +426,10 @@ def run_steps(plates: list[Plate], steps: int, dt_my: float, out_dir, *,
               resume_dir=None, grid=(720, 360), width: float = 360.0,
               height: float = 180.0, points_range: tuple[int, int] = (24, 160),
                         export_history: bool = True, world_id: str = "earth-0") -> dict:
-    """РџСЂРѕР№С‚Рё `steps` С€Р°РіРѕРІ РїРѕ `dt_my` РјР»РЅ Р»РµС‚, СЃРѕС…СЂР°РЅСЏСЏ СЃРЅРёРјРєРё Рё РёСЃС‚РѕСЂРёСЋ РїР»РёС‚.
+    """Пройти `steps` шагов по `dt_my` млн лет, сохраняя снимки и историю плит.
 
-    Resume: РµСЃР»Рё `resume_dir` Р·Р°РґР°РЅ Рё СЃРѕРґРµСЂР¶РёС‚ СЃРЅРёРјРѕРє, СЃС‚Р°СЂС‚ Р±РµСЂС‘С‚СЃСЏ СЃ РµРіРѕ
-    РјРѕРјРµРЅС‚Р° `t_my` Рё СЃРѕСЃС‚РѕСЏРЅРёСЏ РїР»РёС‚; РЅРѕРІС‹Рµ С€Р°РіРё РґРѕРїРёСЃС‹РІР°СЋС‚СЃСЏ РІ `out_dir`.
+    Resume: если `resume_dir` задан и содержит снимок, старт берётся с его
+    момента `t_my` и состояния плит; новые шаги дописываются в `out_dir`.
     """
     if steps < 0:
         raise ValueError("tectonic steps must be >= 0")
@@ -355,8 +444,7 @@ def run_steps(plates: list[Plate], steps: int, dt_my: float, out_dir, *,
             plates, t_my, resumed_from = loaded
             if out is None:
                 out = Path(resume_dir)
-    bounds = classify_boundaries(plates, _labels_of(plates, grid, width, height),
-                                 width=width, height=height)
+    bounds = classify_boundaries_vector(plates, width=width, height=height, grid=grid)
     if out is not None:
         save_snapshot(out, plates, t_my, grid, boundaries=bounds,
                       width=width, height=height)
@@ -365,12 +453,9 @@ def run_steps(plates: list[Plate], steps: int, dt_my: float, out_dir, *,
     if export_history:
         history_frames.append(_history_frame(plates, t_my, width, height, boundaries=bounds))
     for _ in range(steps):
-        labels: list = []
-        plates = advance_plates(plates, dt_my, grid=grid, width=width, height=height,
-                                points_range=points_range,
-labels_out=labels)
+        plates = advance_plates(plates, dt_my, width=width, height=height)
         t_my = round(t_my + dt_my, 6)
-        bounds = classify_boundaries(plates, labels, width=width, height=height)
+        bounds = classify_boundaries_vector(plates, width=width, height=height, grid=grid)
         if out is not None:
             save_snapshot(out, plates, t_my, grid, boundaries=bounds,
                           width=width, height=height)
@@ -391,7 +476,7 @@ labels_out=labels)
 
 def _history_frame(plates: list[Plate], t_my: float, width: float, height: float,
                    boundaries: list[dict] | None = None) -> dict:
-    """РљР°РґСЂ planet.plate-history/1: РїР»РёС‚Р° -> С€РёСЂРѕС‚Р°/РґРѕР»РіРѕС‚Р° (latlon) Рё РіСЂР°РЅРёС†С‹."""
+    """Кадр planet.plate-history/1: плита -> широта/долгота (latlon) и границы."""
     records = []
     for plate in plates:
         x, y = plate.seed_point
@@ -417,7 +502,7 @@ def _history_frame(plates: list[Plate], t_my: float, width: float, height: float
 
 
 def export_plate_history(directory, frames: list[dict], *, world_id: str = "earth-0") -> dict:
-    """Р—Р°РїРёСЃР°С‚СЊ СЂРµСЃСѓСЂСЃ `planet.plate-history/1`: manifest.json + frames/*.json."""
+    """Записать ресурс `planet.plate-history/1`: manifest.json + frames/*.json."""
     out = Path(directory)
     (out / "frames").mkdir(parents=True, exist_ok=True)
     entries = []
@@ -430,7 +515,7 @@ def export_plate_history(directory, frames: list[dict], *, world_id: str = "eart
                        ensure_ascii=False) + "\n",
             encoding="utf-8", newline="\n")
         entries.append({"t_s": t_s, "file": name})
-    # РљРѕРЅС‚СЂР°РєС‚ С‚СЂРµР±СѓРµС‚ СЃС‚СЂРѕРіРѕ РІРѕР·СЂР°СЃС‚Р°СЋС‰РёС… t_s: СЂР°РІРЅС‹Рµ РјРѕРјРµРЅС‚С‹ СЃС…Р»РѕРїС‹РІР°СЋС‚СЃСЏ.
+    # Контракт требует строго возрастающих t_s: равные моменты схлопываются.
     deduped = []
     for entry in entries:
         if deduped and entry["t_s"] <= deduped[-1]["t_s"]:
@@ -452,7 +537,7 @@ def export_plate_history(directory, frames: list[dict], *, world_id: str = "eart
 
 
 def main(argv=None) -> int:
-    """CLI-СЃРЅРёРјРѕРє СѓР¶Рµ СЃРѕС…СЂР°РЅС‘РЅРЅРѕР№ С‚СЂР°РµРєС‚РѕСЂРёРё: РїСЂРѕРІРµСЂРєР° Рё СЃРІРѕРґРєР° Р±РµР· РїРµСЂРµСЃС‡С‘С‚Р°."""
+    """CLI-снимок уже сохранённой траектории: проверка и сводка без пересчёта."""
     import argparse
     from .params import PlanetParams
 
