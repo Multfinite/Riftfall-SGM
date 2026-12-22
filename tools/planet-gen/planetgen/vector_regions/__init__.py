@@ -28,6 +28,10 @@ from .transport import (
     poisson_solve, flux_residual_sum, antisymmetry_check, is_finite_graph,
 )
 from .domain_transport import *
+from . import domain_climate
+from . import vector_export
+from .domain_climate import *
+from .vector_export import *
 
 __all__ = [
     "BoundaryEdge", "Domain", "DomainGraph", "AREA_REL_TOL",
@@ -50,3 +54,7 @@ __all__ = [
 ]
 from . import domain_transport as _dt
 __all__ = __all__ + [n for n in getattr(_dt, "__all__", []) if n not in __all__]
+from . import domain_climate as _dc
+__all__ = __all__ + [n for n in getattr(_dc, "__all__", []) if n not in __all__]
+from . import vector_export as _ve
+__all__ = __all__ + [n for n in getattr(_ve, "__all__", []) if n not in __all__]
