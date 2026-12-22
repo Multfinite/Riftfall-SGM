@@ -16,7 +16,7 @@ source: "tools/planet-gen: vector_voronoi.py, vector_features.py, field.py, plat
 
 # Промежуточное проектирование: vector-native тектоническое ядро
 
-Статус: это **архитектурный дизайн**, а не сертификация готового кода. Волна 1 (векторный движок дуг и фаултов от движения, запрет растрового отката для граничных/фаултовых панелей, векторные Voronoi-ядра и тесты) реализована и закоммичена в `agent/l1-l3-work`. Волны 2–3 (происхождение покрытия, тектоническая эволюция, отвязка sim/L2/L3 от растра) — проектируемая миграция; ниже зафиксированы её границы, гейты и главный нерешённый риск, чтобы не выдавать большой слепой коммит за готовое ядро.
+Статус: это **архитектурный дизайн**, а не сертификация готового кода. Волны 1–3 в основном реализованы и закоммичены в `agent/l1-l3-work`: векторный движок дуг и фаултов от движения, запрет растрового отката для граничных/фаултовых панелей, векторные Voronoi-ядра, `build_plates`/`advance_plates` на векторном покрытии без label-сетки (A6/A7), удалён ny×nx классификатор из GEN (B3/C3), просмотрщик без растрового фолбэка (D2), однонаправленный мост «вектор → диагностическая сетка» в SIM (`worldsim/vector_bridge.py`, E1/E2) и обновлённые контракты (E3/E4). Ниже зафиксированы границы, гейты и оставшиеся риски, чтобы не выдавать неполное за готовое ядро.
 
 Связанные документы: [`geologic-processes-uml.md`](geologic-processes-uml.md), [`system-uml.md`](system-uml.md), [`../contracts/planet-map-l1-l2-l3.md`](../contracts/planet-map-l1-l2-l3.md), [`../contracts/geology-data-contract.md`](../contracts/geology-data-contract.md), [`../plans/vector-first-transition-plan.md`](../plans/vector-first-transition-plan.md).
 
@@ -257,14 +257,14 @@ flowchart TB
 
 ### Таблица соответствия: растр → векторный источник → потребитель
 
-| Растровое поле / легаси | Векторный источник | Потребитель | Статус на 2026-12-21 |
+| Растровое поле / легаси | Векторный источник | Потребитель | Статус на 2026-12-22 |
 | --- | --- | --- | --- |
-| `lithosphere.boundary_type` grid | `SharedArc` + `motion_components` (normal/strike) + кора + `boundary_type_code` → типизированная дуга | `vector_features`, GeoJSON, L1; sim cache | волна 1: дуги live; растровый ny×nx цикл остаётся sim-кэшем до волны 3 |
-| `fault_id`, `fault_type`, `fault_slip_rate_mm_yr` | `Transform`/`FractureZone` дуги + `strike_speed` | faults table, world-sim | векторные фаултовые дуги волна 1; slip-атрибут на дуге; растровые поля — легаси |
-| `_label_grid` labels, `trace_outlines` rings | `vector_voronoi` сферические взвешенные общие дуги / coverage | `plates.Plate.outline`, топология | planar + spherical bisector ядро и тесты; сборка покрытия и замена origins — волна 2 |
-| `advance_plates` перерастеризация | векторная эволюция дуг/полюсов Эйлера, сохранение shared topology | tectonic history, чекпойнты | только дизайн; волна 2, главный риск |
-| маски volcano/LIP/hotspot/seamount/окраины/бассейны | собственные внутриплитные векторные точки/полигоны (не Эйлеровы дуги) | `vector_features`, view | пока растровые proxy; не граничный фолбэк; векторизация отдельно |
-| viewer `_mask_paths`/`_dot_paths` | `_vector_geometry_paths` для `MOTION_ARC_LITOFORMS` | SVG | для дуг движения откат запрещён волна 1; mask-рендер остаётся для внутриплитного до волны 3 |
+| `lithosphere.boundary_type` grid | `SharedArc` + `motion_components` (normal/strike) + кора + `boundary_type_code` → типизированная дуга | `vector_features`, GeoJSON, L1; sim cache | **готово**: GEN-цикл ny×nx удалён (B3/C3); в SIM сетка — производный digest-кэш из дуг (`worldsim/vector_bridge.py`, E1/E2) |
+| `fault_id`, `fault_type`, `fault_slip_rate_mm_yr` | `Transform`/`FractureZone` дуги + `strike_speed` | faults table, world-sim | **готово для дуг**: Transform/FractureZone рендерятся `MultiLineString`; растровые поля удалены из GEN |
+| `_label_grid` labels, `trace_outlines` rings | `vector_voronoi` сферические взвешенные общие дуги / coverage | `plates.Plate.outline`, топология | **готово**: `_areas`/`_cells_from_labels`/`_rescue_small_plates`/`trace_outlines` удалены; `_label_of` оставлен только для classify-снапшотов (F3) |
+| `advance_plates` перерастеризация | векторная эволюция дуг/полюсов Эйлера, сохранение shared topology | tectonic history, чекпойнты | **готово (A7)**: шаги на vector coverage; полная топологическая эволюция с перестройкой на стыках — открытый риск §7 |
+| маски volcano/LIP/hotspot/seamount/окраины/бассейны | собственные внутриплитные векторные точки/полигоны (не Эйлеровы дуги) | `vector_features`, view | ETL `mask-vectorize` с provenance; тонкие фринжи честно пропускаются; растровый источник масок остаётся входом ETL |
+| viewer `_mask_paths`/`_dot_paths` | `_vector_geometry_paths` | SVG | **готово (D2)**: растровый фолбэк удалён из рендера; нет вектора — пустая панель |
 
 ## 7. Открытая проблема динамической топологии (честный риск волны 2)
 
