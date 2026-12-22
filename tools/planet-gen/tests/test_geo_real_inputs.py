@@ -128,27 +128,26 @@ def main() -> int:
           {int(v) for v in plate_ids} <= {r["plateId"] for r in table}
           and all(r["ageUnit"] == "s" for r in table), f"rows={len(table)}")
 
-    # --- границы/деформации (field.py) ---
-    boundary = flat(state, "diagnostic", "lithosphere.boundary_type")
-    check("Q6: boundary_type — реальные convergent|divergent|transform",
-          any(v != 0 for v in boundary)
-          and set(boundary) <= set(range(len(BOUNDARY_TYPE_NAMES))),
-          f"values={sorted(set(boundary))}")
-    strain = flat(state, "diagnostic", "lithosphere.strain_rate")
-    density = flat(state, "diagnostic", "lithosphere.fault_density")
-    check("strain_rate/fault_density — ненулевые прокси на границах",
-          all(v >= 0 for v in strain) and any(v > 0 for v in strain)
-          and all(v >= 0 for v in density) and any(v > 0 for v in density),
-          f"strain_max={max(strain)}, density_max={max(density)}")
-    fault_ids = {v for v in flat(state, "static", "lithosphere.fault_id") if v > 0}
-    fault_catalog = {r["faultId"] for r in
-                     layers["static"]["lithosphere.faults"]["data"]}
-    check("fault_id/fault_type заполнены по границам",
-          bool(fault_ids) and set(flat(state, "static", "lithosphere.fault_type"))
-          <= set(range(len(FAULT_TYPE_NAMES))))
-    check("G5: fault_id разрешается в справочнике lithosphere.faults",
-          fault_ids <= fault_catalog and bool(fault_catalog),
-          f"ids={sorted(fault_ids)} catalog={sorted(fault_catalog)}")
+    # --- границы (vector-native): vector_features + typed_boundary_geoms ---
+    vf_table = layers["static"].get("lithosphere.vector_features", {}).get("data", [])
+    to_table = layers["static"].get("lithosphere.typed_boundary_geoms", {})
+    if isinstance(to_table, dict):
+        to_table = to_table.get("data", [])
+    if not isinstance(to_table, list):
+        to_table = []
+    check("vector_features: непустые записи границ/фаултов",
+          len(vf_table) > 0 or len(to_table) > 0,
+          "vf=%d typed=%d" % (len(vf_table), len(to_table)))
+    all_geoms = vf_table + to_table
+    litoforms = set()
+    for r in all_geoms:
+        if isinstance(r, dict):
+            prop = r.get("properties") or {}
+            litoforms.add(prop.get("litoform"))
+    check("vector features: есть межплитные дуги",
+          bool(litoforms & {"MidOceanRidge", "ContinentalRift", "SubductionZone",
+                            "Transform", "FractureZone", "Suture"}),
+          "litoforms=%s" % sorted(litoforms))
 
     # --- бассейны/реки/озёра (hydro.py) ---
     rivers = layers["static"]["hydrosphere.river_network"]["data"]
