@@ -177,8 +177,8 @@ Must/Should/Could — описательные метки объёма, а **Н�
 | `lithosphere.terrane_id` | should | static | mask | code `1..M` | true | террейн — тектонический блок внутри/между плитами [Г] |
 | `lithosphere.craton_province_id` | should | static | mask | code `1..K` | true | кратон/провинция континентальной коры [Г] |
 | `lithosphere.boundary_id` | must | static/table | table | code | false | сегмент границы, ссылается на 2 plate_id [Г] |
-| `lithosphere.boundary_type` | must | diagnostic | mask | enum §5.2 | true | тип границы; полная научная таксономия [А] Q6 |
-| `lithosphere.strain_rate` | must | diagnostic | scalar | `1/s`, `>=0` | true | скалярная интенсивность [Г] |
+| `lithosphere.boundary_type` | must | diagnostic | mask | enum §5.2 | true | тип границы; полная научная таксономия [А] Q6; канонически — векторные дуги (`static.lithosphere.vector_features`), сетка — производный кэш (`worldsim.vector_bridge`) |
+| `lithosphere.strain_rate` | must | diagnostic | scalar | `1/s`, `>=0` | true | скалярная интенсивность [Г]; производный кэш из векторных дуг |
 | `lithosphere.strain_rate_s1`, `lithosphere.strain_rate_s2` | should | diagnostic | scalar | `1/s` | true | главные компоненты [Г] |
 | `lithosphere.strain_rate_azimuth_deg` | should | diagnostic | scalar | `deg`, `[0,180)` | true | ориентация s1 [Г] |
 
@@ -198,9 +198,13 @@ Record границы:
 
 Готовый фундамент [И] `field.py:68-99,388-466` (`geology-foundation-research.md` §3): `PlateMotion`
 (`v = ω × r`), `_boundary_kind` (`convergent|divergent|transform`, порог 5 мм/год), сетки
-`converge/ridge/trench/rift/transform` и `closing_grid` (скорость сближения). GEN их считает, но
-в state не экспортирует; именно отсюда берутся `boundary_type`/`strain_rate` [И/Г]. Таксономия §5.2
-расширяет три существующих класса [А] Q6.
+`converge/ridge/trench/rift/transform` и `closing_grid` (скорость сближения). В vector-native GEN
+границы экспортируются векторно: типизированные дуги `MultiLineString` в
+`static.lithosphere.vector_features` (litoform `MidOceanRidge`/`ContinentalRift`/`SubductionZone`/
+`Transform`/`Suture`/…), построенные из относительного Эйлерова движения по общим рёбрам покрытия.
+Диагностические сетки `boundary_type`/`strain_rate`/`fault_density` не являются источником: в SIM
+они выводятся из этих же дуг однонаправленно (`worldsim/vector_bridge.py`, digest-кэш с
+provenance) и регенерируемы в любой момент. Таксономия §5.2 расширяет три существующих класса [А] Q6.
 
 ### 4.2 Бассейны и разломы (Must/Should)
 

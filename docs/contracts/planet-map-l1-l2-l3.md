@@ -60,7 +60,7 @@ source: "Riftfall-Topology-Planet/docs/world-pipeline.md §1–§6 [И]; Riftfal
 | Поле источника | Предлагаемый источник в state |
 |---|---|
 | `elevation.land` / `elevation.water` | `static.elevation_m` + `static.ocean_mask` (суша выше уровня моря, вода ниже) |
-| `tectonics.map` | `static.lithosphere.plate_id`, `lithosphere.crust_type/crust_age_s`, diagnostic `lithosphere.boundary_type` |
+| `tectonics.map` | `static.lithosphere.plate_id`, `lithosphere.crust_type/crust_age_s`; границы плит — канонически векторные записи (`static.lithosphere.vector_features`, дуги `MultiLineString`); diagnostic `lithosphere.boundary_type` — производный кэш из дуг (`worldsim.vector_bridge`, однонаправленно), не источник |
 | `spin.map` | полюс/скорость вращения из GEN (`spin`) |
 | `winds.map` | `initial.atmosphere.wind_u_ms/wind_v_ms` |
 | `currents.map` | океанские течения proxy (если есть поле) |
@@ -347,8 +347,8 @@ GPlates — лишь один внешний источник GeoJSON (там т
 | Вопрос | Ответ |
 | --- | --- |
 | Кратон и террейн — часть плиты? | Да. Это участки коры внутри плиты/континента: кратон — древнее устойчивое ядро, террейн — приваренный фрагмент со своей историей. Хранятся как провинции (`province_type`). |
-| Разлом — самостоятельная штука? | Да, но другая по смыслу: он не «часть площади плиты», а структура, которая её разрезает. Поэтому у него своя таблица (`fault_id`/`fault_type`), а не провинция. |
-| А граница плиты? | Это не объект внутри, а отношение **между** плитами (срединный хребет, зона субдукции, трансформ). Хранится в `boundary_type`. |
+| Разлом — самостоятельная штука? | Да, но другая по смыслу: он не «часть площади плиты», а структура, которая её разрезает. Поэтому у него своя запись в векторной таблице (`static.lithosphere.vector_features`, litoform `Fault`/`Transform`/`FractureZone`), а не провинция. |
+| А граница плиты? | Это не объект внутри, а отношение **между** плитами (срединный хребет, зона субдукции, трансформ). Канонически — векторная дуга `MultiLineString` в `static.lithosphere.vector_features` (litoform `MidOceanRidge`/`SubductionZone`/`Transform`/…); `boundary_type` — производный диагностический кэш из дуг, не источник. |
 | А бассейн? | Впадина в коре внутри плиты — провинциальный объект (`basin_id`/`basin_type`). |
 | А вулкан/симаунт? | Точечная поверхностная особенность: маска + запись, без отдельного слоя поля. |
 
