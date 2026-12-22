@@ -13,7 +13,6 @@ import numpy as np
 from planetgen.field import solve_planet
 from planetgen.params import PlanetParams
 from planetgen.vector_regions import (
-    DomainGraph,
     domain_wind as dw,
     relief_builder as rb,
     transport as tr,
@@ -64,10 +63,14 @@ def test_terrain_drag_reduces_speed():
     t = np.linspace(0.0, 10.0, g.n_domains)
     res0 = dw.thermal_wind_domains(g, t_sfc=t, height_m=None, terrain_influence=False)
     res1 = dw.thermal_wind_domains(g, t_sfc=t, height_m=heights, terrain_influence=True)
+    s0 = float(np.mean(np.hypot(res0["u"], res0["v"])))
+    s1 = float(np.mean(np.hypot(res1["u"], res1["v"])))
+    assert s1 < s0, (s0, s1)
     assert res1["dragMean"] > 0.0
+    assert res1["dragMean"] < 1.0
     assert 0.0 <= res1["blockedFraction"] <= 1.0
     assert 0.0 <= res1["maxDragFraction"] <= 1.0
-    print("drag ok", res1["dragMean"])
+    print("drag ok", res1["dragMean"], s0, s1)
 
 
 def test_blocked_fractions_range():
@@ -114,6 +117,10 @@ def test_monthly_shape():
     assert res["wind_kind_month"].shape == (12, n)
     assert res["terrainDragMean_month"].shape == (12,)
     assert np.all(np.isfinite(res["u_month"]))
+    res2 = dw.thermal_wind_domains(g, t_month=t_month, terrain_influence=True)
+    assert np.array_equal(res["u_month"], res2["u_month"])
+    assert np.array_equal(res["v_month"], res2["v_month"])
+    assert np.array_equal(res["flux_month"], res2["flux_month"])
     print("monthly ok", res["u_month"].shape)
 
 

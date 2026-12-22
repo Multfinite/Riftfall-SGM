@@ -1,7 +1,6 @@
 """Domain-level wind transport on arbitrary vector domains (VEC-V3b-5b, additive)."""
 from __future__ import annotations
 
-import math
 from typing import Any
 
 import numpy as np
@@ -22,10 +21,6 @@ def _as_graph(graph: Any) -> DomainGraph:
     if hasattr(graph, "domains") and hasattr(graph, "edges") and hasattr(graph, "radius_m"):
         return _tr._as_graph(graph)
     raise ValueError("expected DomainGraph (or duck-typed graph)")
-
-
-def _areas(graph: Any) -> np.ndarray:
-    return np.asarray(_tr.areas(graph), dtype=np.float64)
 
 
 def _coerce_water(graph: Any, is_water: Any) -> np.ndarray:
@@ -171,11 +166,8 @@ def _run_one(graph, t_sfc, *, is_water=None, lat_deg=None, lon_deg=None,
     res["temperatureSource"] = str(temp_source)
     res["heightSource"] = str(height_source)
     res["terrainInfluence"] = res.get("terrainInfluence", {"applied": False})
-    try:
-        flux = np.asarray(res.get("flux"), dtype=float)
-        res["divergenceFinalMax"] = float(np.max(np.abs(_solver.divergence(mesh, flux)))) if flux.size else 0.0
-    except Exception:
-        res["divergenceFinalMax"] = float("nan")
+    flux = np.asarray(res.get("flux"), dtype=float)
+    res["divergenceFinalMax"] = float(np.max(np.abs(_solver.divergence(mesh, flux)))) if flux.size else 0.0
     res["u_wind"] = res["u"]
     res["v_wind"] = res["v"]
     res["speed"] = np.hypot(res["u"], res["v"])
@@ -192,14 +184,17 @@ def thermal_wind_domains(graph, t_sfc=None, *, is_water=None, lat_deg=None,
     g = _as_graph(graph)
     n = g.n_domains
     annual_t = t_sfc
+    temp_source_override = None
     if annual_t is None and t_month is not None:
         tm = np.asarray(t_month, dtype=float)
-        if tm.ndim != 2 or tm.shape[1] != n:
+        if tm.ndim != 2 or tm.shape != (MESH_MONTHS, n):
             raise ValueError("t_month shape mismatch")
         annual_t = np.mean(tm, axis=0)
+        temp_source_override = "t_month_mean"
     res = _run_one(g, annual_t, is_water=is_water, lat_deg=lat_deg,
                    lon_deg=lon_deg, height_m=height_m,
-                   landform_class=landform_class, **kwargs)
+                   landform_class=landform_class,
+                   temperature_source_override=temp_source_override, **kwargs)
 
     if t_month is None:
         return res
