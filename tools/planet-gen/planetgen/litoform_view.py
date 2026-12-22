@@ -92,95 +92,6 @@ def _to_ny_nx(grid, ny, nx):
     return out
 
 
-def derive_litoform_masks(state) -> tuple[dict[str, list[list[int]]], dict[str, str]]:
-    """Маски особенностей из реальных полей state; причина отсутствия — честно."""
-    ny, nx = _shape(state)
-    masks: dict[str, list[list[int]]] = {name: [[0] * nx for _ in range(ny)] for name in LITOFORM_TYPES}
-    notes: dict[str, str] = {}
-
-    province = _to_ny_nx(_grid(state, ("static", "lithosphere.province_type")), ny, nx)
-    crust = _to_ny_nx(_grid(state, ("static", "lithosphere.crust_type")), ny, nx)
-    boundary = _to_ny_nx(_grid(state, ("diagnostic", "lithosphere.boundary_type")), ny, nx)
-    fault_id = _to_ny_nx(_grid(state, ("static", "lithosphere.fault_id")), ny, nx)
-    basin_id = _to_ny_nx(_grid(state, ("static", "lithosphere.basin_id")), ny, nx)
-    ocean = _to_ny_nx(_grid(state, ("static", "ocean_mask")), ny, nx)
-
-    def fill(name, predicate):
-        if name not in masks:
-            return
-        row_grid = masks[name]
-        for j in range(ny):
-            for i in range(nx):
-                row_grid[j][i] = 1 if predicate(j, i) else 0
-
-    if province is not None:
-        fill("Craton", lambda j, i: int(province[j][i]) == PROVINCE_TYPE_NAMES.index("craton"))
-        fill("ContinentalFragment", lambda j, i: int(province[j][i]) == PROVINCE_TYPE_NAMES.index("terrane"))
-    else:
-        notes["Craton"] = notes["ContinentalFragment"] = "нет province_type в state"
-    if crust is not None:
-        fill("OceanicCrust", lambda j, i: int(crust[j][i]) == CRUST_TYPE_NAMES.index("oceanic"))
-        fill("ContinentalCrust", lambda j, i: int(crust[j][i]) == CRUST_TYPE_NAMES.index("continental"))
-        fill("TransitionalCrust", lambda j, i: int(crust[j][i]) == CRUST_TYPE_NAMES.index("mixed"))
-    if boundary is not None:
-        continental = ([[int(crust[j][i]) == CRUST_TYPE_NAMES.index("continental") for i in range(nx)]
-                        for j in range(ny)] if crust is not None else [[False] * nx for _ in range(ny)])
-        for code, name in BOUNDARY_TO_LITOFORM.items():
-            if name == "MidOceanRidge":
-                # дивергентная граница на континентальной коре — рифт, на океанической — хребет
-                fill("MidOceanRidge", lambda j, i, code=code: int(boundary[j][i]) == code and not continental[j][i])
-                fill("ContinentalRift", lambda j, i, code=code: int(boundary[j][i]) == code and continental[j][i])
-            else:
-                fill(name, lambda j, i, code=code: int(boundary[j][i]) == code)
-    else:
-        notes["SubductionZone"] = "нет boundary_type в state"
-    if fault_id is not None:
-        fill("Fault", lambda j, i: float(fault_id[j][i]) > 0)
-    if basin_id is not None:
-        fill("Basin", lambda j, i: float(basin_id[j][i]) > 0)
-    if ocean is not None:
-        fill("Coastline", lambda j, i: _coast(ocean, j, i, ny, nx))
-    # Изохроны: линии смены возрастных полос коры (данные crust_age_s есть всегда).
-    age = _to_ny_nx(_grid(state, ("static", "lithosphere.crust_age_s")), ny, nx)
-    if age is not None:
-        amax = max((float(v) for row in age for v in row), default=0.0)
-        bands = 8
-        band = [[min(bands - 1, int(bands * float(age[j][i]) / amax)) if amax > 0 else 0
-                 for i in range(nx)] for j in range(ny)]
-        fill("Isochron", lambda j, i: (band[j][i] != band[j][(i + 1) % nx]
-                                      or band[j][i] != band[min(ny - 1, j + 1)][i]))
-
-    # Особенности, у которых есть собственное поле в state (генератор §features).
-    for name, field in {
-        "ExtendedContinentalCrust": "lithosphere.extended_continental_crust",
-        "IslandArc": "lithosphere.island_arc_id",
-        "SlabEdge": "lithosphere.slab_edge",
-        "Ophiolite": "lithosphere.ophiolite_id",
-        "Volcano": "lithosphere.volcano_id",
-        "Pluton": "lithosphere.pluton_id",
-        "LargeIgneousProvince": "lithosphere.large_igneous_province_id",
-        "AseismicRidge": "lithosphere.aseismic_ridge",
-        "TerraneBoundary": "lithosphere.terrane_boundary",
-        "HotSpot": "lithosphere.hot_spot_id",
-        "HotSpotTrail": "lithosphere.hot_spot_trail_id",
-        "Seamount": "lithosphere.seamount_id",
-        "ContinentalFragment": "lithosphere.terrane_id",
-        "TransitionalCrust": "lithosphere.transitional_crust",
-        "Transform": "lithosphere.transform_boundary",
-        "OrogenicBelt": "lithosphere.orogenic_belt",
-        "PassiveContinentalBoundary": "lithosphere.passive_margin",
-    }.items():
-        grid = _to_ny_nx(_grid(state, ("static", field)), ny, nx)
-        if grid is not None:
-            fill(name, lambda j, i, g=grid: float(g[j][i]) > 0)
-            notes.pop(name, None)
-
-    for name in LITOFORM_TYPES:
-        if name not in notes and not any(any(r) for r in masks[name]):
-            notes[name] = "нет данных в state"
-    return masks, notes
-
-
 def _coast(ocean, j, i, ny, nx):
     here = float(ocean[j][i]) > 0.5
     for dj, di in ((-1, 0), (1, 0), (0, -1), (0, 1)):
@@ -406,40 +317,6 @@ def _vector_geometry_paths(geoms, color):
     return out
 
 
-def _mask_paths(mask, color):
-    """Полигоны маски >= 0.5 одним цветом."""
-    bands = _contour_bands(mask, [0.0, 0.5, 1.0])
-    out = []
-    for low, _high, polygons in bands:
-        if low < 0.5 or not polygons:
-            continue
-        path = _polygons_path(polygons, PANEL_W, PANEL_H)
-        if path:
-            out.append(f'<path d="{path}" fill="{color}" fill-rule="evenodd" stroke="{color}" stroke-width="0.4"/>')
-    return out
-
-
-def _dot_paths(mask, color, ny, nx):
-    cells = [(j, i) for j in range(ny) for i in range(nx) if mask[j][i]]
-    if not cells:
-        return []
-    if len(cells) > 1:
-        min_dist = min(
-            abs(c1[0] - c2[0]) + abs(c1[1] - c2[1])
-            for idx, c1 in enumerate(cells) for c2 in cells[idx + 1:]
-        )
-    else:
-        min_dist = 4
-    r_px = max(2.0, min(6.0, 40.0 / max(1, min_dist)))
-    out = []
-    for j, i in cells:
-        cx = (i + 0.5) / nx * PANEL_W
-        cy = (j + 0.5) / ny * PANEL_H
-        out.append(f'<circle cx="{cx:.2f}" cy="{cy:.2f}" r="{r_px:.2f}" '
-                   f'fill="{color}" stroke="#20262e" stroke-width="0.3" opacity="0.85"/>')
-    return out
-
-
 def _band_paths(values, levels, color_fn):
     """Полигоны по полосам уровней с цветом от середины полосы."""
     out = []
@@ -468,8 +345,8 @@ def render_svg(state, out_path, *, title="Карты планеты", dt_my=1.0)
     ny, nx = _shape(state)
     if not (ny and nx):
         raise ValueError("state has no grids to draw")
-    masks, notes = derive_litoform_masks(state)
     arrows = plate_motion(state, dt_my)
+    notes: dict = {}
 
     # V4 vector-first: векторные особенности из state (table vector-feature).
     # Если для панели есть вектор — рендерим его напрямую, без маршевых квадратов.
@@ -528,25 +405,6 @@ def render_svg(state, out_path, *, title="Карты планеты", dt_my=1.0)
     else:
         panels.append({"key": "age", "title": "Возраст коры", "paths": [], "arrows": [],
                        "legend": "", "empty": "нет crust_age_s в state"})
-    # 3. сводная карта
-    combined = [[0] * nx for _ in range(ny)]
-    legend = {}
-    for code, name in enumerate(LITOFORM_TYPES, 1):
-        if any(any(r) for r in masks[name]):
-            legend[code] = name
-            for j in range(ny):
-                for i in range(nx):
-                    if masks[name][j][i] and not combined[j][i]:
-                        combined[j][i] = code
-    combined_paths = []
-    for code in legend:
-        only = [[code if v == code else 0 for v in row] for row in combined]
-        combined_paths.extend(_mask_paths([[1 if v else 0 for v in row] for row in only], _hsl(code)))
-    panels.append({"key": "combined", "title": f"Сводная карта особенностей ({len(legend)} видов)",
-                   "paths": combined_paths,
-                   "arrows": [], "legend": ", ".join(f"{c}={n}" for c, n in list(legend.items())[:8])
-                   + (" …" if len(legend) > 8 else ""),
-                   "empty": None if legend else "нет особенностей с данными"})
     # 4. по панели на каждую особенность
     for name, meta in LITOFORM_TYPES.items():
         # D2/M6: панель говорит только о векторных записях; растровая маска
@@ -615,7 +473,7 @@ def render_svg(state, out_path, *, title="Карты планеты", dt_my=1.0)
     path.write_text(svg, encoding="utf-8", newline="\n")
     return {
         "out": str(path), "panels": len(panels),
-        "litoforms_with_data": sorted(k for k, v in masks.items() if any(any(r) for r in v)),
+        "litoforms_with_data": sorted(k for k, v in vectors_by_name.items() if v),
         "arrows": len(arrows), "bytes": path.stat().st_size,
     }
 

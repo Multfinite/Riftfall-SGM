@@ -203,7 +203,35 @@ def build_plates(
     # веса учитываются, топология соседства чистая. Сферическая сборка
     # (weighted_spherical_cells) реализована, но в живой путь не включена:
     # точный сферический паритет остаётся открытым риском (UML §7).
-    cells_vv, _edges_vv = vector_voronoi(sites_ll, weights=[2.0 * w for w in weights])
+    from .vector_voronoi import power_weights_from_sphere
+    cells_vv, _edges_vv = vector_voronoi(sites_ll, weights=power_weights_from_sphere(weights))
+    # Векторный rescue: задавленная плита получает минимальный вес, при
+    # котором её seed принадлежит ей, и растёт до четверти номинальной шапки
+    # (аналог растрового halving+steal без пиксельного воровства). Вес
+    # пишется в Plate.weight.
+    from .vector_voronoi import spherical_ring_area_fraction
+    for _ in range(8):
+        empty = [i for i in range(plate_count) if not cells_vv.get(i)]
+        small = []
+        for i in range(plate_count):
+            if i in empty:
+                continue
+            ring = cells_vv.get(i) or []
+            frac = spherical_ring_area_fraction(ring) if ring else 0.0
+            want = 0.25 * (1.0 - math.cos(math.radians(radius_deg[i]))) / 2.0
+            if frac < want:
+                small.append(i)
+        if not empty and not small:
+            break
+        for i in empty:
+            si = seeds_units[i]
+            need = max((weights[j] - 1.0 + (si[0] * seeds_units[j][0] + si[1] * seeds_units[j][1] + si[2] * seeds_units[j][2])
+                        for j in range(plate_count) if j != i), default=0.0)
+            weights[i] = max(weights[i], need) + 1e-3
+        for i in small:
+            weights[i] = weights[i] * 1.5 + 0.01 * math.radians(radius_deg[i]) ** 2
+        cells_vv, _edges_vv = vector_voronoi(
+            sites_ll, weights=power_weights_from_sphere(weights))
     areas_frac = coverage_cell_areas(cells_vv)
     areas = [areas_frac.get(i, 0.0) * width * height for i in range(plate_count)]
     total_area = sum(areas) or 1.0

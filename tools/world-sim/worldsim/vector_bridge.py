@@ -78,6 +78,24 @@ DERIVED_FIELDS = (
     "lithosphere.boundary_type",
     "lithosphere.strain_rate",
     "lithosphere.fault_density",
+    "lithosphere.fault_id",
+    "lithosphere.fault_type",
+    "lithosphere.fault_slip_rate_mm_yr",
+)
+
+# Код границы -> тип фаулта (как в GEN state_export._FAULT_OF).
+FAULT_TYPE_OF_CODE = {
+    BOUNDARY_CODES["transform"]: "strike_slip",
+    BOUNDARY_CODES["fracture_zone"]: "transform_fault",
+    BOUNDARY_CODES["subduction"]: "thrust",
+    BOUNDARY_CODES["convergent"]: "thrust",
+    BOUNDARY_CODES["collision"]: "reverse",
+    BOUNDARY_CODES["divergent"]: "normal",
+}
+FAULT_TYPE_NAMES = (
+    "unknown", "normal", "reverse", "thrust", "strike_slip",
+    "strike_slip_normal", "strike_slip_reverse", "oblique", "detachment",
+    "listric", "transform_fault", "other",
 )
 
 
@@ -182,6 +200,7 @@ def derive_vector_diagnostic_grids(
     boundary = [[0] * nx for _ in range(ny)]
     strain = [[0.0] * nx for _ in range(ny)]
     density = [[0.0] * nx for _ in range(ny)]
+    slip = [[0.0] * nx for _ in range(ny)]
     cells_by_code: dict[int, int] = {}
 
     for lito, lines in arcs:
@@ -199,6 +218,13 @@ def derive_vector_diagnostic_grids(
                         strain[j][i] = strain_val
                     if 1.0 / cell_km > density[j][i]:
                         density[j][i] = 1.0 / cell_km
+                    if speed > slip[j][i]:
+                        slip[j][i] = speed
+    # fault_type: код ячейки -> тип фаулта (0 = unknown).
+    fault_type = [
+        [FAULT_TYPE_NAMES.index(FAULT_TYPE_OF_CODE.get(v, "other")) if v else 0 for v in row]
+        for row in boundary
+    ]
     for row in boundary:
         for v in row:
             if v:
@@ -220,6 +246,15 @@ def derive_vector_diagnostic_grids(
     }
     diag["lithosphere.fault_density"] = {
         "units": "1/km", "data": density, **meta,
+    }
+    diag["lithosphere.fault_id"] = {
+        "units": "code", "data": boundary, **meta,
+    }
+    diag["lithosphere.fault_type"] = {
+        "units": "code", "data": fault_type, **meta,
+    }
+    diag["lithosphere.fault_slip_rate_mm_yr"] = {
+        "units": "mm/year", "data": slip, **meta,
     }
 
     record = {

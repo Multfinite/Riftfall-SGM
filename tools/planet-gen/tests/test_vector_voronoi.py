@@ -562,6 +562,20 @@ def test_dominance_predicates_match_bisector():
     assert spherical_bisector(si, sj, 0.0, 1.0) is None
 
 
+def test_vector_voronoi_weights_change_cells():
+    from planetgen.vector_voronoi import vector_voronoi, spherical_ring_area_fraction
+    sites = [(-45.0, 0.0), (0.0, 0.0), (45.0, 0.0)]
+    plain_cells, _ = vector_voronoi(sites)
+    weighted_cells, _ = vector_voronoi(sites, weights=[0.0, 4000.0, 0.0])
+    plain_mid = spherical_ring_area_fraction(plain_cells[1])
+    weighted_mid = spherical_ring_area_fraction(weighted_cells[1])
+    assert weighted_mid > plain_mid + 1e-3, (plain_mid, weighted_mid)
+    # сумма площадей сохраняется (диаграмма - разбиение бокса)
+    total = sum(spherical_ring_area_fraction(c) for c in weighted_cells.values())
+    assert abs(total - 1.0) < 1e-2, total
+    print("weighted voronoi ok")
+
+
 def test_build_vector_coverage_basic():
     import math
     from planetgen.vector_voronoi import build_vector_coverage, lonlat_to_unit
@@ -610,6 +624,7 @@ if __name__ == "__main__":
     test_coverage_cell_areas_planar_voronoi_sum()
     test_coverage_area_report_unclosed_arcs_partial()
     test_dominance_predicates_match_bisector()
+    test_vector_voronoi_weights_change_cells()
     test_build_vector_coverage_basic()
     print("vector_voronoi ok")
 

@@ -7,7 +7,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from planetgen.litoform_view import derive_litoform_masks, plate_motion, render_svg
+from planetgen.litoform_view import plate_motion, render_svg
 
 
 def _state(ny=6, nx=12):
@@ -46,17 +46,6 @@ def _state(ny=6, nx=12):
     }
 
 
-def test_masks_come_from_real_fields():
-    masks, notes = derive_litoform_masks(_state())
-    assert any(any(r) for r in masks["Craton"]), "кратон из province_type"
-    assert any(any(r) for r in masks["Fault"]), "разлом из fault_id"
-    assert any(any(r) for r in masks["SubductionZone"]), "субдукция из boundary_type"
-    assert any(any(r) for r in masks["ContinentalCrust"])
-    assert not any(any(r) for r in masks["Volcano"]), "вулканы в state не данных"
-    assert notes["Volcano"] == "нет данных в state"
-    print("masks ok")
-
-
 def test_plate_motion_one_million_years():
     arrows = plate_motion(_state(), dt_my=1.0)
     assert len(arrows) == 2, arrows
@@ -81,18 +70,16 @@ def test_svg_standalone_with_arrows_and_panels():
     assert 'marker id="arrow"' in svg and "marker-end" in svg, "стрелки скоростей"
     assert "Рельеф и скорости плит" in svg
     assert "Craton" in svg and "Volcano" in svg, "панель на каждую особенность"
-    assert "нет данных в state" in svg
+    assert "нет векторных записей" in svg
     assert "нет векторной дуги движения" in svg, "граничные/фаултовые панели без векторной дуги не откатываются на растр"
     without_ns = svg.replace('xmlns="http://www.w3.org/2000/svg"', "")
     assert "http://" not in without_ns and "https://" not in without_ns, "файл автономный" 
     assert report["arrows"] == 2, report
-    assert "Craton" in report["litoforms_with_data"], report
     assert report["panels"] >= 29, report
     json.dumps(report)
     print("svg ok")
 
 
 if __name__ == "__main__":
-    test_masks_come_from_real_fields()
     test_plate_motion_one_million_years()
     test_svg_standalone_with_arrows_and_panels()

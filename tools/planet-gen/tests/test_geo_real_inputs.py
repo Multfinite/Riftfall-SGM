@@ -140,18 +140,23 @@ def main() -> int:
               "Transform", "FractureZone", "Suture", "IslandArc"}
     check("vector_features: межплитные дуги присутствуют",
           len(litoforms & motion) >= 2, "litoforms=%s" % sorted(litoforms))
-    check("vector_features: дуги - LineString/MultiLineString (не маска)",
-          bool(geom_types) and geom_types <= {"LineString", "MultiLineString",
-                                              "Point", "MultiPoint", "Polygon",
-                                              "MultiPolygon"},
-          "geom=%s" % sorted(str(g) for g in geom_types))
-    check("state: сетки границ/фаултов помечены производным кэшем",
-          all(layers["static"].get(k, {}).get("cache") == "derived-regenerable"
-              for k in ("lithosphere.fault_id", "lithosphere.fault_type")
-              if k in layers["static"])
-          and all(layers.get("diagnostic", {}).get(k, {}).get("cache") == "derived-regenerable"
-                  for k in ("lithosphere.boundary_type", "lithosphere.strain_rate")
-                  if k in layers.get("diagnostic", {})),
+    motion_geoms = {(r.get("geometry") or {}).get("type") for r in vf_table
+                    if isinstance(r, dict)
+                    and (r.get("properties") or {}).get("litoform") in motion}
+    check("vector_features: межплитные дуги - LineString/MultiLineString",
+          bool(motion_geoms) and motion_geoms <= {"LineString", "MultiLineString"},
+          "motion geom=%s" % sorted(str(g) for g in motion_geoms))
+    derived_ids = ("lithosphere.fault_id", "lithosphere.fault_type")
+    diag_ids = ("lithosphere.boundary_type", "lithosphere.strain_rate")
+    present_derived = [layers["static"][k] for k in derived_ids if k in layers["static"]]
+    present_diag = [layers["diagnostic"][k] for k in diag_ids if k in layers.get("diagnostic", {})]
+    check("state: сетки границ/фаултов - производный кэш из дуг",
+          len(present_derived) == 2 and len(present_diag) == 2
+          and all(o.get("cache") == "derived-regenerable"
+                  and o.get("derivedFrom") == "lithosphere.vector_features"
+                  for o in present_derived + present_diag)
+          and any(any(v for row in (o.get("data") or []) for v in row)
+                  for o in present_derived + present_diag),
           "static=%s" % [k for k in layers["static"] if "boundary" in k or "fault" in k])
     intraplate = {"Volcano", "SlabEdge", "IslandArc", "TerraneBoundary",
                   "Ophiolite", "Pluton", "LargeIgneousProvince"}

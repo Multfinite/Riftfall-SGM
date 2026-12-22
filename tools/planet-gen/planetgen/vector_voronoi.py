@@ -92,6 +92,20 @@ def clip_cell_against(poly: list[Point], p: Point, q: Point, weight_diff: float 
     return new_poly, edge
 
 
+def power_weights_from_sphere(weights):
+    """Веса сферической метрики ``dot(seed,r)+w`` -> степенные веса чарта.
+
+    Локально ``dot(s,r) ~ 1 - d_rad^2/2``, поэтому граница ``d_i^2 - 2w_i``
+    совпадает с ``d_j^2 - 2w_j``; в lon/lat-чарте расстояние измеряется в
+    ГРАДУСАХ, значит ``W = 2w * (180/pi)^2`` (рад^2 -> град^2). Без этого
+    масштаба веса радиусов (w ~ 0.006..0.09 рад^2) тонут в градусной метрике
+    и диаграмма фактически равновесная.
+    """
+    if weights is None:
+        return None
+    return [2.0 * float(w) * (180.0 / math.pi) ** 2 for w in weights]
+
+
 def vector_voronoi(sites: Sequence[Point],
                    domain: tuple[float, float, float, float] = (-180.0, -90.0, 180.0, 90.0),
                    weights: Optional[Sequence[float]] = None,
@@ -1601,7 +1615,7 @@ def build_vector_coverage(seeds_units, weights, width=360.0, height=180.0,
         lat = math.degrees(math.asin(max(-1.0, min(1.0, z))))
         sites.append((lon, lat))
 
-    power_weights = [2.0 * float(w) for w in weights[:n]] if weights is not None else None
+    power_weights = power_weights_from_sphere(weights[:n]) if weights is not None else None
     cells, _edges = vector_voronoi(sites, weights=power_weights)
 
     outlines = []

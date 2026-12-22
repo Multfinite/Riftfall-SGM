@@ -48,6 +48,30 @@ def check(name, ok, detail=""):
     return 0 if ok else 1
 
 
+def test_cache_not_persisted():
+    from worldsim.state import save_state, load_state, strip_derived_cache
+    from worldsim.delta import make_state_delta
+    import tempfile, os
+
+    st = _state([_line_record("Transform", [[(-60.0, 0.0), (60.0, 0.0)]])])
+    derive_vector_diagnostic_grids(st)
+    assert "lithosphere.fault_id" in st["layers"]["diagnostic"]
+    with tempfile.TemporaryDirectory() as td:
+        path = os.path.join(td, "state.json")
+        save_state(path, st)
+        loaded = load_state(path)
+        diag = loaded["layers"].get("diagnostic", {})
+        for fid in ("lithosphere.boundary_type", "lithosphere.strain_rate",
+                    "lithosphere.fault_density", "lithosphere.fault_id",
+                    "lithosphere.fault_type", "lithosphere.fault_slip_rate_mm_yr"):
+            assert fid not in diag, fid
+    base = _state()
+    delta = make_state_delta(base, st, base_ref="t0")
+    text = str(delta)
+    assert "derived-regenerable" not in text
+    return 0
+
+
 def main() -> int:
     failures = 0
 
@@ -108,6 +132,8 @@ def main() -> int:
     derive_vector_diagnostic_grids(st, force=True)
     failures += check("векторный вход не изменяется (одно направление)",
                       snapshot == str(st["layers"]["static"]["lithosphere.vector_features"]))
+
+    failures += check("производный кэш не персистится", test_cache_not_persisted() == 0)
 
     print(f"\n{'всё прошло' if failures == 0 else f'провалов {failures}'}")
     return 0 if failures == 0 else 1

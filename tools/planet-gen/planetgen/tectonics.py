@@ -38,8 +38,8 @@ def advance_plates(plates: list[Plate], dt_my: float, *,
                    width: float = 360.0, height: float = 180.0) -> list[Plate]:
     """Сдвинуть все плиты на `dt_my` млн лет и пересчитать их геометрию.
 
-    Если передан `labels_out`, в него копируется карта меток шага —
-    она нужна классификатору границ.
+    Ячейки, площади и контуры строятся векторно (степенная диаграмма +
+    сферические площади); карта меток не нужна.
     """
     count = len(plates)
     seeds = []
@@ -52,21 +52,27 @@ def advance_plates(plates: list[Plate], dt_my: float, *,
         seeds.append(tuple(v / norm for v in moved))
 
     weights = [plate.weight for plate in plates]
-    radii = [plate.radius_deg for plate in plates]
     from .vector_voronoi import (build_vector_coverage, coverage_cell_areas,
-                                 vector_voronoi)
-    sites_ll = []
-    for su in seeds:
-        x, y, z = su
-        lon = math.degrees(math.atan2(y, x))
-        lat = math.degrees(math.asin(max(-1.0, min(1.0, z))))
-        sites_ll.append((lon, lat))
+                                 power_weights_from_sphere, vector_voronoi)
     sites_ll = []
     for su in seeds:
         x, y, z = su
         sites_ll.append((math.degrees(math.atan2(y, x)),
                          math.degrees(math.asin(max(-1.0, min(1.0, z))))))
-    cells_vv, _edges_vv = vector_voronoi(sites_ll, weights=[2.0 * w for w in weights])
+    cells_vv, _edges_vv = vector_voronoi(sites_ll, weights=power_weights_from_sphere(weights))
+    # Векторный rescue как в build_plates: задавленная после поворота плита
+    # получает минимальный вес, при котором её seed принадлежит ей.
+    for _ in range(10):
+        empty = [i for i in range(count) if not cells_vv.get(i)]
+        if not empty:
+            break
+        for i in empty:
+            si = seeds[i]
+            need = max((weights[j] - 1.0 + (si[0] * seeds[j][0] + si[1] * seeds[j][1] + si[2] * seeds[j][2])
+                        for j in range(count) if j != i), default=0.0)
+            weights[i] = max(weights[i], need) + 1e-3
+        cells_vv, _edges_vv = vector_voronoi(
+            sites_ll, weights=power_weights_from_sphere(weights))
     areas_frac = coverage_cell_areas(cells_vv)
     areas = [areas_frac.get(i, 0.0) * width * height for i in range(count)]
     cells = []
@@ -89,6 +95,7 @@ def advance_plates(plates: list[Plate], dt_my: float, *,
             cells=[list(piece) for piece in cells[index]],
             outline=[list(piece) for piece in outlines[index]],
             area_value=areas[index],
+            weight=weights[index],
         ))
     return out
 

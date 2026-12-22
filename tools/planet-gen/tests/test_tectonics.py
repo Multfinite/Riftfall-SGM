@@ -123,6 +123,24 @@ def test_crust_budget_by_style_and_closure():
     print("crust budget ok")
 
 
+def test_checkpoints_after_t0_have_boundaries():
+    """B1-регрессия: каждый tectonic-step, включая после t0, имеет границы и бюджет."""
+    with tempfile.TemporaryDirectory() as td:
+        out = Path(td) / "run"
+        run_steps(_plates(), 2, 5.0, out, grid=GRID, width=WIDTH, height=HEIGHT,
+                  export_history=False)
+        snaps = sorted(out.glob("tectonic-step-*.json"))
+        assert len(snaps) == 3, [s_.name for s_ in snaps]
+        for snap_path in snaps:
+            doc = json.loads(snap_path.read_text(encoding="utf-8"))
+            assert doc["boundaries"], snap_path.name
+            assert doc["boundarySummary"]["total"] > 0, snap_path.name
+            budget = doc["crustBudget"]
+            assert (budget["createdArea"] + budget["consumedArea"]
+                    + budget["thickenedArea"]) > 0, snap_path.name
+    print("checkpoint boundaries ok")
+
+
 def test_plate_history_frames_include_boundaries():
     with tempfile.TemporaryDirectory() as td:
         out = Path(td) / "run"
@@ -174,5 +192,6 @@ if __name__ == "__main__":
     test_steps_snapshots_and_resume()
     test_plate_history_export_is_valid_resource()
     test_crust_budget_by_style_and_closure()
+    test_checkpoints_after_t0_have_boundaries()
     test_plate_history_frames_include_boundaries()
     test_boundary_classification()
