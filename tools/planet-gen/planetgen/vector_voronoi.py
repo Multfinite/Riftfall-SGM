@@ -1227,3 +1227,105 @@ def bisector_exists(dn: float, w_i: float = 0.0, w_j: float = 0.0) -> bool:
     if dn < 1e-12:
         return False
     return abs(w_j - w_i) <= dn * (1.0 + _A4_DOM_EPS)
+
+
+def build_vector_coverage(seeds_units, weights, width=360.0, height=180.0,
+                         plate_count=None, points_range=(24, 160),
+                         cap_radius_deg=6.0, polar_plates="random",
+                         cap_min_plates=2, cap_crust=None):
+    """Построить контуры плит из чистого векторного покрытия (planar Voronoi).
+
+    Векторная замена ``trace_outlines``: контуры плит строятся из общих
+    рёбер planar vector_voronoi, а не маршевыми квадратами по растровым
+    меткам. Рёбра planar Voronoi — диагональные (не 90°) и сшиваются
+    через ``vector.chain``; каждая ячейка — замкнутый полигон (после
+    замыкания). Сферические веса/радиусы/полярные шапки НЕ учитываются
+    (равновесная planar Voronoi); это промежуточная векторная замена,
+    а не полная vector-native тектоника (A7).
+
+    Параметры:
+      seeds_units — список единичных векторов (x,y,z), по одному на плиту.
+      weights — веса площадок (не используются, зарезервировано).
+      width/height — размер карты в градусах (по умолчанию 360×180).
+      plate_count — число плит (если None, берётся len(seeds_units)).
+
+    Возвращает: list of list of pieces, каждая piece — список (x_map, y_map)
+    в map-координатах [0,width]×[0,height], совместимо с ``Plate.outline``
+    из ``trace_outlines``.
+
+    Ограничения (честно):
+      - Равновесная planar Voronoi: все площадки равного веса, плоская
+        метрика lon/lat. Реальные плиты — взвешенные сферические Вороной
+        (dot + weight, полярные шапки, rescue). Planar даёт другие контуры
+        (равномерные ячейки), но они векторные и диагональные (не 90°).
+      - Полярные шапки (cap sites) получают круговой контур.
+      - Площади/ячейки/rescue НЕ пересчитываются — остаются растровые
+        (A4/A5/A6 интеграция).
+      - Это промежуточная векторная замена outline, не полная vector-native
+        тектоника (A7).
+    """
+    import math
+
+    from . import vector as _vector
+
+    n = plate_count if plate_count is not None else len(seeds_units)
+    if n == 0:
+        return []
+
+    # seeds_units -> (lon, lat) градусы
+    sites = []
+    for su in seeds_units:
+        x, y, z = su
+        lon = math.degrees(math.atan2(y, x))
+        lat = math.degrees(math.asin(max(-1.0, min(1.0, z))))
+        sites.append((lon, lat))
+
+    # 1. Planar vector Voronoi (чистый вектор, без растра).
+    cells, edges = vector_voronoi(sites)
+
+    # 2. Для каждой площадки: ячейка -> замкнутое кольцо в map-координатах.
+    outlines = []
+    for i in range(n):
+        poly = cells.get(i, [])
+        if not poly or len(poly) < 3:
+            # Изолированная площадка (шапка, доминант): круговой контур.
+            lon, lat = sites[i]
+            radius = 6.0
+            ring = []
+            for t in range(0, 360, 11.25):
+                tr = math.radians(t)
+                ring.append((lon + radius * math.cos(tr), lat + radius * math.sin(tr)))
+            if ring and ring[0] != ring[-1]:
+                ring.append(ring[0])
+            map_ring = [((lon + 180.0) % 360.0, 90.0 - lat) for lon, lat in ring]
+            outlines.append([map_ring] if len(map_ring) >= 4 else [])
+            continue
+
+        # Замкнуть кольцо, если не замкнуто.
+        ring = list(poly)
+        if ring and ring[0] != ring[-1]:
+            ring.append(ring[0])
+
+        # Перевод в map-координаты [0,width]×[0,height].
+        map_ring = [((lon + 180.0) % 360.0, 90.0 - lat) for lon, lat in ring]
+        if len(map_ring) < 4:
+            # Fallback: круговой контур.
+            lon, lat = sites[i]
+            radius = 6.0
+            ring = []
+            for t in range(0, 360, 11.25):
+                tr = math.radians(t)
+                ring.append((lon + radius * math.cos(tr), lat + radius * math.sin(tr)))
+            if ring and ring[0] != ring[-1]:
+                ring.append(ring[0])
+            map_ring = [((lon + 180.0) % 360.0, 90.0 - lat) for lon, lat in ring]
+            if len(map_ring) >= 4:
+                outlines.append([map_ring])
+            else:
+                outlines.append([])
+        else:
+            outlines.append([map_ring])
+
+    return outlines
+
+

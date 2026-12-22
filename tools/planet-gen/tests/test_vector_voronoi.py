@@ -562,6 +562,27 @@ def test_dominance_predicates_match_bisector():
     assert spherical_bisector(si, sj, 0.0, 1.0) is None
 
 
+def test_build_vector_coverage_basic():
+    import math
+    from planetgen.vector_voronoi import build_vector_coverage, lonlat_to_unit
+    sites_ll = [(0.0, 0.0), (90.0, 0.0), (-90.0, 0.0), (0.0, 60.0)]
+    seeds = [lonlat_to_unit(lon, lat) for lon, lat in sites_ll]
+    weights = [0.5, 0.5, 0.5, 0.5]
+    outlines = build_vector_coverage(seeds, weights)
+    assert len(outlines) == 4, "ожидалось 4 контура, получено %d" % len(outlines)
+    for i, pieces in enumerate(outlines):
+        assert pieces, "плита %d без контура" % i
+        for piece in pieces:
+            assert len(piece) >= 4, "плита %d: слишком мало точек %d" % (i, len(piece))
+            assert piece[0] == piece[-1], "плита %d: контур не замкнут" % i
+            for pt in piece:
+                assert 0.0 <= pt[0] <= 360.0, "map_x вне [0,360]: %s" % pt[0]
+                assert 0.0 <= pt[1] <= 180.0, "map_y вне [0,180]: %s" % pt[1]
+    outlines2 = build_vector_coverage(seeds, weights)
+    assert outlines == outlines2, "build_vector_coverage не детерминирован"
+    print("build_vector_coverage ok")
+
+
 if __name__ == "__main__":
     test_closer_signed_sign()
     test_two_sites_shared_bisector_edge()
@@ -589,4 +610,6 @@ if __name__ == "__main__":
     test_coverage_cell_areas_planar_voronoi_sum()
     test_coverage_area_report_unclosed_arcs_partial()
     test_dominance_predicates_match_bisector()
+    test_build_vector_coverage_basic()
     print("vector_voronoi ok")
+

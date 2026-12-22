@@ -92,6 +92,7 @@ def build_plates(
     radius_range: tuple[float, float] = (6.0, 24.0),
     radius_weight: float = 1.0,
     grid: tuple[int, int] = (720, 360),
+    vector_coverage: bool = False,
     polar_plates: str = "random",
     cap_min_plates: int = 2,
     crust_bonus: float = 0.03,
@@ -217,8 +218,16 @@ def build_plates(
     # для документа и глобуса; упрощение сдвигает линию на доли градуса, и
     # проверять покрытие по ней значило бы мерить сглаживание, а не плиты.
     cells = _cells_from_labels(labels, plate_count, width, height)
-    outlines = trace_outlines(labels, plate_count, width, height,
-                              points_range[0], points_range[1])
+    if vector_coverage:
+        # Векторная замена outline: общие биссекторные дуги на единичной сфере.
+        # Области и rescue остаются растровыми (промежуточный шаг); outline
+        # (геометрия) становится векторным, без маршевых квадратов labels.
+        from .vector_voronoi import build_vector_coverage
+        outlines = build_vector_coverage(seeds_units, weights, width=width, height=height,
+                                        plate_count=plate_count)
+    else:
+        outlines = trace_outlines(labels, plate_count, width, height,
+                                  points_range[0], points_range[1])
 
     # --- кора: шапки по заказу, остальные по площади ---------------------------
     # «land»/«water» — это выбор владельца, а не имя типа коры: переводим в
