@@ -38,6 +38,7 @@ def _rotate(v, axis, angle):
 def advance_plates(plates: list[Plate], dt_my: float, *, grid=(720, 360),
                    width: float = 360.0, height: float = 180.0,
                    points_range: tuple[int, int] = (24, 160),
+                   vector_coverage: bool = False,
                    labels_out: list | None = None) -> list[Plate]:
     """Сдвинуть все плиты на `dt_my` млн лет и пересчитать их геометрию.
 
@@ -63,7 +64,12 @@ def advance_plates(plates: list[Plate], dt_my: float, *, grid=(720, 360),
     areas = _areas(labels, count, width, height)
     areas = _rescue_small_plates(labels, seeds, radii, areas, count, width, height)
     cells = _cells_from_labels(labels, count, width, height)
-    outlines = trace_outlines(labels, count, width, height, points_range[0], points_range[1])
+    if vector_coverage:
+        from .vector_voronoi import build_vector_coverage
+        outlines = build_vector_coverage(seeds, weights, width=width, height=height,
+                                        plate_count=count)
+    else:
+        outlines = trace_outlines(labels, count, width, height, points_range[0], points_range[1])
 
     out = []
     for index, plate in enumerate(plates):
@@ -320,6 +326,7 @@ def latest_snapshot(directory) -> tuple[list[Plate], float, str] | None:
 def run_steps(plates: list[Plate], steps: int, dt_my: float, out_dir, *,
               resume_dir=None, grid=(720, 360), width: float = 360.0,
               height: float = 180.0, points_range: tuple[int, int] = (24, 160),
+              vector_coverage: bool = False,
               export_history: bool = True, world_id: str = "earth-0") -> dict:
     """Пройти `steps` шагов по `dt_my` млн лет, сохраняя снимки и историю плит.
 
@@ -351,7 +358,8 @@ def run_steps(plates: list[Plate], steps: int, dt_my: float, out_dir, *,
     for _ in range(steps):
         labels: list = []
         plates = advance_plates(plates, dt_my, grid=grid, width=width, height=height,
-                                points_range=points_range, labels_out=labels)
+                                points_range=points_range,
+                                vector_coverage=vector_coverage, labels_out=labels)
         t_my = round(t_my + dt_my, 6)
         bounds = classify_boundaries(plates, labels, width=width, height=height)
         if out is not None:

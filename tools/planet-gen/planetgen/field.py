@@ -1021,6 +1021,7 @@ def solve_planet(seed: int, width: float, height: float, params, algorithm: str,
             grid=params.plate_radius_grid,
             width=width, height=height,
             points_range=(params.plate_points_min, params.plate_points_max),
+            vector_coverage=params.vector_coverage,
             export_history=True,
         )
         plates = _tec["plates"]
