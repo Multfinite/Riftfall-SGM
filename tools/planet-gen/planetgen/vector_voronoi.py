@@ -1307,25 +1307,27 @@ def build_vector_coverage(seeds_units, weights, width=360.0, height=180.0,
         if ring and ring[0] != ring[-1]:
             ring.append(ring[0])
 
-        # Сглаживание Чайкиным (1 итерация, замкнутое кольцо).
+        # Сглаживание Чайкиным (2 итерации, замкнутое кольцо).
         if len(ring) >= 4:
             closed = ring[0] == ring[-1]
             pts = ring[:-1] if closed else list(ring)
-            new_pts = []
-            nn = len(pts)
-            for k in range(nn):
-                p0 = pts[k]
-                p1 = pts[(k + 1) % nn]
-                q = (p0[0] + (p1[0] - p0[0]) * 0.25,
-                     p0[1] + (p1[1] - p0[1]) * 0.25)
-                r = (p0[0] + (p1[0] - p0[0]) * 0.75,
-                     p0[1] + (p1[1] - p0[1]) * 0.75)
-                new_pts.append(q)
-                new_pts.append(r)
-            pts = new_pts
+            for _pass in range(2):
+                new_pts = []
+                nn = len(pts)
+                for k in range(nn):
+                    p0 = pts[k]
+                    p1 = pts[(k + 1) % nn]
+                    q = (p0[0] + (p1[0] - p0[0]) * 0.25,
+                         p0[1] + (p1[1] - p0[1]) * 0.25)
+                    r = (p0[0] + (p1[0] - p0[0]) * 0.75,
+                         p0[1] + (p1[1] - p0[1]) * 0.75)
+                    new_pts.append(q)
+                    new_pts.append(r)
+                pts = new_pts
             if closed:
                 pts.append(pts[0])
             ring = pts
+
 
         # Перевод в map-координаты [0,width]×[0,height].
         map_ring = [((lon + 180.0) % 360.0, 90.0 - lat) for lon, lat in ring]
