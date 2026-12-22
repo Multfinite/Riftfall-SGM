@@ -263,75 +263,10 @@ def _plate_geo_inputs(*, plates: Any, labels: Any,
     if outline_pairs:
         result["plate_outlines"] = outline_pairs
 
-    # ── границы/деформации по field.py (PlateMotion + _boundary_kind) ────────
-    try:
-        from .field import PlateMotion, _boundary_kind, _unit, motion_components
-    except Exception:  # pragma: no cover - field.py всегда есть в пакете
-        return result
-    radius_m = float(getattr(params, "planet_radius_km", 9556.5) or 9556.5) * 1000.0
-    motions = [PlateMotion(p, radius_m) for p in plate_list]
-    seeds = [np.asarray(_unit(90.0 - p.seed_point[1], p.seed_point[0] - 180.0), dtype=float)
-             for p in plate_list]
-    vecs = _unit_vectors(ny, nx)
-    cell_width_m = math.pi * radius_m / max(1, ny)
-    cell_width_km = max(1e-6, cell_width_m / 1000.0)
-    boundary_type = np.zeros((ny, nx), dtype=np.uint8)
-    strain_rate = np.zeros((ny, nx), dtype=np.float32)
-    fault_density = np.zeros((ny, nx), dtype=np.float32)
-    fault_id = np.zeros((ny, nx), dtype=np.uint8)
-    fault_type = np.zeros((ny, nx), dtype=np.uint8)
-    slip_rate = np.zeros((ny, nx), dtype=np.float32)
-    fault_type_code = {
-        "convergent": FAULT_TYPE_NAMES.index("thrust"),
-        "divergent": FAULT_TYPE_NAMES.index("normal"),
-        "transform": FAULT_TYPE_NAMES.index("strike_slip"),
-    }
-    transform_fault_code = FAULT_TYPE_NAMES.index("transform_fault")
-    for j in range(ny):
-        for i in range(nx):
-            here = int(index[j, i])
-            neighbours = [int(index[j, (i + 1) % nx])]
-            if j + 1 < ny:
-                neighbours.append(int(index[j + 1, i]))
-            r = (float(vecs[j, i, 0]), float(vecs[j, i, 1]), float(vecs[j, i, 2]))
-            for other in neighbours:
-                if other == here:
-                    continue
-                try:
-                    kind, approach = _boundary_kind(
-                        motions[here], motions[other], r, seeds[here], seeds[other])
-                except Exception:
-                    continue
-                kind = str(kind)
-                has_slip = abs(approach) >= 5.0
-                code = boundary_type_code(kind, crusts[here], crusts[other], has_slip=has_slip)
-                if code > 0 and code > int(boundary_type[j, i]):
-                    boundary_type[j, i] = code
-                    fault_id[j, i] = min(255, code)
-                    if kind in fault_type_code:
-                        fault_type[j, i] = fault_type_code[kind]
-                        if kind == "transform" and not has_slip:
-                            fault_type[j, i] = transform_fault_code
-                strain = abs(approach) * 1e-3 / float(SECONDS_PER_YEAR) / cell_width_m
-                if strain > float(strain_rate[j, i]):
-                    strain_rate[j, i] = strain
-                if code > 0 and 1.0 / cell_width_km > float(fault_density[j, i]):
-                    fault_density[j, i] = 1.0 / cell_width_km
-                if abs(approach) > abs(float(slip_rate[j, i])):
-                    slip_rate[j, i] = approach
-    # Справочник fault_id → тип/скорость, чтобы ссылки static.fault_id не висели (G5).
+    # B3/C3: ny×nx raster classification removed. Canonical boundary/fault info
+    # comes from vector typed lines (typed_boundary_geoms) and vector features.
+    # faults_table is built from vector features, not raster classification.
     faults_table = []
-    for code in sorted({int(v) for v in fault_id.flat if v > 0}):
-        same = slip_rate[fault_id == code]
-        faults_table.append({
-            "recordId": f"fault:{code}", "recordSchema": GEO_RECORD_SCHEMA,
-            "type": "fault", "faultId": code,
-            "faultType": FAULT_TYPE_NAMES[int(fault_type[fault_id == code][0])],
-            "boundaryId": 0,
-            "slipRateMmYr": round(float(same[np.argmax(np.abs(same))]), 3) if same.size else 0.0,
-            "proxy": True, "source": "generated", "producer": "lithosphere.faults@0.1.0",
-        })
-
     # V2/V4 vector-first: гладкие типизированные границы на полном разрешении
     # карты меток плит (fine_grid), а не ступенчатые центрлайны с сетки 64×32.
     def classify_boundary(p: int, q: int, lon: float, lat: float) -> str | None:
@@ -385,12 +320,6 @@ def _plate_geo_inputs(*, plates: Any, labels: Any,
     result["typed_boundary_geoms"] = typed_geoms
 
     result.update({
-        "boundary_type": boundary_type,
-        "strain_rate": strain_rate,
-        "fault_density": fault_density,
-        "fault_id": fault_id,
-        "fault_type": fault_type,
-        "fault_slip_rate": slip_rate,
         "faults_table": faults_table,
     })
     return result
