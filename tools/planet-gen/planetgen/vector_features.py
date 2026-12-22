@@ -3,7 +3,7 @@
 Переход от grid-first хранения к vector-first (см.
 docs/plans/vector-first-transition-plan.md, фазы V1–V6):
 
-* контуры плит (``Plate.outline`` уже вычислены в plates.trace_outlines)
+* контуры плит (``Plate.outline`` уже вычислены в plates.build_plates)
   сериализуются как vector-feature records, а не выбрасываются (V1);
 * маски литосферных особенностей векторизуются один раз при генерации
   (точки -> MultiPoint, остальное -> MultiPolygon) и хранятся в state (V2/V3);
@@ -279,7 +279,7 @@ def trace_typed_boundaries(labels: Any, classify: Any, *,
                            smooth_iterations: int = 2) -> dict[str, dict]:
     """Гладкие типизированные границы плит на карте меток высокого разрешения.
 
-    Маршевые квадраты (как ``plates.trace_outlines``), но каждый сегмент
+    Маршевые квадраты по сетке, но каждый сегмент
     типизируется по паре соседних плит через ``pair_info`` (код/кора из
     попарной классификации ``_plate_geo_inputs``). Сегменты одного типа
     сшиваются (``vector.chain``), сглаживаются Чайкиным и переводятся в
