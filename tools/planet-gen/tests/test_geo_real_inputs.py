@@ -155,7 +155,7 @@ def main() -> int:
           and all(o.get("cache") == "derived-regenerable"
                   and o.get("derivedFrom") == "lithosphere.vector_features"
                   for o in present_derived + present_diag)
-          and any(any(v for row in (o.get("data") or []) for v in row)
+          and all(any(v for row in (o.get("data") or []) for v in row)
                   for o in present_derived + present_diag),
           "static=%s" % [k for k in layers["static"] if "boundary" in k or "fault" in k])
     intraplate = {"Volcano", "SlabEdge", "IslandArc", "TerraneBoundary",

@@ -123,6 +123,20 @@ def test_crust_budget_by_style_and_closure():
     print("crust budget ok")
 
 
+def test_boundary_pairs_are_0based_attributed():
+    """Рёбра покрытия 0-based: plateA/plateB в границах шага - позиции плит."""
+    from planetgen.tectonics import classify_boundaries_vector
+    plates = _plates()
+    recs = classify_boundaries_vector(plates, width=WIDTH, height=HEIGHT, grid=GRID)
+    assert recs, "границы есть"
+    ids = {r["plateA"] for r in recs} | {r["plateB"] for r in recs}
+    # все индексы - позиции существующих плит (0..n-1), без сдвига на plate_id
+    assert ids <= set(range(len(plates))), (sorted(ids), len(plates))
+    assert min(ids) == 0, "пара с индексом 0 не потеряна"
+    assert all(r["plateA"] < r["plateB"] for r in recs)
+    print("boundary pairs ok")
+
+
 def test_checkpoints_after_t0_have_boundaries():
     """B1-регрессия: каждый tectonic-step, включая после t0, имеет границы и бюджет."""
     with tempfile.TemporaryDirectory() as td:
@@ -192,6 +206,7 @@ if __name__ == "__main__":
     test_steps_snapshots_and_resume()
     test_plate_history_export_is_valid_resource()
     test_crust_budget_by_style_and_closure()
+    test_boundary_pairs_are_0based_attributed()
     test_checkpoints_after_t0_have_boundaries()
     test_plate_history_frames_include_boundaries()
     test_boundary_classification()

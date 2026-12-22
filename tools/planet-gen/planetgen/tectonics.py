@@ -60,8 +60,9 @@ def advance_plates(plates: list[Plate], dt_my: float, *,
         sites_ll.append((math.degrees(math.atan2(y, x)),
                          math.degrees(math.asin(max(-1.0, min(1.0, z))))))
     cells_vv, _edges_vv = vector_voronoi(sites_ll, weights=power_weights_from_sphere(weights))
-    # Векторный rescue как в build_plates: задавленная после поворота плита
-    # получает минимальный вес, при котором её seed принадлежит ей.
+    # Векторный rescue (упрощённый build_plates): задавленная после поворота
+    # плита получает минимальный вес, при котором её seed принадлежит ей;
+    # роста до номинальной шапки здесь нет (только непустота ячейки).
     for _ in range(10):
         empty = [i for i in range(count) if not cells_vv.get(i)]
         if not empty:
@@ -118,7 +119,9 @@ def classify_boundaries_vector(plates: list[Plate], *, width: float = 360.0,
     belt_deg = float(height) / max(1, rows)
     sites = [((x / width) * 360.0 - 180.0, 90.0 - (y / height) * 180.0)
              for x, y in (p.seed_point for p in plates)]
-    _cells, edges = vector_voronoi(sites)
+    from .vector_voronoi import power_weights_from_sphere
+    _cells, edges = vector_voronoi(
+        sites, weights=power_weights_from_sphere([p.weight for p in plates]))
 
     def ang_between(a, b):
         va = _unit_of(a[0] + 180.0, 90.0 - a[1], width, height)
@@ -140,10 +143,11 @@ def classify_boundaries_vector(plates: list[Plate], *, width: float = 360.0,
         norm = math.sqrt(sum(v * v for v in mid)) or 1.0
         mid = tuple(v / norm for v in mid)
         half = length / 2.0
-        rec["lon"] += mid[1] and (math.degrees(math.atan2(mid[1], mid[0])) * half)
+        rec["lon"] += math.degrees(math.atan2(mid[1], mid[0])) * half
         rec["lat"] += math.degrees(math.asin(max(-1.0, min(1.0, mid[2])))) * half
 
-    by_id = {int(p.plate_id): p for p in plates}
+    # Индексы рёбер 0-based; plate_id = index + 1, поэтому ищем по позиции.
+    by_id = {index: p for index, p in enumerate(plates)}
     out = []
     for (a, b), rec in sorted(pairs.items()):
         if a not in by_id or b not in by_id:

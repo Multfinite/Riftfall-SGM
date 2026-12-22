@@ -264,7 +264,7 @@ flowchart TB
 | `_label_grid` labels, `trace_outlines` rings | `vector_voronoi` степенная диаграмма (веса W=2w·(180/π)²) + сферические площади | `plates.Plate.outline`, топология | **готово по сетке**: `_label_grid`/`_areas`/`_cells_from_labels`/`_rescue_small_plates`/`trace_outlines` удалены. Остались `_resample_labels`/`_nearest_plate_index` (state_export) как производные проекции `plate_id/crust/province` из векторного покрытия, не классификатор границ |
 | `advance_plates` перерастеризация | векторная эволюция дуг/полюсов Эйлера, сохранение shared topology | tectonic history, чекпойнты | **частично (A7)**: шаги идут на векторном покрытии, границы шага классифицируются по общим рёбрам (`classify_boundaries_vector`), чекпойнты непусты. Полная топологическая эволюция общих дуг при расходящихся полюсах — открытый риск §7, не заявлено готовым |
 | маски volcano/LIP/hotspot/seamount/окраины/бассейны | собственные внутриплитные векторные точки/полигоны (не Эйлеровы дуги) | `vector_features`, view | ETL `mask-vectorize` с provenance; тонкие фринжи честно пропускаются; растровый источник масок остаётся входом ETL |
-| viewer `_mask_paths`/`_dot_paths` | `_vector_geometry_paths` | SVG | **частично (D2)**: панели-особенности рендерятся только из вектора (нет вектора — пустая панель); сводная панель ещё строится по маскам, `derive_litoform_masks` жив |
+| viewer `_mask_paths`/`_dot_paths` | `_vector_geometry_paths` | SVG | **готово (D2)**: панели рендерятся только из вектора (нет вектора — пустая панель); сводная mask-панель и mask-функции удалены |
 
 ## 7. Открытая проблема динамической топологии (честный риск волны 2)
 

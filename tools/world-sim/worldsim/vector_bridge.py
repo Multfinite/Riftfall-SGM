@@ -220,7 +220,8 @@ def derive_vector_diagnostic_grids(
                         density[j][i] = 1.0 / cell_km
                     if speed > slip[j][i]:
                         slip[j][i] = speed
-    # fault_type: код ячейки -> тип фаулта (0 = unknown).
+    # fault_type: код ячейки -> тип фаулта (0 = unknown). fault_id — это код
+    # границы (proxy id разлома, не уникальный id сегмента), как в GEN.
     fault_type = [
         [FAULT_TYPE_NAMES.index(FAULT_TYPE_OF_CODE.get(v, "other")) if v else 0 for v in row]
         for row in boundary
@@ -247,13 +248,24 @@ def derive_vector_diagnostic_grids(
     diag["lithosphere.fault_density"] = {
         "units": "1/km", "data": density, **meta,
     }
+    # Поля дублируются в свои контрактные слои (geology-data-contract):
+    # static fault_id/fault_type, initial fault_slip_rate_mm_yr. Все несут
+    # cache-маркер и регенерируются из вектора на каждом тике.
     diag["lithosphere.fault_id"] = {
         "units": "code", "data": boundary, **meta,
     }
     diag["lithosphere.fault_type"] = {
         "units": "code", "data": fault_type, **meta,
     }
-    diag["lithosphere.fault_slip_rate_mm_yr"] = {
+    static_layer = state.setdefault("layers", {}).setdefault("static", {})
+    initial_layer = state.setdefault("layers", {}).setdefault("initial", {})
+    static_layer["lithosphere.fault_id"] = {
+        "units": "code", "data": boundary, **meta,
+    }
+    static_layer["lithosphere.fault_type"] = {
+        "units": "code", "data": fault_type, **meta,
+    }
+    initial_layer["lithosphere.fault_slip_rate_mm_yr"] = {
         "units": "mm/year", "data": slip, **meta,
     }
 

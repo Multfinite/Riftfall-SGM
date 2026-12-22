@@ -19,12 +19,10 @@ from __future__ import annotations
 import argparse
 import json
 import math
-import re
 from pathlib import Path
 
 from .isobands import build_bands
 from .litoform_maps import LITOFORM_TYPES
-from .state_export import CRUST_TYPE_NAMES, PROVINCE_TYPE_NAMES
 
 PANEL_W = 600
 PANEL_H = 300
@@ -34,12 +32,6 @@ LEGEND_H = 22
 HEADER_H = 64
 ARROW_PX_PER_DEG = 30.0
 
-# Код границы -> litoform, который эта граница означает.
-BOUNDARY_TO_LITOFORM = {
-    1: "MidOceanRidge", 2: "OrogenicBelt", 3: "SubductionZone", 4: "Suture",
-    5: "Transform", 6: "PassiveContinentalBoundary", 7: "FractureZone",
-    10: "IslandArc", 11: "IslandArc",
-}
 
 # Межплитные границы и фаулты, которые в vector-native ядре существуют только
 # как векторные дуги относительного движения плит. Для них запрещён откат на
@@ -90,15 +82,6 @@ def _to_ny_nx(grid, ny, nx):
             row.append(src[min(i, len(src) - 1)])
         out.append(row)
     return out
-
-
-def _coast(ocean, j, i, ny, nx):
-    here = float(ocean[j][i]) > 0.5
-    for dj, di in ((-1, 0), (1, 0), (0, -1), (0, 1)):
-        jj, ii = j + dj, (i + di) % nx
-        if 0 <= jj < ny and (float(ocean[jj][ii]) > 0.5) != here:
-            return True
-    return False
 
 
 def _unit(lat_deg, lon_deg):
@@ -346,7 +329,6 @@ def render_svg(state, out_path, *, title="Карты планеты", dt_my=1.0)
     if not (ny and nx):
         raise ValueError("state has no grids to draw")
     arrows = plate_motion(state, dt_my)
-    notes: dict = {}
 
     # V4 vector-first: векторные особенности из state (table vector-feature).
     # Если для панели есть вектор — рендерим его напрямую, без маршевых квадратов.
@@ -416,12 +398,12 @@ def render_svg(state, out_path, *, title="Карты планеты", dt_my=1.0)
         if arc_only:
             empty = None if paths else "нет векторной дуги движения"
         else:
-            empty = None if paths else notes.get(name, "нет векторных записей")
+            empty = None if paths else ("нет векторных записей")
         panels.append({
             "key": name,
             "title": f"{name} ({meta.get('role', '')}) — {len(vec_geoms or [])} векторных записей",
             "paths": paths,
-            "arrows": [], "legend": notes.get(name, ""),
+            "arrows": [], "legend": (""),
             "empty": empty,
         })
 

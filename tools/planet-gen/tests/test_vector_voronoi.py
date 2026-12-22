@@ -562,6 +562,19 @@ def test_dominance_predicates_match_bisector():
     assert spherical_bisector(si, sj, 0.0, 1.0) is None
 
 
+def test_power_weights_from_sphere_scale():
+    import math
+    from planetgen.vector_voronoi import power_weights_from_sphere
+    w = [0.01, 0.05]
+    got = power_weights_from_sphere(w)
+    expect = [2 * 0.01 * (180 / math.pi) ** 2, 2 * 0.05 * (180 / math.pi) ** 2]
+    assert all(abs(a - b) < 1e-12 for a, b in zip(got, expect)), (got, expect)
+    # градусная метрика: без масштаба веса сферы (рад^2) тонули бы
+    assert got[1] > 1000 * w[1], got
+    assert power_weights_from_sphere(None) is None
+    print("sphere->power weights ok")
+
+
 def test_vector_voronoi_weights_change_cells():
     from planetgen.vector_voronoi import vector_voronoi, spherical_ring_area_fraction
     sites = [(-45.0, 0.0), (0.0, 0.0), (45.0, 0.0)]
@@ -624,6 +637,7 @@ if __name__ == "__main__":
     test_coverage_cell_areas_planar_voronoi_sum()
     test_coverage_area_report_unclosed_arcs_partial()
     test_dominance_predicates_match_bisector()
+    test_power_weights_from_sphere_scale()
     test_vector_voronoi_weights_change_cells()
     test_build_vector_coverage_basic()
     print("vector_voronoi ok")
