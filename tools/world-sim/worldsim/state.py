@@ -37,6 +37,30 @@ def set_field_data(state: dict[str, Any], layer: str, field_id: str, data: Any, 
         layer_obj[field_id] = entry
 
 
+def strip_derived_cache(layer_obj: Any) -> Any:
+    """Убрать поля с cache='derived-regenerable' перед персистом.
+
+    Производный кэш (например, диагностические сетки из векторных дуг,
+    worldsim.vector_bridge) регенерируется из канонических векторных таблиц
+    при каждом тике и не является ни источником, ни объектом хранения:
+    в снапшоты и дельты он не попадает.
+    """
+    if not isinstance(layer_obj, dict):
+        return layer_obj
+    return {k: v for k, v in layer_obj.items()
+            if not (isinstance(v, dict) and v.get("cache") == "derived-regenerable")}
+
+
+def strip_state_derived_cache(state: dict[str, Any]) -> dict[str, Any]:
+    """Копия state без производного кэша во всех слоях (для записи на диск)."""
+    out = dict(state)
+    layers = state.get("layers")
+    if isinstance(layers, dict):
+        out["layers"] = {name: strip_derived_cache(obj) if isinstance(obj, dict) else obj
+                         for name, obj in layers.items()}
+    return out
+
+
 def load_state(path: str | Path) -> dict[str, Any]:
     path = Path(path)
     data = json.loads(path.read_text(encoding="utf-8"))
@@ -47,8 +71,10 @@ def load_state(path: str | Path) -> dict[str, Any]:
 def save_state(path: str | Path, state: dict[str, Any]) -> None:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    validate_state(state)
-    path.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+    # Производный кэш не персистится (регенерируется из векторных таблиц).
+    stored = strip_state_derived_cache(state)
+    validate_state(stored)
+    path.write_text(json.dumps(stored, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
 
 
 def validate_state(state: dict[str, Any]) -> None:
