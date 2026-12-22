@@ -282,9 +282,34 @@ def test_thermohaline_flux_sign():
     t = np.array([25.0, 5.0])
     sal = np.array([34.0, 36.0])
     flux = do.thermohaline_flux(g, t_sfc=t, salinity_ppt=sal)
+    # manual formula check
+    rho = np.asarray(__import__("planetgen.climate.ocean", fromlist=["density_water"]).density_water(t, sal), dtype=float)
+    grad = np.asarray(tr.gradient(g, rho), dtype=float).reshape(-1)
+    expected = -float(do.K_TH_DEFAULT) * grad
+    ea = tr.edge_a(g); eb = tr.edge_b(g)
+    water = np.array([True, True])
+    edge_water = water[ea] & water[eb]
+    expected = np.where(edge_water, expected, 0.0)
+    assert np.allclose(flux, expected, atol=1e-9), (flux, expected)
     # rho_b > rho_a -> flux a->b should be negative (production convention)
     assert flux[0] < 0, flux
+    assert do.antisymmetry_check(g, flux)
+    assert abs(do.flux_residual(g, flux)) < 1e-9
     print("thermohaline sign ok", float(flux[0]))
+
+
+def test_thermohaline_flux_edge_no_double():
+    g = _make_graph()
+    n = g.n_domains
+    t = np.full(n, 10.0)
+    sal = np.full(n, 35.0)
+    th = do.thermohaline_flux(g, t_sfc=t, salinity_ppt=sal)
+    res = do.ocean_circulation_domains(
+        g, u_wind=np.zeros(n), v_wind=np.zeros(n), t_sfc=t,
+        thermohaline=True, thermohaline_flux=th)
+    # no double-count: flux_total == wind flux + th
+    assert np.allclose(res["flux_total"], res["flux"] + th, atol=1e-9)
+    print("thermohaline edge no-double ok")
 
 
 def test_ice_flow_mask_barrier():
@@ -298,7 +323,7 @@ def test_ice_flow_mask_barrier():
     assert fm.shape in ((n,), (12, n)), fm.shape
     # annual mask
     if fm.ndim == 2:
-        fm_a = fm[0] if False else do.flow_mask(g, t_month=t_month, annual=True)
+        fm_a = do.flow_mask(g, t_month=t_month, annual=True)
     else:
         fm_a = fm
     res = do.ocean_circulation_domains(g, u_wind=np.zeros(n), v_wind=np.zeros(n),
@@ -365,6 +390,7 @@ if __name__ == "__main__":
     test_hooks_flux()
     test_thermohaline_flux_properties()
     test_thermohaline_flux_sign()
+    test_thermohaline_flux_edge_no_double()
     test_ice_flow_mask_barrier()
     test_ice_does_not_change_relief_is_water()
     test_ice_determinism()

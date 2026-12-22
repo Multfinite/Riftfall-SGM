@@ -44,7 +44,7 @@ Per domain density:
 `rho = RHO_WATER * (1 - alpha_T*(T - T0) + beta_S*(S - S0))`
 with `alpha_T = THERMAL_EXPANSION_K`, `beta_S = HALINE_CONTRACTION_PPT`.
 
-Edge flux (orientation a -> b, a < b):
+Edge flux (orientation as stored in edge: edge_a -> edge_b):
 `flux_th[e] = -k_th * (shared_length_m[e] / length_m[e]) * (rho[b] - rho[a])`
 on edges where both endpoints are ocean water and passable; 0 otherwise.
 This is the vector analogue of `climate.ocean._thermohaline_mesh`. Antisymmetric

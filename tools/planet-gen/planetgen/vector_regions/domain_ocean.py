@@ -17,12 +17,15 @@ V3b-5b wind bridge.  Implements a single bounded vertical slice:
 * diagnostics: flux residual, divergence before/after, speed mean, SST range,
   salinity range, mass/flux conservation.
 
-Thermohaline deep circulation and sea ice are intentionally NOT in this
-slice (V3b-5d / V4).  Hooks ``thermohaline_flux`` / ``ice_mask`` /
-``flow_mask`` accept optional external contributions (default None =
-wind-driven only) so V3b-5d/V4 can plug in without changing this module.
+Thermohaline flux (density-gradient) and sea-ice barriers ARE part of this
+slice (V3b-5d): ``thermohaline_flux`` computes an edge flux from
+``climate.ocean.density_water``, and ``ice_mask``/``flow_mask`` (plus
+monthly variants) exclude blocked cells from the effective water mask.
+Hooks ``thermohaline_flux`` / ``ice_mask`` / ``flow_mask`` /
+``external_flux`` accept optional contributions (default None =
+wind-driven only).
 
-All climate/ocean/solver access is read-only (import only).  No production
+All climate/ocean/solver/ice access is read-only (import only).  No production
 climate module or legacy ``planetgen/vector.py`` is modified.
 """
 from __future__ import annotations
@@ -354,7 +357,10 @@ def _run_ocean(graph, *, u_wind=None, v_wind=None, t_sfc=None,
             u_total = u_total + th
             u_total = np.where(water_eff, u_total, 0.0)
         elif th.size == g.n_edges:
-            flux_total = flux_total + th
+            # Replace the thermohaline part instead of adding: the core
+            # (thermohaline=True) already contributes flux_th, so adding
+            # th on top would double-count. res["flux"] is the wind-only flux.
+            flux_total = np.asarray(res.get("flux"), dtype=float).copy() + th
         else:
             raise ValueError("thermohaline_flux shape mismatch")
 
