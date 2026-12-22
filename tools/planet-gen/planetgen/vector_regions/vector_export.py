@@ -193,6 +193,8 @@ def _precip_list(graph, precip) -> list[float] | None:
     if hasattr(precip, "codes") and isinstance(getattr(precip, "codes"), Mapping):
         # not a precip container; ignore
         pass
+    if precip is not None:
+        raise ValueError(f"could not coerce precipitation input to per-domain list")
     return None
 
 
@@ -325,7 +327,9 @@ def export_climate_polygons(graph, codes=None, *, is_water=None, water=None,
         except Exception as exc:
             raise ValueError(f"dissolve failed for code {k}: {exc}") from exc
         if not merged_pieces:
-            merged_pieces = list(all_pieces)
+            if not all_pieces:
+                continue
+            raise ValueError(f"dissolve produced no pieces for code {k}")
 
         # antimeridian-safe
         safe_pieces = []
@@ -339,7 +343,9 @@ def export_climate_polygons(graph, codes=None, *, is_water=None, water=None,
             else:
                 safe_pieces.append(piece)
         if not safe_pieces:
-            safe_pieces = list(all_pieces)
+            if not all_pieces:
+                continue
+            raise ValueError(f"antimeridian split produced no pieces for code {k}")
 
         color = color_of.get(k, _color(keys.index(k), len(keys)))
         if banded:

@@ -220,6 +220,100 @@ def test_json_valid():
     print("json valid ok")
 
 
+def test_classify_aridity():
+    height, water = _small_height_water()
+    nx, ny = 4, 2
+    g = rb.build_relief_domain_graph(height, nx, ny, sea_level=0.0)
+    res = dc.classify_domains(g, height_m=height, is_water=water, scheme="aridity")
+    # codes are aridity ints; labels 'aridity-{code}'
+    for did, code in res.items():
+        assert res.labels[did] == f"aridity-{code}", (res.labels[did], code)
+    print("aridity scheme ok", sorted(set(res.values())))
+
+
+def test_export_units_parameter():
+    height, water = _small_height_water()
+    nx, ny = 4, 2
+    g = rb.build_relief_domain_graph(height, nx, ny, sea_level=0.0)
+    precip = [[100.0, 100.0, 800.0, 1200.0], [100.0, 100.0, 900.0, 1300.0]]
+    fc = ve.export_climate_polygons(g, None, is_water=water, precip=precip, units="mm/yr")
+    assert fc["features"]
+    for f in fc["features"]:
+        assert f["properties"]["unit"] == "mm/yr"
+        assert "mm/yr" in f["properties"]["label"]
+    # default
+    fc2 = ve.export_climate_polygons(g, None, is_water=water, precip=precip)
+    for f in fc2["features"]:
+        assert f["properties"]["unit"] == "mm/year"
+    print("units parameter ok")
+
+
+def test_export_2d_water_mask():
+    height, water = _small_height_water()
+    nx, ny = 4, 2
+    g = rb.build_relief_domain_graph(height, nx, ny, sea_level=0.0)
+    water2d = np.asarray(water, dtype=int)
+    res = dc.classify_domains(g, height_m=height, is_water=water2d)
+    fc = ve.export_climate_polygons(g, res, is_water=water2d)
+    water_ids = [d.id for d in g.domains if d.is_water or str(d.kind).lower() in ("ocean", "shelf")]
+    total = sum(f["properties"].get("domains", 0) for f in fc["features"])
+    land_count = sum(1 for d in g.domains if not (d.is_water or str(d.kind).lower() in ("ocean", "shelf")))
+    assert total == land_count
+    print("2d water mask ok", total)
+
+
+def test_2d_raster_failure_raises():
+    height, water = _small_height_water()
+    nx, ny = 4, 2
+    g = rb.build_relief_domain_graph(height, nx, ny, sea_level=0.0)
+    bad = [[1.0, 2.0], [3.0, float("nan")]]
+    try:
+        dc.classify_domains(g, height_m=bad, is_water=water)
+        raise AssertionError("expected ValueError for NaN 2D raster")
+    except ValueError:
+        pass
+    print("2d raster failure raises ok")
+
+
+def test_export_antimeridian_crossing():
+    from planetgen.vector_regions.domain_graph import Domain, DomainGraph
+    poly = [[[[-179.0, 0.0], [179.0, 0.0], [179.0, 1.0], [-179.0, 1.0], [-179.0, 0.0]]]]
+    d = Domain(id=0, centroid_lon=0.0, centroid_lat=0.5, area_m2=1.0, polygon=poly,
+               neighbors=[], representative_xyz=(1.0, 0.0, 0.0))
+    g = DomainGraph(radius_m=1.0, domains=[d], edges=[])
+    fc = ve.export_climate_polygons(g, {0: 1}, is_water=[False], antimeridian_safe=True)
+    assert fc["features"]
+    for f in fc["features"]:
+        for poly_coords in f["geometry"]["coordinates"]:
+            for ring in poly_coords:
+                for i in range(len(ring) - 1):
+                    assert abs(ring[i + 1][0] - ring[i][0]) <= 180.0 + 1e-9
+    print("antimeridian crossing ok")
+
+
+def test_polygon_count_less_than_domains():
+    height, water = _small_height_water()
+    nx, ny = 4, 2
+    g = rb.build_relief_domain_graph(height, nx, ny, sea_level=0.0)
+    res = dc.classify_domains(g, height_m=height, is_water=water)
+    fc = ve.export_climate_polygons(g, res, is_water=water)
+    # features <= unique codes <= domains
+    assert len(fc["features"]) <= g.n_domains
+    print("polygon count ok", len(fc["features"]), "<=", g.n_domains)
+
+
+def test_area_coverage_land_only():
+    height, water = _small_height_water()
+    nx, ny = 4, 2
+    g = rb.build_relief_domain_graph(height, nx, ny, sea_level=0.0)
+    res = dc.classify_domains(g, height_m=height, is_water=water)
+    fc = ve.export_climate_polygons(g, res, is_water=water)
+    land_ids = [d.id for d in g.domains if not (d.is_water or str(d.kind).lower() in ("ocean", "shelf"))]
+    total = sum(f["properties"].get("domains", 0) for f in fc["features"])
+    assert total == len(land_ids)
+    print("area coverage land-only ok", total)
+
+
 def main():
     test_classify_basic()
     test_classify_proxy_provenance()
@@ -233,6 +327,13 @@ def main():
     test_integration_relief_builder()
     test_schema_metadata()
     test_json_valid()
+    test_classify_aridity()
+    test_export_units_parameter()
+    test_export_2d_water_mask()
+    test_2d_raster_failure_raises()
+    test_export_antimeridian_crossing()
+    test_polygon_count_less_than_domains()
+    test_area_coverage_land_only()
     print("ALL VEC-V3b-4 TESTS OK")
 
 

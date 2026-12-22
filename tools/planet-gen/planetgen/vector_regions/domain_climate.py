@@ -22,7 +22,7 @@ from typing import Any, Mapping
 import numpy as np
 
 from . import domain_aggregation as _da
-from .domain_graph import Domain, DomainGraph
+from .domain_graph import DomainGraph
 
 # Read-only climate classify (Koppen / biome / aridity).
 from planetgen.climate import classify as _classify
@@ -348,6 +348,13 @@ def classify_domains(graph, *args, **kwargs):
 
     # water flags
     water_flags = _water_flags(g, is_water, domains)
+    # use sea_level functionally: domains below sea level are water
+    for i in range(n):
+        try:
+            if float(height_per_domain[i]) < sea_level:
+                water_flags[i] = True
+        except (TypeError, ValueError):
+            pass
 
     # temperature
     if temperature_c is not None:
