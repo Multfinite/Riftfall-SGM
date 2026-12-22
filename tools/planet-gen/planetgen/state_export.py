@@ -146,24 +146,6 @@ def _grid_or(value: Any, default: Any) -> Any:
     return default
 
 
-def _resample_labels(labels: Any, ny: int, nx: int) -> np.ndarray | None:
-    """Ближайшая выборка карты меток плит в cell-сетку (ny, nx).
-
-    `extras["labels"]` из `field.build_field` задана на `fine_grid`, который
-    может отличаться от сетки state; resize менял бы геометрию границ, поэтому
-    берём ближайшую ячейку по индексу (детерминированно, без интерполяции).
-    """
-    if labels is None:
-        return None
-    arr = np.asarray(labels)
-    if arr.ndim != 2 or arr.size == 0:
-        return None
-    ly, lx = arr.shape
-    rows = np.minimum((np.arange(ny) * ly // ny).astype(int), ly - 1)
-    cols = np.minimum((np.arange(nx) * lx // nx).astype(int), lx - 1)
-    return np.asarray(arr[np.ix_(rows, cols)], dtype=np.int64)
-
-
 def _unit_vectors(ny: int, nx: int) -> np.ndarray:
     """Единые векторы центров cell-ячеек в базисе plates/field (Z-вверх)."""
     lat = np.radians(90.0 - 180.0 * (np.arange(ny) + 0.5) / ny)
@@ -173,25 +155,6 @@ def _unit_vectors(ny: int, nx: int) -> np.ndarray:
         np.cos(lat)[:, None] * np.sin(lon)[None, :],
         np.sin(lat)[:, None] * np.ones((1, nx)),
     ], axis=-1)
-
-
-def _nearest_plate_index(plates: list, ny: int, nx: int) -> np.ndarray:
-    """Индекс ближайшей плиты по `dot + weight`, как в `plates._label_grid`.
-
-    Векторизовано по строкам: для реальной сетки 720×360 и ~100 плит это
-    ~26 млн операций в C вместо чистого Python-цикла по всем парам.
-    """
-    from .field import _unit  # локальный импорт: state_export не импортирует field наверх
-
-    seeds = np.asarray([_unit(90.0 - p.seed_point[1], p.seed_point[0] - 180.0)
-                        for p in plates], dtype=float)
-    weights = np.asarray([float(getattr(p, "weight", 0.0) or 0.0)
-                          for p in plates], dtype=float)
-    vecs = _unit_vectors(ny, nx)
-    out = np.zeros((ny, nx), dtype=np.int64)
-    for j in range(ny):
-        out[j] = np.argmax(vecs[j] @ seeds.T + weights, axis=1)
-    return out
 
 
 def _plate_geo_inputs(*, plates: Any, labels: Any,
