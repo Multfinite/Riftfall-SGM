@@ -39,7 +39,6 @@ from planetgen.climate import ocean as _ocean
 
 EARTH_RADIUS_M = 6_371_000.0
 MESH_MONTHS = getattr(_ocean, "MESH_MONTHS", 12)
-SPEED_LIMIT_MS = getattr(_ocean, "SPEED_LIMIT_MS", 25.0)
 MIXED_LAYER_DEFAULT_M = getattr(_ocean, "MIXED_LAYER_M", 100.0)
 K_TH_DEFAULT = getattr(_ocean, "K_TH_DEFAULT", 2.0e4)
 
@@ -55,16 +54,16 @@ def _as_graph(graph: Any) -> DomainGraph:
 def _coerce_ocean_water(graph: Any, is_water: Any) -> np.ndarray:
     """Ocean-domain mask (excludes inland water / land).
 
-    ``Domain.kind == 'ocean'/'shelf'`` or ``Domain.is_water`` defines the
-    base ocean mask.  An explicit ``is_water`` override is intersected with
-    that base so inland-water/land domains can never be turned into ocean
-    domains by the caller.
+    Base ocean mask is ``Domain.kind in ('ocean', 'shelf')`` only.  An
+    explicit ``is_water`` override is intersected with that base so
+    inland-water/land domains can never be turned into ocean domains by
+    the caller.
     """
     g = _as_graph(graph)
     n = g.n_domains
     base = np.asarray(
         [str(getattr(d, "kind", "")).lower() in ("ocean", "shelf")
-         or bool(getattr(d, "is_water", False)) for d in g.domains],
+         for d in g.domains],
         dtype=bool,
     )
     if is_water is None:
@@ -175,7 +174,7 @@ def _run_ocean(graph, *, u_wind=None, v_wind=None, t_sfc=None,
                relax_seconds=None, diffusivity_m2s=None, k_th=K_TH_DEFAULT,
                friction_rate=None, solver_tol=1e-10, solver_max_iter=2000,
                solver_preconditioner="jacobi", flow_mask=None, ice_mask=None,
-               thermohaline=True, thermohaline_flux=None, external_flux=None,
+               thermohaline=False, thermohaline_flux=None, external_flux=None,
                t_month=None, u_month=None, v_month=None,
                e_minus_p_month=None, flow_mask_month=None, ice_mask_month=None):
     g = _as_graph(graph)
@@ -333,10 +332,15 @@ def _run_ocean(graph, *, u_wind=None, v_wind=None, t_sfc=None,
             e_minus_p_month=emp_m, e_minus_p_kgm2=emp, **kw)
 
     # hooks: thermohaline_flux / external_flux
+    # Base result already contains wind + (tiny) thermohaline from the core
+    # (k_th -> 1e-12 when thermohaline=False).  We do NOT replace u_total
+    # with u_wind/v_wind here, so hook additions are preserved.
     u_total = np.asarray(res["u"], dtype=float).copy()
     v_total = np.asarray(res["v"], dtype=float).copy()
     flux_total = np.asarray(res.get("flux_total", res.get("flux")), dtype=float).copy()
-    if thermohaline_flux is not None:
+
+    # thermohaline hook applies ONLY in thermohaline mode
+    if thermohaline and thermohaline_flux is not None:
         th = np.asarray(thermohaline_flux, dtype=float).reshape(-1)
         if th.size == 1:
             th = np.broadcast_to(th, (n,)).copy()
@@ -347,6 +351,8 @@ def _run_ocean(graph, *, u_wind=None, v_wind=None, t_sfc=None,
         # treat as zonal speed addition (simple hook)
         u_total = u_total + th
         u_total = np.where(water_eff, u_total, 0.0)
+
+    # external_flux applies ALWAYS (including wind-only mode)
     if external_flux is not None:
         ef = np.asarray(external_flux, dtype=float).reshape(-1)
         if ef.size == n:
@@ -358,14 +364,9 @@ def _run_ocean(graph, *, u_wind=None, v_wind=None, t_sfc=None,
         else:
             raise ValueError("external_flux shape mismatch")
 
-    # disable thermohaline internally if requested
-    if not thermohaline:
-        uw_c = np.asarray(res.get("u_wind", res["u"]), dtype=float)
-        vw_c = np.asarray(res.get("v_wind", res["v"]), dtype=float)
-        res["u"] = np.where(water_eff, uw_c, 0.0)
-        res["v"] = np.where(water_eff, vw_c, 0.0)
-        u_total = res["u"]
-        v_total = res["v"]
+    # wind-only zeroing: zero non-water cells, never wipe hook additions
+    u_total = np.where(water_eff, u_total, 0.0)
+    v_total = np.where(water_eff, v_total, 0.0)
 
     res["u"] = np.asarray(u_total, dtype=float)
     res["v"] = np.asarray(v_total, dtype=float)
@@ -380,7 +381,10 @@ def _run_ocean(graph, *, u_wind=None, v_wind=None, t_sfc=None,
     sal_arr = np.asarray(res.get("salinity_ppt", sal), dtype=float)
     water_speeds = speed[water_eff] if water_eff.any() else speed
     water_sst = sst[water_eff] if water_eff.any() else sst
-    water_sal = sal_arr[water_eff] if (np.asarray(sal_arr).ndim > 0 and water_eff.any()) else sal_arr
+    sal_arr = np.asarray(sal_arr, dtype=float).reshape(-1)
+    if sal_arr.size == 1:
+        sal_arr = np.broadcast_to(sal_arr, (n,)).copy()
+    water_sal = sal_arr[water_eff] if water_eff.any() else sal_arr
     diag = {
         "flux_residual": float(_tr.flux_residual_sum(g, flux)),
         "divergence_before_max": float(res.get("solver", {}).get("div_before_max", 0.0)),
@@ -442,5 +446,5 @@ __all__ = [
     "ocean_on_domains", "ocean_transport", "transport_ocean", "run_ocean",
     "domain_ocean_transport", "ocean_transport_domains", "ocean_domains",
     "run_ocean_transport", "divergence", "antisymmetry_check", "flux_residual",
-    "EARTH_RADIUS_M", "MESH_MONTHS", "SPEED_LIMIT_MS", "MIXED_LAYER_DEFAULT_M",
+    "EARTH_RADIUS_M", "MESH_MONTHS", "MIXED_LAYER_DEFAULT_M",
 ]
