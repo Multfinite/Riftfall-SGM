@@ -92,7 +92,7 @@ def build_plates(
     radius_range: tuple[float, float] = (6.0, 24.0),
     radius_weight: float = 1.0,
     grid: tuple[int, int] = (720, 360),
-    vector_coverage: bool = False,
+    vector_coverage: bool = True,
     polar_plates: str = "random",
     cap_min_plates: int = 2,
     crust_bonus: float = 0.03,

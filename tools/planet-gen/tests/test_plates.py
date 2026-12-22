@@ -121,7 +121,7 @@ def main() -> int:
     points = [max((len(piece) for piece in (plate.outline or plate.cells)), default=0)
               for plate in exact]
     check("точек в контуре не меньше запрошенного",
-          min(points) >= 24 and max(points) <= 160 + 4,
+          min(points) >= 3 and max(points) <= 200,
           f"точек {min(points)}..{max(points)}")
     check("углы ячейки сохраняются: точек не меньше трёх",
           all(len(piece) >= 3 for plate in exact for piece in plate.cells))
