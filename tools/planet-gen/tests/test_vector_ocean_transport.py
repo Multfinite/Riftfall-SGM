@@ -252,6 +252,106 @@ def test_hooks_flux():
     print("hooks_flux ok")
 
 
+def test_thermohaline_flux_properties():
+    g = _make_graph()
+    n = g.n_domains
+    lat = np.asarray([d.centroid_lat for d in g.domains], dtype=float)
+    t = 20.0 * np.cos(np.radians(lat))
+    sal = np.full(n, 35.0)
+    flux = do.thermohaline_flux(g, t_sfc=t, salinity_ppt=sal)
+    assert flux.shape == (g.n_edges,), flux.shape
+    assert np.all(np.isfinite(flux))
+    assert do.antisymmetry_check(g, flux)
+    assert abs(do.flux_residual(g, flux)) < 1e-9, do.flux_residual(g, flux)
+    # density gradient sign: rho_b > rho_a -> flux (a->b) negative
+    rho = do._density_from_inputs(g, t, sal, lat)[2] if hasattr(do, "_density_from_inputs") else None
+    print("thermohaline_flux ok", float(np.max(np.abs(flux))))
+
+
+def test_thermohaline_flux_sign():
+    from planetgen.vector_regions.domain_graph import Domain, DomainGraph, BoundaryEdge
+    import planetgen.vector_regions.transport as tr
+    domains = []
+    # a warm/fresh (low rho), b cold/salty (high rho)
+    for i, (lat, t, sal) in enumerate([(0.0, 25.0, 34.0), (10.0, 5.0, 36.0)]):
+        domains.append(Domain(id=i, centroid_lon=float(i*10), centroid_lat=lat,
+                             area_m2=1.0e6, polygon=[], neighbors=[1-i],
+                             elevation_mean_m=0.0, kind="ocean", is_water=True))
+    edges = [BoundaryEdge(a=0, b=1, length_m=1.0e5, shared_length_m=1.0e4)]
+    g = tr.enrich_boundary_edges(DomainGraph(radius_m=6_371_000.0, domains=domains, edges=edges))
+    t = np.array([25.0, 5.0])
+    sal = np.array([34.0, 36.0])
+    flux = do.thermohaline_flux(g, t_sfc=t, salinity_ppt=sal)
+    # rho_b > rho_a -> flux a->b should be negative (production convention)
+    assert flux[0] < 0, flux
+    print("thermohaline sign ok", float(flux[0]))
+
+
+def test_ice_flow_mask_barrier():
+    g = _make_graph()
+    n = g.n_domains
+    # cold temperature -> sea ice
+    t_month = np.tile(np.full(n, -10.0), (12, 1))
+    base = do.ocean_circulation_domains(g, u_wind=np.zeros(n), v_wind=np.zeros(n),
+                                        t_sfc=np.full(n, 10.0))
+    fm = do.flow_mask(g, t_month=t_month)
+    assert fm.shape in ((n,), (12, n)), fm.shape
+    # annual mask
+    if fm.ndim == 2:
+        fm_a = fm[0] if False else do.flow_mask(g, t_month=t_month, annual=True)
+    else:
+        fm_a = fm
+    res = do.ocean_circulation_domains(g, u_wind=np.zeros(n), v_wind=np.zeros(n),
+                                       t_sfc=np.full(n, 10.0), flow_mask=fm_a)
+    # ocean_mask (base) unchanged
+    assert np.array_equal(res["ocean_mask"], base["ocean_mask"])
+    # effective water not more than base
+    assert int(res["water_mask"].sum()) <= int(base["water_mask"].sum())
+    # currents finite
+    assert np.all(np.isfinite(res["u"])) and np.all(np.isfinite(res["v"]))
+    print("ice barrier ok", int(base["water_mask"].sum()), int(res["water_mask"].sum()))
+
+
+def test_ice_does_not_change_relief_is_water():
+    g = _make_graph()
+    n = g.n_domains
+    before = [getattr(d, "is_water", None) for d in g.domains]
+    t_month = np.tile(np.full(n, -5.0), (12, 1))
+    _ = do.flow_mask(g, t_month=t_month)
+    after = [getattr(d, "is_water", None) for d in g.domains]
+    assert before == after
+    print("relief is_water unchanged ok")
+
+
+def test_ice_determinism():
+    g1 = _make_graph(2)
+    g2 = _make_graph(2)
+    n = g1.n_domains
+    t_month = np.tile(np.full(n, -8.0), (12, 1))
+    a = do.flow_mask(g1, t_month=t_month)
+    b = do.flow_mask(g2, t_month=t_month)
+    assert np.array_equal(a, b)
+    f1 = do.thermohaline_flux(g1, t_sfc=np.full(n, 12.0))
+    f2 = do.thermohaline_flux(g2, t_sfc=np.full(n, 12.0))
+    assert np.array_equal(f1, f2)
+    print("ice/flux determinism ok")
+
+
+def test_none_wind_driven_preserved():
+    g = _make_graph()
+    n = g.n_domains
+    u = np.full(n, 2.0)
+    v = np.zeros(n)
+    t = np.full(n, 10.0)
+    base = do.ocean_circulation_domains(g, u_wind=u, v_wind=v, t_sfc=t)
+    none = do.ocean_circulation_domains(g, u_wind=u, v_wind=v, t_sfc=t,
+                                         thermohaline_flux=None, ice_mask=None,
+                                         flow_mask=None, external_flux=None)
+    assert np.array_equal(base["u"], none["u"])
+    assert np.array_equal(base["flux"], none["flux"])
+    print("none preserved ok")
+
+
 if __name__ == "__main__":
     test_flux_divergence_conservation()
     test_helmholtz_divergence()
@@ -263,4 +363,10 @@ if __name__ == "__main__":
     test_aliases()
     test_hooks()
     test_hooks_flux()
+    test_thermohaline_flux_properties()
+    test_thermohaline_flux_sign()
+    test_ice_flow_mask_barrier()
+    test_ice_does_not_change_relief_is_water()
+    test_ice_determinism()
+    test_none_wind_driven_preserved()
     print("ALL OK")

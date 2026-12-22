@@ -80,6 +80,7 @@ consistency) is inherited.
   relief builder, foundation) rc=0.
 
 ## Deferred
-- V3b-5d/V4: thermohaline deep circulation, sea ice coupling (beyond hooks).
+- V3b-5d: thermohaline flux + sea-ice barrier implemented (see
+  `docs/reviews/V3b-5d-thermohaline-ice.md`).
 - V3c: vector export of ocean fields.
 - V4: parity/switch/removal of legacy.

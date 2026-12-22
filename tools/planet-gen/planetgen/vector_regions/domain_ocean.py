@@ -36,6 +36,8 @@ import numpy as np
 from . import transport as _tr
 from .domain_graph import DomainGraph
 from planetgen.climate import ocean as _ocean
+from planetgen.climate import ice as _ice
+from planetgen.climate.ice import SeaIceConfig as _SeaIceConfig
 
 EARTH_RADIUS_M = 6_371_000.0
 MESH_MONTHS = getattr(_ocean, "MESH_MONTHS", 12)
@@ -339,18 +341,22 @@ def _run_ocean(graph, *, u_wind=None, v_wind=None, t_sfc=None,
     v_total = np.asarray(res["v"], dtype=float).copy()
     flux_total = np.asarray(res.get("flux_total", res.get("flux")), dtype=float).copy()
 
-    # thermohaline hook applies ONLY in thermohaline mode
+    # thermohaline hook applies ONLY in thermohaline mode.
+    # Accepts either a per-domain speed addition (size N) or an edge flux
+    # (size E), so real density-gradient fluxes can be plugged in directly.
     if thermohaline and thermohaline_flux is not None:
         th = np.asarray(thermohaline_flux, dtype=float).reshape(-1)
         if th.size == 1:
             th = np.broadcast_to(th, (n,)).copy()
-        if th.size != n:
-            raise ValueError("thermohaline_flux shape mismatch")
         if not np.all(np.isfinite(th)):
             raise ValueError("thermohaline_flux contains NaN/inf")
-        # treat as zonal speed addition (simple hook)
-        u_total = u_total + th
-        u_total = np.where(water_eff, u_total, 0.0)
+        if th.size == n:
+            u_total = u_total + th
+            u_total = np.where(water_eff, u_total, 0.0)
+        elif th.size == g.n_edges:
+            flux_total = flux_total + th
+        else:
+            raise ValueError("thermohaline_flux shape mismatch")
 
     # external_flux applies ALWAYS (including wind-only mode)
     if external_flux is not None:
@@ -429,6 +435,234 @@ ocean_domains = ocean_circulation_domains
 run_ocean_transport = ocean_circulation_domains
 
 
+def _ocean_water_mask(graph, is_water=None):
+    return _coerce_ocean_water(graph, is_water)
+
+
+def _density_from_inputs(graph, t_sfc, salinity_ppt, lat):
+    g = _as_graph(graph)
+    n = g.n_domains
+    if t_sfc is None:
+        t_arr = _proxy_temperature(lat, None)
+    else:
+        t_arr = np.asarray(t_sfc, dtype=float).reshape(-1)
+        if t_arr.size == 1:
+            t_arr = np.broadcast_to(t_arr, (n,)).copy()
+        if t_arr.size != n:
+            raise ValueError("t_sfc shape mismatch")
+        if not np.all(np.isfinite(t_arr)):
+            raise ValueError("t_sfc contains NaN/inf")
+    if salinity_ppt is None:
+        sal = _ocean.SALINITY_REF_PPT
+        sal_arr = np.full(n, float(sal), dtype=float)
+    else:
+        sal_arr = np.asarray(salinity_ppt, dtype=float).reshape(-1)
+        if sal_arr.size == 1:
+            sal_arr = np.broadcast_to(sal_arr, (n,)).copy()
+        if sal_arr.size != n:
+            # allow scalar 0-d handled above; if mismatch raise
+            raise ValueError("salinity_ppt shape mismatch")
+        if not np.all(np.isfinite(sal_arr)):
+            raise ValueError("salinity_ppt contains NaN/inf")
+    rho = _ocean.density_water(t_arr, sal_arr)
+    rho = np.asarray(rho, dtype=float).reshape(-1)
+    if rho.size == 1:
+        rho = np.broadcast_to(rho, (n,)).copy()
+    if rho.size != n:
+        raise ValueError("density shape mismatch")
+    if not np.all(np.isfinite(rho)):
+        raise ValueError("density contains NaN/inf")
+    return np.asarray(t_arr, dtype=float).reshape(n), np.asarray(sal_arr, dtype=float).reshape(n), np.asarray(rho, dtype=float).reshape(n)
+
+
+def thermohaline_flux(graph, t_sfc=None, salinity_ppt=None, *,
+                      is_water=None, water_mask=None, k_th=K_TH_DEFAULT,
+                      lat_deg=None, flow_mask=None, **kwargs):
+    """Real thermohaline edge flux from density gradient (SST + salinity).
+
+    Returns an array of shape ``(n_edges,)`` following the production
+    convention ``flux_th = -k_th * gradient(rho)`` on water-water edges
+    (zero elsewhere).  Conservative and antisymmetric under a<->b.
+    """
+    g = _as_graph(graph)
+    n = g.n_domains
+    if lat_deg is None:
+        lat = np.asarray([float(d.centroid_lat) for d in g.domains], dtype=float)
+    else:
+        lat = np.asarray(lat_deg, dtype=float).reshape(-1)
+        if lat.size != n:
+            raise ValueError("lat_deg shape mismatch")
+        if not np.all(np.isfinite(lat)):
+            raise ValueError("lat_deg contains NaN/inf")
+    if water_mask is None:
+        water = _ocean_water_mask(g, is_water)
+    else:
+        water = np.asarray(water_mask).astype(bool).reshape(-1)
+        if water.size == 1:
+            water = np.broadcast_to(water, (n,)).copy()
+        if water.size != n:
+            raise ValueError("water_mask shape mismatch")
+    fm = None
+    if flow_mask is not None:
+        fm = _normalize_flow_mask(flow_mask, n)
+    if fm is not None:
+        water = np.asarray(water, dtype=bool) & fm
+    _t, _s, rho = _density_from_inputs(g, t_sfc, salinity_ppt, lat)
+    kt = float(k_th)
+    if not (math.isfinite(kt) and kt > 0.0):
+        raise ValueError("k_th must be finite and > 0")
+    grad = _tr.gradient(g, rho)
+    flux = -kt * np.asarray(grad, dtype=float).reshape(-1)
+    if g.n_edges:
+        ea = _tr.edge_a(g)
+        eb = _tr.edge_b(g)
+        edge_water = np.asarray(water, dtype=bool)[ea] & np.asarray(water, dtype=bool)[eb]
+        flux = np.where(edge_water, flux, 0.0)
+    flux = np.asarray(flux, dtype=float).reshape(-1)
+    if flux.size != g.n_edges:
+        raise ValueError("thermohaline_flux shape mismatch")
+    if not np.all(np.isfinite(flux)):
+        raise ValueError("thermohaline_flux contains NaN/inf")
+    return flux
+
+
+# aliases for thermohaline flux
+compute_thermohaline_flux = thermohaline_flux
+thermohaline_flux_edges = thermohaline_flux
+density_gradient_flux = thermohaline_flux
+
+
+def _sea_ice_config(cfg=None, params=None):
+    if cfg is not None:
+        if isinstance(cfg, _SeaIceConfig):
+            return cfg
+        if isinstance(cfg, dict):
+            return _SeaIceConfig(**cfg)
+        # allow params-like
+        if hasattr(cfg, "validate") and hasattr(cfg, "enabled"):
+            return cfg
+    if params is not None:
+        return _SeaIceConfig.from_params(params)
+    return _SeaIceConfig()
+
+
+def _t_month_from_inputs(t_month, t_sfc, n, lat):
+    if t_month is not None:
+        tm = np.asarray(t_month, dtype=float)
+        if tm.ndim != 2 or tm.shape[1] != n:
+            raise ValueError("t_month shape mismatch")
+        if tm.shape[0] != 12:
+            raise ValueError("t_month must have 12 months")
+        if not np.all(np.isfinite(tm)):
+            raise ValueError("t_month contains NaN/inf")
+        return tm
+    if t_sfc is None:
+        t_arr = _proxy_temperature(lat, None)
+    else:
+        t_arr = np.asarray(t_sfc, dtype=float).reshape(-1)
+        if t_arr.size == 1:
+            t_arr = np.broadcast_to(t_arr, (n,)).copy()
+        if t_arr.size != n:
+            raise ValueError("t_sfc shape mismatch")
+        if not np.all(np.isfinite(t_arr)):
+            raise ValueError("t_sfc contains NaN/inf")
+    return np.tile(np.asarray(t_arr, dtype=float).reshape(1, -1), (12, 1))
+
+
+def sea_ice_fields_domains(graph, t_month=None, t_sfc=None, is_water=None,
+                           cfg=None, params=None, month_days=None,
+                           adjacency=None, **kwargs):
+    """Wrap climate.ice.sea_ice_fields on a domain graph (1D spatial)."""
+    g = _as_graph(graph)
+    n = g.n_domains
+    lat = np.asarray([float(d.centroid_lat) for d in g.domains], dtype=float)
+    tm = _t_month_from_inputs(t_month, t_sfc, n, lat)
+    water = _ocean_water_mask(g, is_water)
+    c = _sea_ice_config(cfg, params)
+    md = _ice.SEA_ICE_MONTH_DAYS_DEFAULT if month_days is None else float(month_days)
+    res = _ice.sea_ice_fields(tm, water, c, month_days=md, adjacency=adjacency)
+    return res
+
+
+# aliases
+sea_ice_fields_on_domains = sea_ice_fields_domains
+sea_ice_on_domains = sea_ice_fields_domains
+
+
+def _extract_flow_mask(res, annual=True, month=None):
+    if annual:
+        return np.asarray(res["flow_mask_annual"])
+    if month is None:
+        return np.asarray(res["flow_mask_month"])
+    m = int(month)
+    if m < 0 or m >= res["flow_mask_month"].shape[0]:
+        raise ValueError("month out of range")
+    return np.asarray(res["flow_mask_month"][m])
+
+
+def flow_mask(graph, t_month=None, t_sfc=None, is_water=None, cfg=None,
+              params=None, month_days=None, adjacency=None, annual=True,
+              month=None, **kwargs):
+    """Compute sea-ice flow barrier (passable mask) on a domain graph.
+
+    Returns the climate/ice ``flow_mask`` (1 = passable, 0 = blocked by ice).
+    Does NOT modify relief ``is_water``.
+    """
+    res = sea_ice_fields_domains(graph, t_month=t_month, t_sfc=t_sfc,
+                                 is_water=is_water, cfg=cfg, params=params,
+                                 month_days=month_days, adjacency=adjacency,
+                                 **kwargs)
+    return _extract_flow_mask(res, annual=annual, month=month)
+
+
+# aliases
+ice_mask = flow_mask
+sea_ice_mask = flow_mask
+compute_flow_mask = flow_mask
+compute_ice_mask = flow_mask
+ice_flow_mask = flow_mask
+
+
+def ice_bridge_mask_domains(graph, t_month=None, t_sfc=None, is_water=None,
+                           cfg=None, params=None, month_days=None,
+                           adjacency=None, annual=True, month=None, **kwargs):
+    """Ice bridge mask (1 = blocked by fast ice) on a domain graph."""
+    res = sea_ice_fields_domains(graph, t_month=t_month, t_sfc=t_sfc,
+                                 is_water=is_water, cfg=cfg, params=params,
+                                 month_days=month_days, adjacency=adjacency,
+                                 **kwargs)
+    if annual:
+        return np.asarray(res["ice_bridge_mask_annual"])
+    if month is None:
+        return np.asarray(res["ice_bridge_mask"])
+    m = int(month)
+    return np.asarray(res["ice_bridge_mask"][m])
+
+
+ice_bridge_mask = ice_bridge_mask_domains
+sea_ice_bridge_mask = ice_bridge_mask_domains
+compute_ice_bridge_mask = ice_bridge_mask_domains
+
+
+def ice_fraction_domains(graph, t_month=None, t_sfc=None, is_water=None,
+                        cfg=None, params=None, month_days=None,
+                        adjacency=None, annual=True, month=None, **kwargs):
+    res = sea_ice_fields_domains(graph, t_month=t_month, t_sfc=t_sfc,
+                                 is_water=is_water, cfg=cfg, params=params,
+                                 month_days=month_days, adjacency=adjacency,
+                                 **kwargs)
+    if annual:
+        return np.asarray(res["ice_fraction_annual"])
+    if month is None:
+        return np.asarray(res["ice_fraction"])
+    m = int(month)
+    return np.asarray(res["ice_fraction"][m])
+
+
+ice_fraction = ice_fraction_domains
+sea_ice_fraction = ice_fraction_domains
+
+
 def divergence(graph, flux):
     return np.asarray(_tr.divergence(graph, flux), dtype=np.float64)
 
@@ -446,5 +680,14 @@ __all__ = [
     "ocean_on_domains", "ocean_transport", "transport_ocean", "run_ocean",
     "domain_ocean_transport", "ocean_transport_domains", "ocean_domains",
     "run_ocean_transport", "divergence", "antisymmetry_check", "flux_residual",
+    "thermohaline_flux", "compute_thermohaline_flux", "thermohaline_flux_edges",
+    "density_gradient_flux",
+    "sea_ice_fields_domains", "sea_ice_fields_on_domains", "sea_ice_on_domains",
+    "flow_mask", "ice_mask", "sea_ice_mask", "compute_flow_mask",
+    "compute_ice_mask", "ice_flow_mask",
+    "ice_bridge_mask", "ice_bridge_mask_domains", "sea_ice_bridge_mask",
+    "compute_ice_bridge_mask",
+    "ice_fraction", "ice_fraction_domains", "sea_ice_fraction",
     "EARTH_RADIUS_M", "MESH_MONTHS", "MIXED_LAYER_DEFAULT_M",
+    "K_TH_DEFAULT",
 ]
