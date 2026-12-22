@@ -246,6 +246,16 @@ def step_state(state: dict[str, Any], *, dt_seconds: int, registry: PluginRegist
         raise ValueError(f"unsupported schema: {state.get('schema')!r}")
     prev = json.loads(json.dumps(state))
     out = json.loads(json.dumps(state))  # cheap deep copy for skeleton
+    # E1/E2: one-way vector->grid cache. When vector-native GEN wrote boundary
+    # arcs (vector-feature tables), derive the legacy diagnostic grids the SIM
+    # plugins consume. Explicit, digest-keyed, regenerable; if the vector
+    # tables are absent nothing is written and plugins skip honestly.
+    if bool((global_params or {}).get("vector_bridge", True)):
+        from .vector_bridge import derive_vector_diagnostic_grids
+        derive_vector_diagnostic_grids(
+            out,
+            planet_radius_km=float((global_params or {}).get("planet_radius_km", 9556.5) or 9556.5),
+        )
     meta = out.setdefault("meta", {})
     t = int(meta.get("t", 0))
     ctx = SimulationContext(state=out, dt_seconds=int(dt_seconds), t=t, params=dict(global_params or {}))
