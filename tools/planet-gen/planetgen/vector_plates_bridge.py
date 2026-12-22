@@ -588,7 +588,9 @@ def parity_report(*, cols: int = 72, rows: int = 36,
         if not hasattr(plates, "_label_grid"):
             raise RuntimeError("_label_grid removed (F3); raster parity no longer available")
         labels = plates._label_grid(seeds3, weights, cols_i, rows_i, list(radii))
-        areas = plates._areas(labels, 2, width, height) if (labels is not None and hasattr(plates, "_areas")) else [0.0, 0.0]
+        if not hasattr(plates, "_areas"):
+            raise RuntimeError("_areas removed (F3); raster parity no longer available")
+        areas = plates._areas(labels, 2, width, height)
         total = sum(areas) or (width * height)
         rf = [float(a) / float(total) for a in areas]
 

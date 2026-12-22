@@ -16,8 +16,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from .plates import (
-    Plate, _areas, _cells_from_labels, _label_grid, _map_of, _rescue_small_plates,
-    _unit_of, trace_outlines,
+    Plate, _map_of, _unit_of,
 )
 
 STEP_SCHEMA = "riftfall.tectonics-step/1"
@@ -95,12 +94,12 @@ def advance_plates(plates: list[Plate], dt_my: float, *, grid=(720, 360),
 
 
 def _labels_of(plates: list[Plate], grid, width: float, height: float):
-    """РљР°СЂС‚Р° РјРµС‚РѕРє С‚РµРєСѓС‰РµРіРѕ РїРѕР»РѕР¶РµРЅРёСЏ РїР»РёС‚ (РґР»СЏ СЃРЅРёРјРєР° t0)."""
+    """Карта меток текущего положения плит (для снимка t0)."""
+    from .plates import _label_grid
     seeds = [_unit_of(x, y, width, height) for x, y in (p.seed_point for p in plates)]
     weights = [p.weight for p in plates]
     radii = [p.radius_deg for p in plates]
     return _label_grid(seeds, weights, grid[0], grid[1], radii)
-
 
 def classify_boundaries(plates: list[Plate], labels, *, width: float = 360.0,
                         height: float = 180.0) -> list[dict]:

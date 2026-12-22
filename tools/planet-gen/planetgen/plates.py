@@ -376,3 +376,60 @@ def _assign_crust_by_area(rng, shares: list[float], land_fraction: float,
     if "oceanic" not in result:
         result[ordered[-1]] = "oceanic"
     return result
+
+
+def _label_grid(seeds, weights, cols: int, rows: int, radius_deg=None):
+    """РљРѕРјСѓ РїСЂРёРЅР°РґР»РµР¶РёС‚ РєР°Р¶РґР°СЏ РєР»РµС‚РєР°: Р±Р»РёР¶Р°Р№С€Р°СЏ РїР»РёС‚Р° РЅР° СЃС„РµСЂРµ.
+
+    РЎСЂР°РІРЅРµРЅРёРµ РёРґС‘С‚ РїРѕ `dot + w`: С‡РµРј Р±Р»РёР¶Рµ Р·РµСЂРЅРѕ Рё С‡РµРј Р±РѕР»СЊС€Рµ РІРµСЃ, С‚РµРј РјРµРЅСЊС€Рµ
+    РІРµР»РёС‡РёРЅР° `1 в€’ dot в€’ w`. РЁРёСЂРѕС‚Р° вЂ” РїРѕ С†РµРЅС‚СЂСѓ СЃС‚СЂРѕРєРё, РґРѕР»РіРѕС‚Р° вЂ” РїРѕ С†РµРЅС‚СЂСѓ
+    СЃС‚РѕР»Р±С†Р°, РїРѕСЌС‚РѕРјСѓ РїРѕР»СЋСЃРЅС‹Рµ СЃС‚СЂРѕРєРё СЃР¶Р°С‚С‹ РїРѕ РїР»РѕС‰Р°РґРё С‚Р°Рє Р¶Рµ, РєР°Рє РєР°СЂС‚Р°.
+
+    РџРµСЂРµР±РѕСЂ РІСЃРµС… РїР»РёС‚ РІ РєР°Р¶РґРѕР№ РєР»РµС‚РєРµ вЂ” СЌС‚Рѕ 720Г—360Г—114 в‰€ 30 РјР»РЅ РѕРїРµСЂР°С†РёР№ РЅР°
+    РїСЂРѕС…РѕРґ, Р° РїСЂРѕС…РѕРґРѕРІ РЅРµСЃРєРѕР»СЊРєРѕ. РџРѕСЌС‚РѕРјСѓ СЃРЅР°С‡Р°Р»Р° СЃС‚СЂРѕРёС‚СЃСЏ РєР°СЂС‚Р° Р±Р°РєРµС‚РѕРІ:
+    РґР»СЏ РєР°Р¶РґРѕР№ РїР»РёС‚С‹ РїРѕРјРµС‡Р°СЋС‚СЃСЏ Р±Р°РєРµС‚С‹ РІ РїСЂРµРґРµР»Р°С… РµС‘ СЂР°РґРёСѓСЃР°, Рё РєР»РµС‚РєР°
+    РїСЂРѕРІРµСЂСЏРµС‚ С‚РѕР»СЊРєРѕ РїР»РёС‚С‹ СЃРІРѕРµРіРѕ Р±Р°РєРµС‚Р°.
+    """
+    if radius_deg is None:
+        radius_deg = [12.0] * len(seeds)
+
+    bucket_cols = max(8, cols // 20)
+    bucket_rows = max(4, rows // 20)
+    bucket_size = 180.0 / bucket_rows
+    candidates: list[list[int] | None] = [None] * (bucket_cols * bucket_rows)
+    for bj in range(bucket_rows):
+        for bi in range(bucket_cols):
+            centre = _unit_of((bi + 0.5) * 360.0 / bucket_cols,
+                              (bj + 0.5) * 180.0 / bucket_rows, 360.0, 180.0)
+            near = []
+            for index, seed in enumerate(seeds):
+                reach = math.radians(max(radius_deg[index], bucket_size) * 1.6)
+                if _angle(centre, seed) <= reach:
+                    near.append(index)
+            candidates[bj * bucket_cols + bi] = near or None
+
+    labels = [[0] * cols for _ in range(rows)]
+    for j in range(rows):
+        lat = math.radians(90.0 - 180.0 * (j + 0.5) / rows)
+        cos_lat = math.cos(lat)
+        sin_lat = math.sin(lat)
+        bj = min(bucket_rows - 1, int((j + 0.5) * bucket_rows / rows))
+        row = labels[j]
+        for i in range(cols):
+            lon = math.radians(360.0 * (i + 0.5) / cols - 180.0)
+            px = cos_lat * math.cos(lon)
+            py = cos_lat * math.sin(lon)
+            bi = min(bucket_cols - 1, int((i + 0.5) * bucket_cols / cols))
+            near = candidates[bj * bucket_cols + bi]
+            if near is None:
+                near = range(len(seeds))
+            best, best_value = 0, 1e9
+            for index in near:
+                sx, sy, sz = seeds[index]
+                value = 1.0 - (px * sx + py * sy + sin_lat * sz) - weights[index]
+                if value < best_value:
+                    best, best_value = index, value
+            row[i] = best
+    return labels
+
+
