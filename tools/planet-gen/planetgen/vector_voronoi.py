@@ -1233,13 +1233,13 @@ def build_vector_coverage(seeds_units, weights, width=360.0, height=180.0,
                          plate_count=None, points_range=(24, 160),
                          cap_radius_deg=6.0, polar_plates="random",
                          cap_min_plates=2, cap_crust=None):
-    """Построить контуры плит из чистого векторного покрытия (planar Voronoi).
+    """Построить контуры плит из чистого векторного покрытия (planar Voronoi + Chaikin).
 
     Векторная замена ``trace_outlines``: контуры плит строятся из общих
     рёбер planar ``vector_voronoi`` (чистые полигоны, диагональные рёбра,
     без растровых меток), а не маршевыми квадратами по label-сетке.
-    Рёбра planar Voronoi — диагональные (не 90°) и сшиваются через
-    ``vector.chain``; каждая ячейка — замкнутый полигон (после замыкания).
+    Рёбра planar Voronoi — диагональные (не 90°). Применяется Чайкин
+    (1 итерация) для скругления углов. Каждая ячейка — замкнутый полигон.
     Сферические веса/радиусы/полярные шапки НЕ учитываются (равновесная
     planar Voronoi); это промежуточная векторная замена, а не полная
     vector-native тектоника (A7).
@@ -1306,6 +1306,26 @@ def build_vector_coverage(seeds_units, weights, width=360.0, height=180.0,
         ring = list(poly)
         if ring and ring[0] != ring[-1]:
             ring.append(ring[0])
+
+        # Сглаживание Чайкиным (1 итерация, замкнутое кольцо).
+        if len(ring) >= 4:
+            closed = ring[0] == ring[-1]
+            pts = ring[:-1] if closed else list(ring)
+            new_pts = []
+            nn = len(pts)
+            for k in range(nn):
+                p0 = pts[k]
+                p1 = pts[(k + 1) % nn]
+                q = (p0[0] + (p1[0] - p0[0]) * 0.25,
+                     p0[1] + (p1[1] - p0[1]) * 0.25)
+                r = (p0[0] + (p1[0] - p0[0]) * 0.75,
+                     p0[1] + (p1[1] - p0[1]) * 0.75)
+                new_pts.append(q)
+                new_pts.append(r)
+            pts = new_pts
+            if closed:
+                pts.append(pts[0])
+            ring = pts
 
         # Перевод в map-координаты [0,width]×[0,height].
         map_ring = [((lon + 180.0) % 360.0, 90.0 - lat) for lon, lat in ring]
