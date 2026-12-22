@@ -146,6 +146,45 @@ def _grid_or(value: Any, default: Any) -> Any:
     return default
 
 
+def _resample_labels(labels: Any, ny: int, nx: int) -> np.ndarray | None:
+    """╨С╨╗╨╕╨╢╨░╨╣╤И╨░╤П ╨▓╤Л╨▒╨╛╤А╨║╨░ ╨║╨░╤А╤В╤Л ╨╝╨╡╤В╨╛╨║ ╨┐╨╗╨╕╤В ╨▓ cell-╤Б╨╡╤В╨║╤Г (ny, nx).
+
+    `extras["labels"]` ╨╕╨╖ `field.build_field` ╨╖╨░╨┤╨░╨╜╨░ ╨╜╨░ `fine_grid`, ╨║╨╛╤В╨╛╤А╤Л╨╣
+    ╨╝╨╛╨╢╨╡╤В ╨╛╤В╨╗╨╕╤З╨░╤В╤М╤Б╤П ╨╛╤В ╤Б╨╡╤В╨║╨╕ state; resize ╨╝╨╡╨╜╤П╨╗ ╨▒╤Л ╨│╨╡╨╛╨╝╨╡╤В╤А╨╕╤О ╨│╤А╨░╨╜╨╕╤Ж, ╨┐╨╛╤Н╤В╨╛╨╝╤Г
+    ╨▒╨╡╤А╤С╨╝ ╨▒╨╗╨╕╨╢╨░╨╣╤И╤Г╤О ╤П╤З╨╡╨╣╨║╤Г ╨┐╨╛ ╨╕╨╜╨┤╨╡╨║╤Б╤Г (╨┤╨╡╤В╨╡╤А╨╝╨╕╨╜╨╕╤А╨╛╨▓╨░╨╜╨╜╨╛, ╨▒╨╡╨╖ ╨╕╨╜╤В╨╡╤А╨┐╨╛╨╗╤П╤Ж╨╕╨╕).
+    """
+    if labels is None:
+        return None
+    arr = np.asarray(labels)
+    if arr.ndim != 2 or arr.size == 0:
+        return None
+    ly, lx = arr.shape
+    rows = np.minimum((np.arange(ny) * ly // ny).astype(int), ly - 1)
+    cols = np.minimum((np.arange(nx) * lx // nx).astype(int), lx - 1)
+    return np.asarray(arr[np.ix_(rows, cols)], dtype=np.int64)
+
+
+
+def _nearest_plate_index(plates: list, ny: int, nx: int) -> np.ndarray:
+    """╨Ш╨╜╨┤╨╡╨║╤Б ╨▒╨╗╨╕╨╢╨░╨╣╤И╨╡╨╣ ╨┐╨╗╨╕╤В╤Л ╨┐╨╛ `dot + weight`, ╨║╨░╨║ ╨▓ `plates._label_grid`.
+
+    ╨Т╨╡╨║╤В╨╛╤А╨╕╨╖╨╛╨▓╨░╨╜╨╛ ╨┐╨╛ ╤Б╤В╤А╨╛╨║╨░╨╝: ╨┤╨╗╤П ╤А╨╡╨░╨╗╤М╨╜╨╛╨╣ ╤Б╨╡╤В╨║╨╕ 720├Ч360 ╨╕ ~100 ╨┐╨╗╨╕╤В ╤Н╤В╨╛
+    ~26 ╨╝╨╗╨╜ ╨╛╨┐╨╡╤А╨░╤Ж╨╕╨╣ ╨▓ C ╨▓╨╝╨╡╤Б╤В╨╛ ╤З╨╕╤Б╤В╨╛╨│╨╛ Python-╤Ж╨╕╨║╨╗╨░ ╨┐╨╛ ╨▓╤Б╨╡╨╝ ╨┐╨░╤А╨░╨╝.
+    """
+    from .field import _unit  # ╨╗╨╛╨║╨░╨╗╤М╨╜╤Л╨╣ ╨╕╨╝╨┐╨╛╤А╤В: state_export ╨╜╨╡ ╨╕╨╝╨┐╨╛╤А╤В╨╕╤А╤Г╨╡╤В field ╨╜╨░╨▓╨╡╤А╤Е
+
+    seeds = np.asarray([_unit(90.0 - p.seed_point[1], p.seed_point[0] - 180.0)
+                        for p in plates], dtype=float)
+    weights = np.asarray([float(getattr(p, "weight", 0.0) or 0.0)
+                          for p in plates], dtype=float)
+    vecs = _unit_vectors(ny, nx)
+    out = np.zeros((ny, nx), dtype=np.int64)
+    for j in range(ny):
+        out[j] = np.argmax(vecs[j] @ seeds.T + weights, axis=1)
+    return out
+
+
+
 def _unit_vectors(ny: int, nx: int) -> np.ndarray:
     """Единые векторы центров cell-ячеек в базисе plates/field (Z-вверх)."""
     lat = np.radians(90.0 - 180.0 * (np.arange(ny) + 0.5) / ny)
@@ -230,6 +269,17 @@ def _plate_geo_inputs(*, plates: Any, labels: Any,
     # comes from vector typed lines (typed_boundary_geoms) and vector features.
     # faults_table is built from vector features, not raster classification.
     faults_table = []
+    # Motion vectors for typed_boundary (restored after B3/C3 removed raster loop).
+    try:
+        from .field import PlateMotion, _unit, motion_components
+        radius_m = float(getattr(params, "planet_radius_km", 9556.5) or 9556.5) * 1000.0
+        motions = [PlateMotion(pl, radius_m) for pl in plate_list]
+        seeds = [np.asarray(_unit(90.0 - pl.seed_point[1], pl.seed_point[0] - 180.0), dtype=float)
+                 for pl in plate_list]
+    except Exception as _e:
+        motions = []
+        seeds = []
+
     # V2/V4 vector-first: гладкие типизированные границы на полном разрешении
     # карты меток плит (fine_grid), а не ступенчатые центрлайны с сетки 64×32.
     def classify_boundary(p: int, q: int, lon: float, lat: float) -> str | None:
@@ -278,7 +328,7 @@ def _plate_geo_inputs(*, plates: Any, labels: Any,
             if outlines:
                 typed_geoms = _vf.derive_boundaries_from_outlines(
                     outlines, classify_boundary)
-    except Exception:  # pragma: no cover - трассировка не должна валить генерацию
+    except Exception as _e:  # pragma: no cover - трассировка не должна валить генерацию
         typed_geoms = {}
     result["typed_boundary_geoms"] = typed_geoms
 

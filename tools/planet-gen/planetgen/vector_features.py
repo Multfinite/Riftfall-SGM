@@ -676,7 +676,7 @@ def vector_records_from_features(features: dict, ny: int, nx: int,
         if not grid:
             continue
         short = field_id.split(".")[-1]
-        override_geom = (overrides or {}).get(litoform)
+        override_geom = (overrides or {}).get(litoform) or (overrides or {}).get(str(litoform).lower()) or (overrides or {}).get(str(litoform).capitalize())
         geom = override_geom if override_geom else None
         # Межплитные границы и фаулты (kind == "line") — ТОЛЬКО векторные дуги
         # относительного движения плит. Растровый центрлайн/контур как откат
