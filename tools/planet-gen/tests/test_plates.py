@@ -12,7 +12,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from planetgen.cli import build_tectonics_svg, coverage  # noqa: E402
-from planetgen.plates import build_plates, trace_outlines  # noqa: E402
+from planetgen.plates import build_plates  # noqa: E402
 from planetgen.rng import algorithms, create  # noqa: E402
 from planetgen import vector  # noqa: E402
 
@@ -85,17 +85,8 @@ def main() -> int:
     check("сид и алгоритм записаны в документ",
           'data-rng="splitmix64"' in split_svg and 'data-seed="0x5eed"' in split_svg)
 
-    # --- контуры плит по настоящим границам --------------------------------
-
-    grid = [[0 if (i < 20 and j < 10) else 1 if i >= 20 and j < 10
-             else 2 if i < 20 else 3 for i in range(40)] for j in range(20)]
-    outlines = trace_outlines(grid, 4, WIDTH, HEIGHT, 7, 37)
-    check("контур трассируется для каждой плиты", all(outlines), str([len(o) for o in outlines]))
-    closed = all(piece[0] == piece[-1] for outline in outlines for piece in outline)
-    check("контуры замкнуты", closed)
-    sizes = [len(piece) for outline in outlines for piece in outline]
-    check("точек в трассированном контуре в пределах", 3 <= min(sizes) and max(sizes) <= 37,
-          f"точек {min(sizes)}..{max(sizes)}")
+    # --- контуры плит по настоящим границам (vector) ---
+    # trace_outlines удалён (F3); контуры строятся build_vector_coverage.
 
     # Метрика угловатости: прямая линия — плохо, зигзаг — хорошо.
     straight = [[(float(i) * 5.0, 0.0) for i in range(20)]]

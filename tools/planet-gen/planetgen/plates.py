@@ -92,7 +92,6 @@ def build_plates(
     radius_range: tuple[float, float] = (6.0, 24.0),
     radius_weight: float = 1.0,
     grid: tuple[int, int] = (720, 360),
-    vector_coverage: bool = True,
     polar_plates: str = "random",
     cap_min_plates: int = 2,
     crust_bonus: float = 0.03,
@@ -191,57 +190,35 @@ def build_plates(
         weights[index] = max(0.0, need)
 
     # --- векторное покрытие (по умолчанию) или legacy-растр ---------------------
-    if vector_coverage:
-        # Векторный путь: ячейки, площади и контуры из planar vector_voronoi.
-        # Никакого _label_grid / _areas / _rescue_small_plates / _cells_from_labels.
-        from .vector_voronoi import vector_voronoi, build_vector_coverage, coverage_cell_areas
+    # Векторный путь: ячейки, площади и контуры из planar vector_voronoi.
+    from .vector_voronoi import vector_voronoi, build_vector_coverage, coverage_cell_areas
 
-        sites_ll = []
-        for su in seeds_units:
-            x, y, z = su
-            lon = math.degrees(math.atan2(y, x))
-            lat = math.degrees(math.asin(max(-1.0, min(1.0, z))))
-            sites_ll.append((lon, lat))
+    sites_ll = []
+    for su in seeds_units:
+        x, y, z = su
+        lon = math.degrees(math.atan2(y, x))
+        lat = math.degrees(math.asin(max(-1.0, min(1.0, z))))
+        sites_ll.append((lon, lat))
 
-        cells_vv, _edges_vv = vector_voronoi(sites_ll)
-        areas_frac = coverage_cell_areas(cells_vv)
-        areas = [areas_frac.get(i, 0.0) * width * height for i in range(plate_count)]
-        total_area = sum(areas) or 1.0
+    cells_vv, _edges_vv = vector_voronoi(sites_ll)
+    areas_frac = coverage_cell_areas(cells_vv)
+    areas = [areas_frac.get(i, 0.0) * width * height for i in range(plate_count)]
+    total_area = sum(areas) or 1.0
 
-        cells = []
-        for i in range(plate_count):
-            poly = cells_vv.get(i, [])
-            if not poly:
-                cells.append([])
-                continue
-            ring = list(poly)
-            if ring and ring[0] != ring[-1]:
-                ring.append(ring[0])
-            map_poly = [(lon + 180.0, 90.0 - lat) for lon, lat in ring]
-            cells.append([map_poly] if len(map_poly) >= 3 else [])
+    cells = []
+    for i in range(plate_count):
+        poly = cells_vv.get(i, [])
+        if not poly:
+            cells.append([])
+            continue
+        ring = list(poly)
+        if ring and ring[0] != ring[-1]:
+            ring.append(ring[0])
+        map_poly = [(lon + 180.0, 90.0 - lat) for lon, lat in ring]
+        cells.append([map_poly] if len(map_poly) >= 3 else [])
 
-        outlines = build_vector_coverage(seeds_units, weights, width=width, height=height,
-                                        plate_count=plate_count)
-    else:
-        # Legacy-растр (только --no-vector-coverage).
-        cols, rows = grid
-        labels = _label_grid(seeds_units, weights, cols, rows, radius_deg)
-        areas = _areas(labels, plate_count, width, height)
-        for _ in range(8):
-            empty = [index for index in range(plate_count) if areas[index] <= 0.0]
-            if not empty:
-                break
-            for index in empty:
-                weights[index] = weights[index] * 0.5 - 0.05 * math.radians(radius_deg[index]) ** 2
-            labels = _label_grid(seeds_units, weights, cols, rows, radius_deg)
-            areas = _areas(labels, plate_count, width, height)
-        areas = _rescue_small_plates(labels, seeds_units, radius_deg, areas,
-                                      plate_count, width, height)
-        total_area = sum(areas) or 1.0
-
-        cells = _cells_from_labels(labels, plate_count, width, height)
-        outlines = trace_outlines(labels, plate_count, width, height,
-                                  points_range[0], points_range[1])
+    outlines = build_vector_coverage(seeds_units, weights, width=width, height=height,
+                                    plate_count=plate_count)
 
     # --- кора: шапки по заказу, остальные по площади ---------------------------
     # «land»/«water» — это выбор владельца, а не имя типа коры: переводим в
@@ -311,230 +288,6 @@ def build_plates(
         for index in range(plate_count)
     ]
 
-
-def _label_grid(seeds, weights, cols: int, rows: int, radius_deg=None):
-    """Кому принадлежит каждая клетка: ближайшая плита на сфере.
-
-    Сравнение идёт по `dot + w`: чем ближе зерно и чем больше вес, тем меньше
-    величина `1 − dot − w`. Широта — по центру строки, долгота — по центру
-    столбца, поэтому полюсные строки сжаты по площади так же, как карта.
-
-    Перебор всех плит в каждой клетке — это 720×360×114 ≈ 30 млн операций на
-    проход, а проходов несколько. Поэтому сначала строится карта бакетов:
-    для каждой плиты помечаются бакеты в пределах её радиуса, и клетка
-    проверяет только плиты своего бакета.
-    """
-    if radius_deg is None:
-        radius_deg = [12.0] * len(seeds)
-
-    bucket_cols = max(8, cols // 20)
-    bucket_rows = max(4, rows // 20)
-    bucket_size = 180.0 / bucket_rows
-    candidates: list[list[int] | None] = [None] * (bucket_cols * bucket_rows)
-    for bj in range(bucket_rows):
-        for bi in range(bucket_cols):
-            centre = _unit_of((bi + 0.5) * 360.0 / bucket_cols,
-                              (bj + 0.5) * 180.0 / bucket_rows, 360.0, 180.0)
-            near = []
-            for index, seed in enumerate(seeds):
-                reach = math.radians(max(radius_deg[index], bucket_size) * 1.6)
-                if _angle(centre, seed) <= reach:
-                    near.append(index)
-            candidates[bj * bucket_cols + bi] = near or None
-
-    labels = [[0] * cols for _ in range(rows)]
-    for j in range(rows):
-        lat = math.radians(90.0 - 180.0 * (j + 0.5) / rows)
-        cos_lat = math.cos(lat)
-        sin_lat = math.sin(lat)
-        bj = min(bucket_rows - 1, int((j + 0.5) * bucket_rows / rows))
-        row = labels[j]
-        for i in range(cols):
-            lon = math.radians(360.0 * (i + 0.5) / cols - 180.0)
-            px = cos_lat * math.cos(lon)
-            py = cos_lat * math.sin(lon)
-            bi = min(bucket_cols - 1, int((i + 0.5) * bucket_cols / cols))
-            near = candidates[bj * bucket_cols + bi]
-            if near is None:
-                near = range(len(seeds))
-            best, best_value = 0, 1e9
-            for index in near:
-                sx, sy, sz = seeds[index]
-                value = 1.0 - (px * sx + py * sy + sin_lat * sz) - weights[index]
-                if value < best_value:
-                    best, best_value = index, value
-            row[i] = best
-    return labels
-
-
-def _rescue_small_plates(labels, seeds, radius_deg, areas, plate_count: int,
-                         width: float, height: float):
-    """Даёт задавленной плите минимальную территорию внутри её собственного диска.
-
-    Клетки перебираются от зерна наружу: сначала самое близкое к центру плиты.
-    Отбираются только у соседей, у которых площадь больше двух «своих» дисков,
-    поэтому крупные плиты не разваливаются.
-    """
-    rows = len(labels)
-    cols = len(labels[0])
-    cell = (width / cols) * (height / rows) * AREA_NORMALISATION
-    row_weights = [cell * math.cos(math.radians(90.0 - 180.0 * (j + 0.5) / rows))
-                   for j in range(rows)]
-    expected = [math.pi * radius_deg[i] ** 2 / AREA_NORMALISATION / 2.0
-                for i in range(plate_count)]
-    counts = [0] * plate_count
-    for j, row in enumerate(labels):
-        for label in row:
-            counts[label] += 1
-
-    for index in range(plate_count):
-        want = max(3.0 * cell, 0.25 * expected[index])
-        if areas[index] >= want:
-            continue
-        reach = math.radians(max(radius_deg[index], 1.0))
-        seed = seeds[index]
-        seed_lat = math.degrees(math.asin(max(-1.0, min(1.0, seed[2]))))
-        seed_lon = math.degrees(math.atan2(seed[1], seed[0]))
-        # Перебор только внутри широтного и долготного окна диска: иначе
-        # каждая задавленная плита просматривала бы всю карту.
-        row_from = max(0, int((90.0 - seed_lat - math.degrees(reach)) / 180.0 * rows))
-        row_to = min(rows, int((90.0 - seed_lat + math.degrees(reach)) / 180.0 * rows) + 1)
-        cos_lat_seed = math.cos(math.radians(seed_lat))
-        span_lon = min(180.0, math.degrees(reach) / max(cos_lat_seed, 0.05) + 1.0)
-        candidates = []
-        for j in range(row_from, row_to):
-            lat = math.radians(90.0 - 180.0 * (j + 0.5) / rows)
-            cos_lat = math.cos(lat)
-            sin_lat = math.sin(lat)
-            for i in range(cols):
-                owner = labels[j][i]
-                if owner == index:
-                    continue
-                if counts[owner] < 2.0 * expected[owner] / (cell * 2.0):
-                    continue
-                lon = math.radians(360.0 * (i + 0.5) / cols - 180.0)
-                lon_deg = math.degrees(lon)
-                delta = abs(((lon_deg - seed_lon + 180.0) % 360.0) - 180.0)
-                if delta > span_lon:
-                    continue
-                point = (cos_lat * math.cos(lon), cos_lat * math.sin(lon), sin_lat)
-                angle = _angle(point, seed)
-                if angle > reach:
-                    continue
-                candidates.append((angle, j, i, owner))
-        candidates.sort()
-        for angle, j, i, owner in candidates:
-            if areas[index] >= want:
-                break
-            labels[j][i] = index
-            counts[owner] -= 1
-            counts[index] += 1
-            areas[owner] -= row_weights[j]
-            areas[index] += row_weights[j]
-    return areas
-
-
-def _areas(labels, plate_count: int, width: float, height: float) -> list[float]:
-    """Площади с весом `cos(lat)`, нормированные так, что сумма равна карте."""
-    rows = len(labels)
-    cols = len(labels[0])
-    cell = (width / cols) * (height / rows) * AREA_NORMALISATION
-    areas = [0.0] * plate_count
-    for j, row in enumerate(labels):
-        weight = cell * math.cos(math.radians(90.0 - 180.0 * (j + 0.5) / rows))
-        for label in row:
-            areas[label] += weight
-    return areas
-
-
-def _cells_from_labels(labels, plate_count: int, width: float, height: float):
-    """Ячейки плит как прямоугольники сетки меток: точное замощение сферы.
-
-    Вертикальные подряд идущие клетки одной плиты сливаются в один
-    прямоугольник, поэтому кусков немного. Это геометрия для проверки
-    покрытия и площадей; для рисования служит `outline`.
-    """
-    rows = len(labels)
-    cols = len(labels[0])
-    step_x = width / cols
-    step_y = height / rows
-    cells: list[list[list[tuple[float, float]]]] = [
-        [] for _ in range(plate_count)
-    ]
-    for i in range(cols):
-        j = 0
-        while j < rows:
-            label = labels[j][i]
-            end = j + 1
-            while end < rows and labels[end][i] == label:
-                end += 1
-            cells[label].append([
-                (i * step_x, j * step_y),
-                ((i + 1) * step_x, j * step_y),
-                ((i + 1) * step_x, end * step_y),
-                (i * step_x, end * step_y),
-            ])
-            j = end
-    return cells
-
-
-def trace_outlines(labels, plate_count: int, width: float, height: float,
-                   points_min: int, points_max: int,
-                   start_tolerance: float = 0.05, simplify: bool = True):
-    """Контуры плит по карте меток: маршевые квадраты, сглаживание, упрощение.
-
-    Для каждой клетки сетки с разными метками по углам находится отрезок
-    границы. Отрезки собираются по плитам и сшиваются в замкнутые цепочки —
-    тот же приём, что и у береговой линии. `points_min/max` задают целевое
-    число точек: под него подбирается допуск упрощения Дугласа—Пекера.
-    """
-    from . import vector
-
-    rows = len(labels)
-    cols = len(labels[0])
-    segments = [[] for _ in range(plate_count)]
-    for j in range(rows):
-        for i in range(cols):
-            a = labels[j][i]
-            b = labels[j][(i + 1) % cols]
-            c = labels[(j + 1) % rows][(i + 1) % cols]
-            d = labels[(j + 1) % rows][i]
-            if a == b == c == d:
-                continue
-            mids = ((i + 0.5, j), (i + 1.0, j + 0.5), (i + 0.5, j + 1.0), (i, j + 0.5))
-            edges = ((a, b), (b, c), (d, c), (a, d))
-            active = [k for k, (p, q) in enumerate(edges) if p != q]
-            if len(active) == 2:
-                k1, k2 = active
-                pair = (mids[k1], mids[k2])
-                for label in set(edges[k1]) | set(edges[k2]):
-                    if 0 <= label < plate_count:
-                        segments[label].append(pair)
-            elif active:
-                centre = (i + 0.5, j + 0.5)
-                for k in active:
-                    for label in set(edges[k]):
-                        if 0 <= label < plate_count:
-                            segments[label].append((mids[k], centre))
-
-    step_x = width / cols
-    step_y = height / rows
-    outlines = []
-    for plate_segments in segments:
-        chains = vector.chain(plate_segments) if plate_segments else []
-        pieces = []
-        for points in chains:
-            if len(points) < 3:
-                continue
-            coords = [(x * step_x, y * step_y) for x, y in points]
-            if coords[0] != coords[-1]:
-                coords.append(coords[0])
-            if simplify:
-                coords = _smooth(coords, 2)
-                coords = _fit_points(coords, points_min, points_max, start_tolerance)
-            pieces.append(coords)
-        outlines.append(pieces)
-    return outlines
 
 
 def _smooth(points, passes: int = 2):

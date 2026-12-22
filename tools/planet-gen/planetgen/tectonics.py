@@ -38,8 +38,7 @@ def _rotate(v, axis, angle):
 def advance_plates(plates: list[Plate], dt_my: float, *, grid=(720, 360),
                    width: float = 360.0, height: float = 180.0,
                    points_range: tuple[int, int] = (24, 160),
-                   vector_coverage: bool = True,
-                   labels_out: list | None = None) -> list[Plate]:
+                                  labels_out: list | None = None) -> list[Plate]:
     """РЎРґРІРёРЅСѓС‚СЊ РІСЃРµ РїР»РёС‚С‹ РЅР° `dt_my` РјР»РЅ Р»РµС‚ Рё РїРµСЂРµСЃС‡РёС‚Р°С‚СЊ РёС… РіРµРѕРјРµС‚СЂРёСЋ.
 
     Р•СЃР»Рё РїРµСЂРµРґР°РЅ `labels_out`, РІ РЅРµРіРѕ РєРѕРїРёСЂСѓРµС‚СЃСЏ РєР°СЂС‚Р° РјРµС‚РѕРє С€Р°РіР° вЂ”
@@ -57,42 +56,31 @@ def advance_plates(plates: list[Plate], dt_my: float, *, grid=(720, 360),
 
     weights = [plate.weight for plate in plates]
     radii = [plate.radius_deg for plate in plates]
-    if vector_coverage:
-        from .vector_voronoi import vector_voronoi, build_vector_coverage, coverage_cell_areas
-        sites_ll = []
-        for su in seeds:
-            x, y, z = su
-            lon = math.degrees(math.atan2(y, x))
-            lat = math.degrees(math.asin(max(-1.0, min(1.0, z))))
-            sites_ll.append((lon, lat))
-        cells_vv, _edges_vv = vector_voronoi(sites_ll)
-        areas_frac = coverage_cell_areas(cells_vv)
-        areas = [areas_frac.get(i, 0.0) * width * height for i in range(count)]
-        cells = []
-        for i in range(count):
-            poly = cells_vv.get(i, [])
-            if not poly:
-                cells.append([])
-                continue
-            ring = list(poly)
-            if ring and ring[0] != ring[-1]:
-                ring.append(ring[0])
-            map_poly = [(lon + 180.0, 90.0 - lat) for lon, lat in ring]
-            cells.append([map_poly] if len(map_poly) >= 3 else [])
-        from .vector_voronoi import build_vector_coverage
-        outlines = build_vector_coverage(seeds, weights, width=width, height=height,
-                                        plate_count=count)
-        if labels_out is not None:
-            labels_out.extend([[] for _ in range(count)])
-    else:
-        cols, rows = grid
-        labels = _label_grid(seeds, weights, cols, rows, radii)
-        if labels_out is not None:
-            labels_out.extend(labels)
-        areas = _areas(labels, count, width, height)
-        areas = _rescue_small_plates(labels, seeds, radii, areas, count, width, height)
-        cells = _cells_from_labels(labels, count, width, height)
-        outlines = trace_outlines(labels, count, width, height, points_range[0], points_range[1])
+    from .vector_voronoi import vector_voronoi, build_vector_coverage, coverage_cell_areas
+    sites_ll = []
+    for su in seeds:
+        x, y, z = su
+        lon = math.degrees(math.atan2(y, x))
+        lat = math.degrees(math.asin(max(-1.0, min(1.0, z))))
+        sites_ll.append((lon, lat))
+    cells_vv, _edges_vv = vector_voronoi(sites_ll)
+    areas_frac = coverage_cell_areas(cells_vv)
+    areas = [areas_frac.get(i, 0.0) * width * height for i in range(count)]
+    cells = []
+    for i in range(count):
+        poly = cells_vv.get(i, [])
+        if not poly:
+            cells.append([])
+            continue
+        ring = list(poly)
+        if ring and ring[0] != ring[-1]:
+            ring.append(ring[0])
+        map_poly = [(lon + 180.0, 90.0 - lat) for lon, lat in ring]
+        cells.append([map_poly] if len(map_poly) >= 3 else [])
+    outlines = build_vector_coverage(seeds, weights, width=width, height=height,
+                                    plate_count=count)
+    if labels_out is not None:
+        labels_out.extend([[] for _ in range(count)])
 
     out = []
     for index, plate in enumerate(plates):
@@ -349,8 +337,7 @@ def latest_snapshot(directory) -> tuple[list[Plate], float, str] | None:
 def run_steps(plates: list[Plate], steps: int, dt_my: float, out_dir, *,
               resume_dir=None, grid=(720, 360), width: float = 360.0,
               height: float = 180.0, points_range: tuple[int, int] = (24, 160),
-              vector_coverage: bool = True,
-              export_history: bool = True, world_id: str = "earth-0") -> dict:
+                        export_history: bool = True, world_id: str = "earth-0") -> dict:
     """РџСЂРѕР№С‚Рё `steps` С€Р°РіРѕРІ РїРѕ `dt_my` РјР»РЅ Р»РµС‚, СЃРѕС…СЂР°РЅСЏСЏ СЃРЅРёРјРєРё Рё РёСЃС‚РѕСЂРёСЋ РїР»РёС‚.
 
     Resume: РµСЃР»Рё `resume_dir` Р·Р°РґР°РЅ Рё СЃРѕРґРµСЂР¶РёС‚ СЃРЅРёРјРѕРє, СЃС‚Р°СЂС‚ Р±РµСЂС‘С‚СЃСЏ СЃ РµРіРѕ
@@ -382,7 +369,7 @@ def run_steps(plates: list[Plate], steps: int, dt_my: float, out_dir, *,
         labels: list = []
         plates = advance_plates(plates, dt_my, grid=grid, width=width, height=height,
                                 points_range=points_range,
-                                vector_coverage=vector_coverage, labels_out=labels)
+labels_out=labels)
         t_my = round(t_my + dt_my, 6)
         bounds = classify_boundaries(plates, labels, width=width, height=height)
         if out is not None:

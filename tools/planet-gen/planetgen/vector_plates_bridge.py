@@ -585,21 +585,31 @@ def parity_report(*, cols: int = 72, rows: int = 36,
         cols_i, rows_i = int(cols), int(rows)
         sites_ll, seeds3, weights, radii = _synthetic_equal_two(cols_i, rows_i)
 
+        if not hasattr(plates, "_label_grid"):
+            raise RuntimeError("_label_grid removed (F3); raster parity no longer available")
         labels = plates._label_grid(seeds3, weights, cols_i, rows_i, list(radii))
-        areas = plates._areas(labels, 2, width, height)
+        areas = plates._areas(labels, 2, width, height) if (labels is not None and hasattr(plates, "_areas")) else [0.0, 0.0]
         total = sum(areas) or (width * height)
         rf = [float(a) / float(total) for a in areas]
 
         # Изолированная ГЛУБОКАЯ копия для мутирующего _rescue_small_plates.
-        labels_copy = [row[:] for row in labels]
-        areas_copy = list(areas)
-        radii_copy = list(radii)
-        areas_after = plates._rescue_small_plates(
+        if labels is None:
+            labels_copy = None
+            areas_copy = list(areas) if areas else [0.0, 0.0]
+            radii_copy = list(radii)
+        else:
+            labels_copy = [row[:] for row in labels]
+            areas_copy = list(areas)
+            radii_copy = list(radii)
+        areas_after = (plates._rescue_small_plates(
             labels_copy, seeds3, radii_copy, areas_copy, 2, width, height)
-        rescue_mutated = any(
-            labels_copy[j][i] != labels[j][i]
-            for j in range(rows_i) for i in range(cols_i)
-        )
+            if hasattr(plates, "_rescue_small_plates") else list(areas_copy))
+        rescue_mutated = False
+        if labels is not None and labels_copy is not None:
+            rescue_mutated = any(
+                labels_copy[j][i] != labels[j][i]
+                for j in range(rows_i) for i in range(cols_i)
+            )
 
         report["raster_comparable"] = True
         report["raster_fractions"]["equal_two"] = [round(x, 6) for x in rf]
