@@ -1632,8 +1632,6 @@ def main(argv: list[str] | None = None) -> int:
                         help="длина одного шага тектоники, млн лет")
     parser.add_argument("--tectonic-resume", default="",
                         help="каталог со снимками: продолжить тектонику с сохранённого момента")
-    parser.add_argument("--no-vector-coverage", action="store_false", dest="vector_coverage",
-                        help="отключить векторные контуры плит (использовать raster trace_outlines; по умолчанию включено)")
     parser.add_argument("--polar-plates", choices=["must", "never", "random"], default="random",
                         help="плиты-шапки на полюсах: must - обе, never - ни одной, "
                              "random - по сиду (один режим на оба полюса)")
@@ -1759,7 +1757,6 @@ def main(argv: list[str] | None = None) -> int:
         plate_area_spread_min=args.plate_area_spread[0],
         plate_area_spread_max=args.plate_area_spread[1],
         polar_plates=args.polar_plates,
-        vector_coverage=getattr(args, 'vector_coverage', True),
         tectonic_steps=args.tectonic_steps,
         tectonic_step_my=args.tectonic_step_my,
         tectonic_resume=args.tectonic_resume,
