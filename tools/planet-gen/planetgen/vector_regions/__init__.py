@@ -30,9 +30,11 @@ from .transport import (
 from .domain_transport import *
 from . import domain_climate
 from . import domain_energy
+from . import domain_wind
 from . import vector_export
 from .domain_climate import *
 from .domain_energy import *
+from .domain_wind import *
 from .vector_export import *
 
 __all__ = [
@@ -58,7 +60,9 @@ from . import domain_transport as _dt
 __all__ = __all__ + [n for n in getattr(_dt, "__all__", []) if n not in __all__]
 from . import domain_climate as _dc
 __all__ = __all__ + [n for n in getattr(_dc, "__all__", []) if n not in __all__]
-from . import vector_export as _ve
-__all__ = __all__ + [n for n in getattr(_ve, "__all__", []) if n not in __all__]
 from . import domain_energy as _de
 __all__ = __all__ + [n for n in getattr(_de, "__all__", []) if n not in __all__]
+from . import domain_wind as _dw
+__all__ = __all__ + [n for n in getattr(_dw, "__all__", []) if n not in __all__]
+from . import vector_export as _ve
+__all__ = __all__ + [n for n in getattr(_ve, "__all__", []) if n not in __all__]
