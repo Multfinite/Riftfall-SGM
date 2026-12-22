@@ -9,12 +9,12 @@ No production climate module is modified.
 from __future__ import annotations
 
 import math
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any, Callable, Mapping
 
 import numpy as np
 
 from . import dissolve as _dissolve
-from .domain_graph import Domain, DomainGraph
+from .domain_graph import DomainGraph
 from . import spherical_ops as _so
 
 # Read-only helpers from climate.polygons.
@@ -93,6 +93,26 @@ def _is_water_list(graph, is_water) -> list[bool]:
     out = [False] * n
     if isinstance(is_water, (list, tuple)) and len(is_water) > 0 and isinstance(is_water[0], (list, tuple)):
         is_water = np.asarray(is_water)
+    # 2D water mask -> aggregate per domain
+    if isinstance(is_water, np.ndarray) and getattr(is_water, "ndim", 0) == 2:
+        try:
+            from . import domain_aggregation as _da
+            res = _da.sample_inputs_to_domains(graph, water_mask=is_water)
+            out = [False] * n
+            for i, d in enumerate(domains):
+                info = res.get(d.id, {}) if isinstance(res, Mapping) else {}
+                wf = info.get("water_fraction", None)
+                iw = info.get("is_water", None)
+                kw = str(getattr(d, "kind", "")).lower() in ("ocean", "shelf", "lake", "water")
+                if iw is not None:
+                    out[i] = bool(iw) or kw
+                elif wf is not None:
+                    out[i] = bool(float(wf) >= 0.5) or kw
+                else:
+                    out[i] = kw
+            return out
+        except Exception as exc:
+            raise ValueError(f"failed to aggregate 2D water mask: {exc}") from exc
     if is_water is None:
         for i, d in enumerate(domains):
             kw = str(getattr(d, "kind", "")).lower() in ("ocean", "shelf", "lake", "water")
@@ -123,8 +143,6 @@ def _is_water_list(graph, is_water) -> list[bool]:
             else:
                 out[i] = bool(v) or kw
         return out
-    if hasattr(is_water, "codes") and isinstance(getattr(is_water, "codes", None), Mapping):
-        return _is_water_list(graph, None)
     try:
         sc = bool(is_water)
         for i in range(n):
@@ -157,8 +175,8 @@ def _precip_list(graph, precip) -> list[float] | None:
                 v = info.get("precipitation_mean", info.get("precip_mean", None))
                 out.append(float(v) if v is not None else 0.0)
             return out
-        except Exception:
-            return None
+        except Exception as exc:
+            raise ValueError(f"failed to aggregate 2D precipitation: {exc}") from exc
     if isinstance(precip, (list, tuple, np.ndarray)):
         arr = list(precip)
         if len(arr) == n:
@@ -301,12 +319,11 @@ def export_climate_polygons(graph, codes=None, *, is_water=None, water=None,
                 all_pieces.append(piece)
 
         # dissolve
-        merged_pieces = None
         try:
             merged_geo = _dissolve.dissolve_pieces(all_pieces)
             merged_pieces = _dissolve.geography_to_pieces(merged_geo)
-        except Exception:
-            merged_pieces = None
+        except Exception as exc:
+            raise ValueError(f"dissolve failed for code {k}: {exc}") from exc
         if not merged_pieces:
             merged_pieces = list(all_pieces)
 
@@ -317,23 +334,12 @@ def export_climate_polygons(graph, codes=None, *, is_water=None, water=None,
                 try:
                     for sp in _antimeridian_safe_pieces(piece):
                         safe_pieces.append(sp)
-                except Exception:
-                    safe_pieces.append(piece)
+                except Exception as exc:
+                    raise ValueError(f"antimeridian split failed for code {k}: {exc}") from exc
             else:
                 safe_pieces.append(piece)
         if not safe_pieces:
             safe_pieces = list(all_pieces)
-            if antimeridian_safe:
-                # apply per original piece
-                tmp = []
-                for piece in all_pieces:
-                    try:
-                        for sp in _antimeridian_safe_pieces(piece):
-                            tmp.append(sp)
-                    except Exception:
-                        tmp.append(piece)
-                if tmp:
-                    safe_pieces = tmp
 
         color = color_of.get(k, _color(keys.index(k), len(keys)))
         if banded:
@@ -344,7 +350,7 @@ def export_climate_polygons(graph, codes=None, *, is_water=None, water=None,
                 "high": round(high_band, 4),
                 "label": f"{low:g}...{high_band:g} {units}",
                 "color": _band_color((low - float(levels[0])) / max(1e-9, float(levels[-1]) - float(levels[0]))),
-                "unit": "mm/year",
+                "unit": units,
                 "band": int(k),
                 "domains": len(dids),
             }

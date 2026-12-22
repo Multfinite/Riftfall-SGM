@@ -17,7 +17,7 @@ from __future__ import annotations
 import math
 from collections import Counter
 from collections.abc import Mapping as _MappingABC
-from typing import Any, Mapping, Sequence
+from typing import Any, Mapping
 
 import numpy as np
 
@@ -54,7 +54,7 @@ def _is_mapping(x: Any) -> bool:
     return isinstance(x, (dict, _MappingABC))
 
 
-def _coerce_per_domain(graph, value, field: str, height_arr: Any = None) -> list[Any] | None:
+def _coerce_per_domain(graph, value, field: str) -> list[Any] | None:
     """Coerce a scalar / 1D / 2D / mapping input into a per-domain list.
 
     For 2D rasters, aggregates via domain_aggregation (centroid/area path).
@@ -79,9 +79,8 @@ def _coerce_per_domain(graph, value, field: str, height_arr: Any = None) -> list
         try:
             rasters = {field: value}
             res = _da.sample_inputs_to_domains(graph, **rasters)
-        except Exception:
-            # fallback: try height aggregation not needed
-            res = {}
+        except Exception as exc:
+            raise ValueError(f"failed to aggregate 2D raster for {field}: {exc}") from exc
         out = []
         for d in domains:
             info = res.get(d.id, {}) if isinstance(res, Mapping) else {}
@@ -156,8 +155,8 @@ def _water_flags(graph, is_water, domains) -> list[bool]:
                 else:
                     flags[i] = kw
             return flags
-        except Exception:
-            pass
+        except Exception as exc:
+            raise ValueError(f"failed to aggregate 2D water mask: {exc}") from exc
     # mapping
     if _is_mapping(is_water) and not isinstance(is_water, np.ndarray):
         for i, d in enumerate(domains):
@@ -321,7 +320,7 @@ def classify_domains(graph, *args, **kwargs):
 
     # height per domain
     if height_m is not None:
-        height_per_domain = _coerce_per_domain(g, height_m, "height_m", None)
+        height_per_domain = _coerce_per_domain(g, height_m, "height_m")
         if height_per_domain is None:
             height_per_domain = [None] * n
         height_source = "provided"
@@ -352,7 +351,7 @@ def classify_domains(graph, *args, **kwargs):
 
     # temperature
     if temperature_c is not None:
-        temp_per_domain = _coerce_per_domain(g, temperature_c, "temperature", height_m if (isinstance(height_m, np.ndarray) and getattr(height_m, "ndim", 0) == 2) else None)
+        temp_per_domain = _coerce_per_domain(g, temperature_c, "temperature")
         if temp_per_domain is None:
             temp_per_domain = [None] * n
         temp_source = "provided"
@@ -362,7 +361,7 @@ def classify_domains(graph, *args, **kwargs):
 
     # precipitation
     if precipitation_mm_yr is not None:
-        precip_per_domain = _coerce_per_domain(g, precipitation_mm_yr, "precipitation", height_m if (isinstance(height_m, np.ndarray) and getattr(height_m, "ndim", 0) == 2) else None)
+        precip_per_domain = _coerce_per_domain(g, precipitation_mm_yr, "precipitation")
         if precip_per_domain is None:
             precip_per_domain = [None] * n
         precip_source = "provided"
@@ -413,15 +412,16 @@ def classify_domains(graph, *args, **kwargs):
         else:
             t_month = np.broadcast_to(t_arr[None, :], (12, Nl)).copy()
 
+        # TO-BE (V3b-5): replace constant proxy with real monthly shortwave
+        # from insolation/orbit; 300 W/m2 is a documented placeholder.
         sbar_month = np.full((12, Nl), 300.0, dtype=float)
 
         try:
             res = _classify.classify_cells(t_month, p_arr, lat_arr, sbar_month,
                                           precip_month=None, biomes=None,
                                           neighbors=None, areas=None)
-        except Exception:
-            # fallback: simple temperature bands
-            res = None
+        except Exception as exc:
+            raise ValueError(f"classify_cells failed: {exc}") from exc
 
         if res is not None:
             koppen_arr = np.asarray(res["koppen"]).astype(int)
@@ -445,6 +445,8 @@ def classify_domains(graph, *args, **kwargs):
             biome_map[did] = int(biome_arr[idx])
             if scheme in ("biome", "biomes", "biome_id", "whittaker"):
                 labels_map[did] = _classify.biome_name(code)
+            elif scheme in ("aridity", "arid"):
+                labels_map[did] = f"aridity-{code}"
             else:
                 labels_map[did] = _classify.koppen_str(code)
 
