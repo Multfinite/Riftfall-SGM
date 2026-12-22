@@ -1,0 +1,446 @@
+"""Surface-ocean transport on arbitrary vector domains (VEC-V3b-5c, additive).
+
+Additive module on top of ``vector_regions.transport`` (V3b-1),
+``climate.ocean`` (read-only: ``ocean_circulation_mesh``) and the
+V3b-5b wind bridge.  Implements a single bounded vertical slice:
+
+* ocean mask from DomainGraph kinds (``ocean``/``shelf``; inland water and
+  land are NOT ocean domains);
+* wind stress from aggregated wind (u/v) or a latitude proxy -> flux on shared
+  BoundaryEdges of ocean domains;
+* Helmholtz projection on the domain graph (reuse of ``climate.solver``
+  project_flux/flux_to_velocity) for a divergence-free flow;
+* recovery of u/v at domain centres;
+* SST (t_ocean) and salinity as scalar fields per domain (area-weighted
+  through the mesh-ocean core), E-P from ``e_minus_p``;
+* mixed-layer depth proxy (``mixed_layer_m``, clamped > 0);
+* diagnostics: flux residual, divergence before/after, speed mean, SST range,
+  salinity range, mass/flux conservation.
+
+Thermohaline deep circulation and sea ice are intentionally NOT in this
+slice (V3b-5d / V4).  Hooks ``thermohaline_flux`` / ``ice_mask`` /
+``flow_mask`` accept optional external contributions (default None =
+wind-driven only) so V3b-5d/V4 can plug in without changing this module.
+
+All climate/ocean/solver access is read-only (import only).  No production
+climate module or legacy ``planetgen/vector.py`` is modified.
+"""
+from __future__ import annotations
+
+from typing import Any
+
+import math
+
+import numpy as np
+
+from . import transport as _tr
+from .domain_graph import DomainGraph
+from planetgen.climate import ocean as _ocean
+
+EARTH_RADIUS_M = 6_371_000.0
+MESH_MONTHS = getattr(_ocean, "MESH_MONTHS", 12)
+SPEED_LIMIT_MS = getattr(_ocean, "SPEED_LIMIT_MS", 25.0)
+MIXED_LAYER_DEFAULT_M = getattr(_ocean, "MIXED_LAYER_M", 100.0)
+K_TH_DEFAULT = getattr(_ocean, "K_TH_DEFAULT", 2.0e4)
+
+
+def _as_graph(graph: Any) -> DomainGraph:
+    if isinstance(graph, DomainGraph):
+        return graph
+    if hasattr(graph, "domains") and hasattr(graph, "edges") and hasattr(graph, "radius_m"):
+        return _tr._as_graph(graph)
+    raise ValueError("expected DomainGraph (or duck-typed graph)")
+
+
+def _coerce_ocean_water(graph: Any, is_water: Any) -> np.ndarray:
+    """Ocean-domain mask (excludes inland water / land).
+
+    ``Domain.kind == 'ocean'/'shelf'`` or ``Domain.is_water`` defines the
+    base ocean mask.  An explicit ``is_water`` override is intersected with
+    that base so inland-water/land domains can never be turned into ocean
+    domains by the caller.
+    """
+    g = _as_graph(graph)
+    n = g.n_domains
+    base = np.asarray(
+        [str(getattr(d, "kind", "")).lower() in ("ocean", "shelf")
+         or bool(getattr(d, "is_water", False)) for d in g.domains],
+        dtype=bool,
+    )
+    if is_water is None:
+        return base
+    arr = np.asarray(is_water)
+    if arr.ndim == 0:
+        override = np.full(n, bool(arr), dtype=bool)
+    else:
+        arr = arr.reshape(-1)
+        if arr.size == 1:
+            override = np.full(n, bool(arr[0]), dtype=bool)
+        elif arr.size == n:
+            override = arr.astype(bool).reshape(n)
+        else:
+            raise ValueError("is_water shape mismatch")
+    return np.asarray(base & override, dtype=bool)
+
+
+def _derive_height(graph: Any, height_m: Any):
+    g = _as_graph(graph)
+    n = g.n_domains
+    if height_m is not None:
+        arr = np.asarray(height_m, dtype=float).reshape(-1)
+        if arr.size == 1:
+            arr = np.broadcast_to(arr, (n,)).copy()
+        if arr.size != n:
+            raise ValueError("height_m shape mismatch")
+        if not np.all(np.isfinite(arr)):
+            raise ValueError("height_m contains NaN/inf")
+        return np.asarray(arr, dtype=float).reshape(n)
+    vals = []
+    has = False
+    for d in g.domains:
+        hm = getattr(d, "elevation_mean_m", None)
+        if hm is None:
+            mn = getattr(d, "elevation_min_m", None)
+            mx = getattr(d, "elevation_max_m", None)
+            if mn is not None and mx is not None:
+                try:
+                    hm = (float(mn) + float(mx)) / 2.0
+                except (TypeError, ValueError):
+                    hm = None
+        if hm is None:
+            vals.append(0.0)
+        else:
+            has = True
+            vals.append(float(hm))
+    if not has:
+        return None
+    return np.asarray(vals, dtype=float).reshape(n)
+
+
+def _proxy_temperature(lat, height):
+    lat = np.asarray(lat, dtype=float).reshape(-1)
+    if height is None:
+        t = 20.0 * np.cos(np.radians(lat))
+        return np.asarray(t, dtype=float)
+    h = np.asarray(height, dtype=float).reshape(-1)
+    t = 20.0 * np.cos(np.radians(lat)) - (h / 1000.0) * 6.5
+    return np.asarray(t, dtype=float)
+
+
+def _proxy_wind(lat):
+    lat = np.asarray(lat, dtype=float).reshape(-1)
+    u = 5.0 * np.cos(np.radians(lat))
+    v = np.zeros_like(lat)
+    return u, v
+
+
+def _normalize_flow_mask(flow_mask, n):
+    if flow_mask is None:
+        return None
+    arr = np.asarray(flow_mask)
+    if arr.dtype.kind not in "biuf":
+        raise ValueError("flow_mask: expected bool/uint8/numeric")
+    if arr.ndim == 0:
+        arr = np.full(n, arr.item())
+    else:
+        arr = arr.reshape(-1)
+        if arr.size == 1:
+            arr = np.broadcast_to(arr, (n,)).copy()
+        if arr.size != n:
+            raise ValueError("flow_mask shape mismatch")
+    if arr.dtype.kind == "f" and not np.all(np.isfinite(arr)):
+        raise ValueError("flow_mask: contains NaN/inf")
+    return np.array(arr != 0, dtype=bool)
+
+
+def _normalize_flow_mask_month(flow_mask_month, n):
+    if flow_mask_month is None:
+        return None
+    arr = np.asarray(flow_mask_month)
+    if arr.ndim != 2 or arr.shape[1] != n:
+        raise ValueError("flow_mask_month: expected (12, N)")
+    if arr.shape[0] != MESH_MONTHS:
+        raise ValueError("flow_mask_month: expected 12 months")
+    if arr.dtype.kind not in "biuf":
+        raise ValueError("flow_mask_month: expected bool/uint8/numeric")
+    if arr.dtype.kind == "f" and not np.all(np.isfinite(arr)):
+        raise ValueError("flow_mask_month: contains NaN/inf")
+    return np.array(arr != 0, dtype=bool)
+
+
+def _run_ocean(graph, *, u_wind=None, v_wind=None, t_sfc=None,
+               is_water=None, lat_deg=None, lon_deg=None, height_m=None,
+               mixed_layer_m=MIXED_LAYER_DEFAULT_M, salinity_ppt=None,
+               e_minus_p_kgm2=0.0, steps=None, dt_seconds=None,
+               relax_seconds=None, diffusivity_m2s=None, k_th=K_TH_DEFAULT,
+               friction_rate=None, solver_tol=1e-10, solver_max_iter=2000,
+               solver_preconditioner="jacobi", flow_mask=None, ice_mask=None,
+               thermohaline=True, thermohaline_flux=None, external_flux=None,
+               t_month=None, u_month=None, v_month=None,
+               e_minus_p_month=None, flow_mask_month=None, ice_mask_month=None):
+    g = _as_graph(graph)
+    n = g.n_domains
+    if lat_deg is None:
+        lat = np.asarray([float(d.centroid_lat) for d in g.domains], dtype=float)
+    else:
+        lat = np.asarray(lat_deg, dtype=float).reshape(-1)
+        if lat.size != n:
+            raise ValueError("lat_deg shape mismatch")
+    if lon_deg is None:
+        lon = np.asarray([float(d.centroid_lon) for d in g.domains], dtype=float)
+    else:
+        lon = np.asarray(lon_deg, dtype=float).reshape(-1)
+        if lon.size != n:
+            raise ValueError("lon_deg shape mismatch")
+    if not (np.all(np.isfinite(lat)) and np.all(np.isfinite(lon))):
+        raise ValueError("lat/lon non-finite")
+
+    water = _coerce_ocean_water(g, is_water)
+    height_arr = _derive_height(g, height_m)
+
+    # temperature
+    if t_sfc is None:
+        t_arr = _proxy_temperature(lat, height_arr)
+        temp_source = "latitude-proxy"
+    else:
+        t_arr = np.asarray(t_sfc, dtype=float).reshape(-1)
+        if t_arr.size != n:
+            raise ValueError("t_sfc shape mismatch")
+        if not np.all(np.isfinite(t_arr)):
+            raise ValueError("t_sfc contains NaN/inf")
+        temp_source = "provided"
+
+    # wind
+    if u_wind is None and v_wind is None:
+        uw, vw = _proxy_wind(lat)
+        wind_source = "latitude-proxy"
+    elif u_wind is None or v_wind is None:
+        raise ValueError("u_wind and v_wind must both be provided or both None")
+    else:
+        uw = np.asarray(u_wind, dtype=float).reshape(-1)
+        vw = np.asarray(v_wind, dtype=float).reshape(-1)
+        if uw.size != n or vw.size != n:
+            raise ValueError("u_wind/v_wind shape mismatch")
+        if not (np.all(np.isfinite(uw)) and np.all(np.isfinite(vw))):
+            raise ValueError("u_wind/v_wind contains NaN/inf")
+        wind_source = "provided"
+
+    # effective flow mask (ice hook)
+    fm = flow_mask
+    if ice_mask is not None:
+        fm = ice_mask
+    flow = _normalize_flow_mask(fm, n)
+    if flow is not None:
+        water_eff = water & flow
+    else:
+        water_eff = water.copy()
+
+    # mixed layer clamp
+    ml = float(mixed_layer_m)
+    if not math.isfinite(ml):
+        raise ValueError("mixed_layer_m must be finite")
+    # clamp to a reasonable range (proxy depth)
+    ml = float(np.clip(ml, 1.0, 1.0e4))
+
+    sal = _ocean.SALINITY_REF_PPT if salinity_ppt is None else float(salinity_ppt)
+    if not (math.isfinite(sal) and sal > 0.0):
+        raise ValueError("salinity_ppt must be finite and > 0")
+
+    steps_v = _ocean.STEPS_DEFAULT if steps is None else int(steps)
+    dt_v = _ocean.DT_SECONDS if dt_seconds is None else float(dt_seconds)
+    relax_v = _ocean.RELAX_SECONDS if relax_seconds is None else float(relax_seconds)
+    diff_v = _ocean.DIFFUSIVITY_M2S if diffusivity_m2s is None else float(diffusivity_m2s)
+    fric_v = _ocean.FRICTION_RATE_PER_S if friction_rate is None else float(friction_rate)
+    kth_v = float(k_th) if thermohaline else 1.0e-12
+
+    emp = np.asarray(e_minus_p_kgm2, dtype=float)
+    if emp.ndim == 0:
+        emp = np.full(n, float(emp))
+    else:
+        emp = emp.reshape(-1)
+        if emp.size == 1:
+            emp = np.broadcast_to(emp, (n,)).copy()
+        if emp.size != n:
+            raise ValueError("e_minus_p_kgm2 shape mismatch")
+    if not np.all(np.isfinite(emp)):
+        raise ValueError("e_minus_p_kgm2 contains NaN/inf")
+
+    mesh = _tr.as_mesh(g)
+    lat_arr = lat
+    lon_arr = lon
+
+    radius = float(g.radius_m)
+    hm = height_arr if height_arr is not None else 0.0
+
+    # monthly inputs
+    monthly = False
+    um_arr = None
+    vm_arr = None
+    tm_arr = None
+    emp_m = None
+    flow_m = None
+    if t_month is not None:
+        tm_arr = np.asarray(t_month, dtype=float)
+        if tm_arr.shape != (MESH_MONTHS, n):
+            raise ValueError("t_month shape mismatch")
+        if not np.all(np.isfinite(tm_arr)):
+            raise ValueError("t_month contains NaN/inf")
+        if u_month is None and v_month is None:
+            um_arr = np.zeros((MESH_MONTHS, n), dtype=float)
+            vm_arr = np.zeros((MESH_MONTHS, n), dtype=float)
+        else:
+            if u_month is None or v_month is None:
+                raise ValueError("u_month and v_month must both be provided")
+            um_arr = np.asarray(u_month, dtype=float)
+            vm_arr = np.asarray(v_month, dtype=float)
+            if um_arr.shape != (MESH_MONTHS, n) or vm_arr.shape != (MESH_MONTHS, n):
+                raise ValueError("u_month/v_month shape mismatch")
+            if not (np.all(np.isfinite(um_arr)) and np.all(np.isfinite(vm_arr))):
+                raise ValueError("u_month/v_month contains NaN/inf")
+        if e_minus_p_month is not None:
+            emp_m = np.asarray(e_minus_p_month, dtype=float)
+            if emp_m.shape != (MESH_MONTHS, n):
+                raise ValueError("e_minus_p_month shape mismatch")
+            if not np.all(np.isfinite(emp_m)):
+                raise ValueError("e_minus_p_month contains NaN/inf")
+        # ice/flow mask monthly hook
+        fm_m = flow_mask_month
+        if ice_mask_month is not None:
+            fm_m = ice_mask_month
+        flow_m = _normalize_flow_mask_month(fm_m, n)
+        monthly = True
+
+    kw = dict(
+        height_m=hm, radius=radius, steps=steps_v,
+        dt_seconds=dt_v, relax_seconds=relax_v,
+        diffusivity_m2s=diff_v, k_th=kth_v,
+        salinity_ppt=sal, friction_rate=fric_v,
+        mixed_layer_m=ml, solver_tol=float(solver_tol),
+        solver_max_iter=int(solver_max_iter),
+        solver_preconditioner=str(solver_preconditioner))
+
+    if not monthly:
+        res = _ocean.ocean_circulation_mesh(
+            mesh, uw, vw, t_arr, water_eff,
+            flow_mask=flow if flow is not None else None,
+            e_minus_p_kgm2=emp, **kw)
+    else:
+        res = _ocean.ocean_circulation_mesh(
+            mesh, uw, vw, t_arr, water_eff,
+            flow_mask=flow if flow is not None else None,
+            flow_mask_month=flow_m,
+            u_month=um_arr, v_month=vm_arr, t_month=tm_arr,
+            e_minus_p_month=emp_m, e_minus_p_kgm2=emp, **kw)
+
+    # hooks: thermohaline_flux / external_flux
+    u_total = np.asarray(res["u"], dtype=float).copy()
+    v_total = np.asarray(res["v"], dtype=float).copy()
+    flux_total = np.asarray(res.get("flux_total", res.get("flux")), dtype=float).copy()
+    if thermohaline_flux is not None:
+        th = np.asarray(thermohaline_flux, dtype=float).reshape(-1)
+        if th.size == 1:
+            th = np.broadcast_to(th, (n,)).copy()
+        if th.size != n:
+            raise ValueError("thermohaline_flux shape mismatch")
+        if not np.all(np.isfinite(th)):
+            raise ValueError("thermohaline_flux contains NaN/inf")
+        # treat as zonal speed addition (simple hook)
+        u_total = u_total + th
+        u_total = np.where(water_eff, u_total, 0.0)
+    if external_flux is not None:
+        ef = np.asarray(external_flux, dtype=float).reshape(-1)
+        if ef.size == n:
+            # interpret as speed addition
+            u_total = u_total + ef
+            u_total = np.where(water_eff, u_total, 0.0)
+        elif ef.size == g.n_edges:
+            flux_total = flux_total + ef
+        else:
+            raise ValueError("external_flux shape mismatch")
+
+    # disable thermohaline internally if requested
+    if not thermohaline:
+        uw_c = np.asarray(res.get("u_wind", res["u"]), dtype=float)
+        vw_c = np.asarray(res.get("v_wind", res["v"]), dtype=float)
+        res["u"] = np.where(water_eff, uw_c, 0.0)
+        res["v"] = np.where(water_eff, vw_c, 0.0)
+        u_total = res["u"]
+        v_total = res["v"]
+
+    res["u"] = np.asarray(u_total, dtype=float)
+    res["v"] = np.asarray(v_total, dtype=float)
+    if "flux_total" in res:
+        res["flux_total"] = np.asarray(flux_total, dtype=float)
+
+    # diagnostics
+    flux = np.asarray(res.get("flux", np.zeros(g.n_edges)), dtype=float)
+    div = _tr.divergence(g, flux)
+    speed = np.hypot(res["u"], res["v"])
+    sst = np.asarray(res.get("t_ocean", res.get("sst", t_arr)), dtype=float)
+    sal_arr = np.asarray(res.get("salinity_ppt", sal), dtype=float)
+    water_speeds = speed[water_eff] if water_eff.any() else speed
+    water_sst = sst[water_eff] if water_eff.any() else sst
+    water_sal = sal_arr[water_eff] if (np.asarray(sal_arr).ndim > 0 and water_eff.any()) else sal_arr
+    diag = {
+        "flux_residual": float(_tr.flux_residual_sum(g, flux)),
+        "divergence_before_max": float(res.get("solver", {}).get("div_before_max", 0.0)),
+        "divergence_after_max": float(res.get("solver", {}).get("div_after_max", float(np.max(np.abs(div))) if div.size else 0.0)),
+        "speed_mean": float(np.mean(water_speeds)) if water_speeds.size else 0.0,
+        "speed_max": float(np.max(water_speeds)) if water_speeds.size else 0.0,
+        "sst_min": float(np.min(water_sst)) if (np.asarray(water_sst).size) else 0.0,
+        "sst_max": float(np.max(water_sst)) if (np.asarray(water_sst).size) else 0.0,
+        "salinity_min": float(np.min(water_sal)) if (np.asarray(water_sal).size) else float(sal),
+        "salinity_max": float(np.max(water_sal)) if (np.asarray(water_sal).size) else float(sal),
+        "n_water": int(water_eff.sum()),
+        "n_ocean_domains": int(water.sum()),
+        "mass_conservation": float(_tr.flux_residual_sum(g, flux)),
+        "wind_source": wind_source,
+        "temp_source": temp_source,
+    }
+    res["water_mask"] = water_eff.copy()
+    res["ocean_mask"] = water.copy()
+    res["is_water"] = water_eff.copy()
+    res["diagnostics"] = diag
+    # top-level convenience
+    res.setdefault("sst", sst)
+    res["speed"] = speed
+    res["mixed_layer_m"] = ml
+    # monthly diagnostics not computed (keep mesh monthly outputs)
+    return res
+
+
+def ocean_circulation_domains(graph, *args, **kwargs):
+    return _run_ocean(graph, *args, **kwargs)
+
+
+# aliases
+ocean_circulation_domain_graph = ocean_circulation_domains
+ocean_on_domains = ocean_circulation_domains
+ocean_transport = ocean_circulation_domains
+transport_ocean = ocean_circulation_domains
+run_ocean = ocean_circulation_domains
+domain_ocean_transport = ocean_circulation_domains
+ocean_transport_domains = ocean_circulation_domains
+ocean_domains = ocean_circulation_domains
+run_ocean_transport = ocean_circulation_domains
+
+
+def divergence(graph, flux):
+    return np.asarray(_tr.divergence(graph, flux), dtype=np.float64)
+
+
+def antisymmetry_check(graph, flux):
+    return bool(_tr.antisymmetry_check(graph, flux))
+
+
+def flux_residual(graph, flux):
+    return float(_tr.flux_residual_sum(graph, flux))
+
+
+__all__ = [
+    "ocean_circulation_domains", "ocean_circulation_domain_graph",
+    "ocean_on_domains", "ocean_transport", "transport_ocean", "run_ocean",
+    "domain_ocean_transport", "ocean_transport_domains", "ocean_domains",
+    "run_ocean_transport", "divergence", "antisymmetry_check", "flux_residual",
+    "EARTH_RADIUS_M", "MESH_MONTHS", "SPEED_LIMIT_MS", "MIXED_LAYER_DEFAULT_M",
+]
