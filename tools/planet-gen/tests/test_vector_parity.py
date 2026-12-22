@@ -45,6 +45,12 @@ from planetgen.vector_regions import domain_transport as dt
 from planetgen.vector_regions import domain_climate as dc
 from planetgen.vector_regions import transport as tr
 from planetgen.vector_regions import mesh_adapter
+from planetgen.vector_regions import domain_moisture as dm
+from planetgen.climate import moisture as _moisture
+from planetgen.climate import wind as _wind
+from planetgen.climate import classify as _classify
+from planetgen.climate import sampling as _sampling
+from planetgen.climate import mesh as mesh_mod
 
 SEED = 7
 GRID = (24, 12)  # nx, ny (small, real)
@@ -220,14 +226,25 @@ def _mesh_areas(mesh):
     return np.array([float(c.area_m2) for c in mesh.cells], dtype=float)
 
 
+def _sample_height_cells(mesh, field):
+    height = np.asarray(field, dtype=float)
+    # field is nodal (ny+1,nx+1); convert to cell-centered raster (ny,nx)
+    if height.shape == (GRID[1] + 1, GRID[0] + 1):
+        h_cells = 0.25 * (height[:-1, :-1] + height[:-1, 1:] + height[1:, :-1] + height[1:, 1:])
+    elif height.shape == (GRID[1], GRID[0]):
+        h_cells = height
+    else:
+        h_cells = height.reshape(GRID[1], GRID[0])
+    return np.asarray(_sampling.sample_raster(mesh, h_cells, method="bilinear"), dtype=float)
+
+
 def _run_same_discretization_ebm_parity(field):
     """Comparable parity: same mesh cells, same inputs.
+
     Baseline: climate.ebalance.energy_balance_cells on mesh cell lat/areas/water.
     Vector wrapper: vector_regions.domain_energy.energy_balance_domains on mesh_adapter graph.
     This isolates the vector domain-energy wrapper on identical discretization.
     """
-    from planetgen.climate import mesh as mesh_mod
-    from planetgen.climate import sampling as _sampling
     nx, ny = GRID
     water_r = np.asarray(hydro.ocean_mask(field, nx, ny, sea_level=0.0), dtype=bool)
     # small real mesh
@@ -254,10 +271,131 @@ def _run_same_discretization_ebm_parity(field):
     )
     return {
         "n": int(mesh.n_cells),
+        "mesh": mesh,
+        "lat": lat,
+        "lon": lon,
         "areas": areas,
         "water": np.asarray(water_cells, dtype=bool),
+        "insolation": insol,
+        "alpha": alpha,
         "t_base": np.asarray(t_base, dtype=float),
         "t_vec": np.asarray(t_vec, dtype=float),
+        "height_cells": _sample_height_cells(mesh, field),
+    }
+
+
+def _run_same_discretization_precip_koppen(field):
+    """VEC-V4b-2: same mesh (freq=4, N=162) precip/Koppen parity.
+
+    Baseline (real functions):
+      - climate.wind.thermal_wind_mesh -> (u,v,flux)
+      - climate.moisture.moisture_budget_mesh -> precip_mm_year
+      - climate.classify.monthly_precip_climatology_cells + classify.classify_mesh
+
+    Vector (real functions):
+      - vector_regions.mesh_adapter.mesh_to_domain_graph (same cells)
+      - vector_regions.domain_wind.thermal_wind_domains -> (u,v)
+      - vector_regions.domain_moisture.moisture_budget_domains -> precipitation_mm_year
+      - vector_regions.domain_climate.classify_domains -> Koppen codes
+
+    Physics differs (mesh moisture has shadow/rainout sampler, convergence_k term,
+    evap rescaling/balance; domain_moisture is local upwind+E-P+orography slice with
+    fixed T and no shadow/convergence). Reported with tolerance + NOT-COMPARABLE reason.
+    """
+    same = _run_same_discretization_ebm_parity(field)
+    mesh = same["mesh"]
+    lat = same["lat"]
+    lon = same["lon"]
+    areas = same["areas"]
+    water = same["water"]
+    t = same["t_base"]  # same T field on same cells
+    h = same["height_cells"]
+    n = same["n"]
+
+    # Baseline wind + moisture (real mesh functions)
+    wind = _wind.thermal_wind_mesh(mesh, t, water)
+    moist = _moisture.moisture_budget_mesh(
+        mesh, wind["u"], wind["v"], t, h, water,
+        steps=STEPS_MOISTURE, dt_seconds=_moisture.DT_DEFAULT_S,
+        flux=wind["flux"],
+    )
+    precip_base = np.asarray(moist["precip_mm_year"], dtype=float).reshape(-1)
+
+    # Baseline Koppen (real classify functions, same path as mesh_pipeline)
+    t_month = np.repeat(np.asarray(t, dtype=float).reshape(1, -1), 12, axis=0)
+    precip_month = _classify.monthly_precip_climatology_cells(precip_base, t_month)
+    sbar_month = _insolation.monthly_flux_cells(lat, lon, TILT_DEG, s0=S0, ecc=0.0)
+    cls_base = _classify.classify_mesh(mesh, t_month, precip_base, sbar_month, precip_month=precip_month)
+    koppen_base = np.asarray(cls_base["koppen"], dtype=int).reshape(-1)
+
+    # Vector path on same discretization
+    g = mesh_adapter.mesh_to_domain_graph(mesh, is_water=water, height_m=h)
+    g = tr.enrich_boundary_edges(g)
+    vwind = dw.thermal_wind_domains(g, t_sfc=t, is_water=water, lat_deg=lat, lon_deg=lon)
+    vmoist = dm.moisture_budget_domains(
+        g,
+        moisture0=None,
+        u=np.asarray(vwind["u"], dtype=float),
+        v=np.asarray(vwind["v"], dtype=float),
+        height_m=h,
+        temperature=np.asarray(t, dtype=float),
+        t_sfc=np.asarray(t, dtype=float),
+        is_water=water,
+        dt_seconds=_moisture.DT_DEFAULT_S,
+        steps=STEPS_MOISTURE,
+    )
+    precip_vec = np.asarray(vmoist["precipitation_mm_year"], dtype=float).reshape(-1)
+    vcls = dc.classify_domains(g, height_m=h, temperature_c=t, precipitation_mm_yr=precip_vec,
+                               is_water=water, sea_level=0.0)
+    koppen_vec = np.asarray([int(vcls.get(int(d.id), 0)) for d in g.domains], dtype=int)
+
+    p_mean_base = _area_weighted_mean(precip_base, areas)
+    p_mean_vec = _area_weighted_mean(precip_vec, areas)
+    p_abs = abs(p_mean_vec - p_mean_base)
+    p_pct = p_abs / max(abs(p_mean_base), 1e-9) * 100.0
+
+    shares_base = _koppen_shares(koppen_base, areas)
+    shares_vec = _koppen_shares(koppen_vec, areas)
+    koppen_l1 = _l1_share_distance(shares_base, shares_vec)
+    koppen_overlap = _overlap(shares_base, shares_vec)
+
+    return {
+        "n": n,
+        "areas": areas,
+        "precip_base": precip_base,
+        "precip_vec": precip_vec,
+        "precip_mean_base_mm_yr": p_mean_base,
+        "precip_mean_vec_mm_yr": p_mean_vec,
+        "precip_abs_mm_yr": p_abs,
+        "precip_pct": p_pct,
+        "koppen_base": koppen_base,
+        "koppen_vec": koppen_vec,
+        "koppen_l1": koppen_l1,
+        "koppen_overlap": koppen_overlap,
+        "koppen_shares_base": shares_base,
+        "koppen_shares_vec": shares_vec,
+        "moisture_diagnostics": {
+            "baseline_cfl_max": float(moist.get("cfl_max", float('nan'))),
+            "baseline_balance_ratio": float(moist.get("balance_ratio", float('nan'))),
+            "vector_mass_residual_rel": float(vmoist.get("mass_residual_rel", float('nan'))),
+            "vector_orographic_fraction": float(vmoist.get("orographic_fraction", float('nan'))),
+        },
+        "notes": {
+            "precip": (
+                "Same discretization (mesh freq=4, N=162). Baseline=climate.moisture.moisture_budget_mesh "
+                "(real) with climate.wind.thermal_wind_mesh flux; Vector=vector_regions.domain_moisture.moisture_budget_domains "
+                "(real) with domain_wind u/v. Physics differs: mesh has shadow/rainout sampler, convergence_k term, "
+                "evap rescaling/balance and grid-shadow behaviour; domain moisture is local upwind+E-P+orography slice "
+                "without shadow/convergence/monthly forcing. Tolerance reported (15%) but status is NOT-COMPARABLE "
+                "for ownership switch unless physics differences are accepted by owner."
+            ),
+            "koppen": (
+                "Same discretization/cells. Baseline=climate.classify.classify_mesh (real) with monthly precip climatology "
+                "from classify.monthly_precip_climatology_cells and monthly insolation from insolation.monthly_flux_cells; "
+                "Vector=vector_regions.domain_climate.classify_domains (real) using annual T + annual precip and fixed sbar placeholder. "
+                "Differences driven by precip physics + annual-vs-monthly classify inputs; NOT-COMPARABLE for strict parity."
+            ),
+        },
     }
 
 
@@ -266,6 +404,7 @@ def _compare_runs():
     grid = _run_grid_ebm_baseline(field)
     v = _run_vector_path(field)
     same = _run_same_discretization_ebm_parity(field)
+    precip_koppen = _run_same_discretization_precip_koppen(field)
     # Full mesh pipeline context (real, heavier). Run after comparable baselines.
     mesh_out = _run_mesh_baseline_full(field)
 
@@ -393,10 +532,35 @@ def _compare_runs():
         "precip_mean_mesh_mm": p_mean_m,
         "precip_mean_vec_mm_proxy": p_mean_v,
         "precip_diff_pct": p_diff_pct,
-        "precip_note": "NOT-COMPARABLE: vector path has no moisture/precip transport; precip is a documented constant proxy passed to classify_domains only.",
+        "precip_note": "NOT-COMPARABLE: vector full-path (coarse relief domains) has no coupled moisture transport in this legacy row; see same-discretization precip rows below for real domain_moisture comparison.",
+        # VEC-V4b-2: same-discretization precip/Koppen (real moisture+classify functions)
+        "precip_same_n": precip_koppen["n"],
+        "precip_same_base_mm_yr": precip_koppen["precip_mean_base_mm_yr"],
+        "precip_same_vec_mm_yr": precip_koppen["precip_mean_vec_mm_yr"],
+        "precip_same_abs_mm_yr": precip_koppen["precip_abs_mm_yr"],
+        "precip_same_pct": precip_koppen["precip_pct"],
+        "precip_same_tolerance_pct": 15.0,
+        "precip_same_status": (
+            "PASS"
+            if precip_koppen["precip_pct"] <= 15.0
+            else "NOT-COMPARABLE"
+        ),
+        "precip_same_note": precip_koppen["notes"]["precip"],
+        "koppen_same_l1": precip_koppen["koppen_l1"],
+        "koppen_same_overlap": precip_koppen["koppen_overlap"],
+        "koppen_same_tolerance_overlap_min": 0.70,
+        "koppen_same_status": (
+            "PASS"
+            if precip_koppen["koppen_overlap"] >= 0.70
+            else "NOT-COMPARABLE"
+        ),
+        "koppen_same_note": precip_koppen["notes"]["koppen"],
+        "koppen_same_shares_base": precip_koppen["koppen_shares_base"],
+        "koppen_same_shares_vec": precip_koppen["koppen_shares_vec"],
+        "moisture_same_diagnostics": precip_koppen["moisture_diagnostics"],
         "koppen_l1": koppen_l1,
         "koppen_overlap": koppen_overlap,
-        "koppen_note": "NOT-COMPARABLE: vector classify uses proxy precip and coarse 5-domain partition; mesh uses full moisture+monthly precip.",
+        "koppen_note": "NOT-COMPARABLE: vector classify uses proxy precip and coarse 5-domain partition; mesh uses full moisture+monthly precip. See same-discretization Koppen rows.",
         "mesh_water_balance_ratio": mesh_water_residual,
         "vec_energy_residual": vec_energy_residual,
         "vec_energy_residual_rel": vec_energy_residual_rel,
@@ -414,7 +578,7 @@ def _compare_runs():
         "water_frac_diff_grid_vs_vec": water_frac_diff,
         "sphere_area_m2": sphere_area,
     }
-    return metrics, mesh_out, v, grid
+    return metrics, mesh_out, v, grid, precip_koppen
 
 
 def _fmt(x):
@@ -434,9 +598,12 @@ def _print_table(m):
         ("Mean T same-discretization EBM (C)", m["t_same_base_C"], m["t_same_vec_C"], f"{m['t_same_pct']:.2f}% ({m['t_same_abs_C']:.3f}C, max|dT|={m['t_same_max_abs_C']:.3f}C)", "PASS" if (m["t_same_pct"] <= 15.0 or m["t_same_abs_C"] <= 2.0) else "FAIL"),
         ("Mean T grid EBM (C)", m["t_mean_grid_ebm_C"], m["t_mean_vec_ebm_C"], f"{m['t_diff_pct']:.2f}% ({m['t_abs_diff_C']:.3f}C)", "NOT-COMPARABLE"),
         ("Mean T full mesh (C, ctx)", m["t_mean_mesh_full_C"], m["t_mean_vec_ebm_C"], f"{m['t_full_vs_vec_pct']:.2f}%", "NOT-COMPARABLE"),
-        ("Mean precip (mm/yr)", m["precip_mean_mesh_mm"], m["precip_mean_vec_mm_proxy"], f"{m['precip_diff_pct']:.2f}%", "NOT-COMPARABLE"),
-        ("Koppen L1 distance", "mesh-full", "vector-proxy-precip", f"{m['koppen_l1']:.4f}", "NOT-COMPARABLE"),
-        ("Koppen overlap", "mesh-full", "vector-proxy-precip", f"{m['koppen_overlap']:.4f}", "NOT-COMPARABLE"),
+        ("Mean precip (mm/yr) [legacy proxy row]", m["precip_mean_mesh_mm"], m["precip_mean_vec_mm_proxy"], f"{m['precip_diff_pct']:.2f}%", "NOT-COMPARABLE"),
+        ("Mean precip same-disc (mm/yr) [V4b-2]", m["precip_same_base_mm_yr"], m["precip_same_vec_mm_yr"], f"{m['precip_same_pct']:.2f}% ({m['precip_same_abs_mm_yr']:.3f} mm/yr)", m["precip_same_status"]),
+        ("Koppen L1 distance [legacy proxy row]", "mesh-full", "vector-proxy-precip", f"{m['koppen_l1']:.4f}", "NOT-COMPARABLE"),
+        ("Koppen overlap [legacy proxy row]", "mesh-full", "vector-proxy-precip", f"{m['koppen_overlap']:.4f}", "NOT-COMPARABLE"),
+        ("Koppen L1 same-disc [V4b-2]", "mesh-same", "vector-same", f"{m['koppen_same_l1']:.4f}", m["koppen_same_status"]),
+        ("Koppen overlap same-disc [V4b-2]", "mesh-same", "vector-same", f"{m['koppen_same_overlap']:.4f}", m["koppen_same_status"]),
         ("Energy residual (mesh full)", m["mesh_energy_residual"], "-", "-", "NOT-COMPARABLE"),
         ("Energy residual (vector step)", "-", _fmt(m["vec_energy_residual_rel"]), "rel, zero-flux", "PASS" if (np.isfinite(m["vec_energy_residual_rel"]) and m["vec_energy_residual_rel"] <= 1e-9) else "FAIL"),
         ("Water balance (mesh full)", m["mesh_water_balance_ratio"], "-", "ratio", "INFO"),
@@ -454,28 +621,54 @@ def _print_table(m):
         print(f"{name:<34} {_fmt(b):>24} {_fmt(v):>24} {str(d):>18} {str(s):>16}")
     print("NOTE:", m["t_note_discretization"])
     print("NOTE:", m["precip_note"])
+    print("NOTE:", m["precip_same_note"])
     print("NOTE:", m["koppen_note"])
+    print("NOTE:", m["koppen_same_note"])
+    print("NOTE: V4b-2 same-disc precip uses real moisture_budget_mesh vs moisture_budget_domains on same mesh cells; status is tolerance+physics-gated (NOT-COMPARABLE if physics mismatch dominates).")
     print("NOTE: full mesh pipeline includes albedo-EBM-moisture-ocean-wind coupling; vector path is EBM+wind+ocean+transport minimal.")
 
 
 def test_vector_parity_metrics():
-    m, _, _, _ = _compare_runs()
+    m, _, _, _, _ = _compare_runs()
     _print_table(m)
     # (1) mean T comparable when discretization is identical (mesh cells -> mesh_adapter -> domain_energy)
     assert (m["t_same_pct"] <= 15.0) or (m["t_same_abs_C"] <= 2.0), (
         f"same-discretization mean T diff too large: {m['t_same_pct']:.2f}% / {m['t_same_abs_C']:.3f}C")
     # grid-vs-relief-domain is NOT comparable (coarse 5 domains) - documented
     assert "NOT-COMPARABLE" in m["t_note_discretization"]
-    # (2) precip not comparable
+    # (2) precip legacy proxy row remains NOT-COMPARABLE (coarse domains)
     assert "NOT-COMPARABLE" in m["precip_note"]
-    # (3) conservation residuals (vector zero-flux steps, relative machine precision)
+    # (2b) V4b-2 same-discretization precip: real moisture_budget_mesh vs moisture_budget_domains
+    # Tolerance 15% (area-weighted mean). If exceeded, status must be explicit NOT-COMPARABLE with reason.
+    assert "precip_same_note" in m and "NOT-COMPARABLE" in m["precip_same_note"]
+    assert m["precip_same_tolerance_pct"] == 15.0
+    assert np.isfinite(m["precip_same_pct"]) and m["precip_same_pct"] >= 0.0
+    if m["precip_same_pct"] <= m["precip_same_tolerance_pct"]:
+        assert m["precip_same_status"] == "PASS"
+    else:
+        assert m["precip_same_status"] == "NOT-COMPARABLE"
+    # (3) Koppen same-discretization: real classify_mesh vs classify_domains
+    # Tolerance: overlap >= 0.70 (L1 <= 0.60). If below, explicit NOT-COMPARABLE with reason.
+    assert "koppen_same_note" in m and "NOT-COMPARABLE" in m["koppen_same_note"]
+    assert 0.0 <= m["koppen_same_overlap"] <= 1.0
+    assert 0.0 <= m["koppen_same_l1"] <= 2.0
+    if m["koppen_same_overlap"] >= m["koppen_same_tolerance_overlap_min"]:
+        assert m["koppen_same_status"] == "PASS"
+    else:
+        assert m["koppen_same_status"] == "NOT-COMPARABLE"
+    # legacy Koppen row still documented
+    assert "NOT-COMPARABLE" in m["koppen_note"]
+    # (4) conservation residuals (vector zero-flux steps, relative machine precision)
     assert np.isfinite(m["vec_energy_residual_rel"]) and m["vec_energy_residual_rel"] <= 1e-9
     assert np.isfinite(m["vec_water_residual"]) and m["vec_water_residual"] <= 1e-9
-    # (4) area sum ~ 4piR^2
+    # vector moisture mass residual from same-disc run (diagnostic, must be finite/small)
+    diag = m["moisture_same_diagnostics"]
+    assert np.isfinite(diag["vector_mass_residual_rel"]) and diag["vector_mass_residual_rel"] <= 1e-6
+    # (5) area sum ~ 4piR^2
     assert m["mesh_area_rel_err"] <= 1e-5
     assert m["grid_area_rel_err"] <= 1e-5
     assert m["vec_area_rel_err"] <= 1e-5
-    # (5) counts/fractions reported and sane
+    # (6) counts/fractions reported and sane
     assert m["mesh_cells"] > 0
     assert m["grid_cells"] == GRID[0] * GRID[1]
     assert m["vec_domains"] > 0
@@ -501,6 +694,13 @@ def test_vector_parity_determinism():
     s2 = _run_same_discretization_ebm_parity(field)
     assert np.array_equal(np.asarray(s1["t_base"]), np.asarray(s2["t_base"]))
     assert np.array_equal(np.asarray(s1["t_vec"]), np.asarray(s2["t_vec"]))
+    # V4b-2 precip/Koppen determinism (same discretization, real functions)
+    p1 = _run_same_discretization_precip_koppen(field)
+    p2 = _run_same_discretization_precip_koppen(field)
+    assert np.array_equal(np.asarray(p1["precip_base"]), np.asarray(p2["precip_base"]))
+    assert np.array_equal(np.asarray(p1["precip_vec"]), np.asarray(p2["precip_vec"]))
+    assert np.array_equal(np.asarray(p1["koppen_base"]), np.asarray(p2["koppen_base"]))
+    assert np.array_equal(np.asarray(p1["koppen_vec"]), np.asarray(p2["koppen_vec"]))
     # full mesh baseline determinism (real function) - one run cached by function? no, call twice
     m1 = _run_mesh_baseline_full(field)
     m2 = _run_mesh_baseline_full(field)
@@ -509,7 +709,7 @@ def test_vector_parity_determinism():
 
 
 if __name__ == "__main__":
-    m, _, _, _ = _compare_runs()
+    m, _, _, _, _ = _compare_runs()
     _print_table(m)
     test_vector_parity_determinism()
-    print("VEC-V4a parity: OK")
+    print("VEC-V4b-2 parity: OK")

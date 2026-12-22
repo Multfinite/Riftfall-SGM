@@ -8,19 +8,25 @@ gradient.  It is intentionally narrower than full climate ``moisture.py``:
 no mesh raster advection, no grid shadow sampler, no legacy vector.py use.
 
 Reused read-only signatures (real, not guessed):
-- ``vector_regions.transport.as_mesh`` / ``transport.gradient`` (edge) /
-  ``transport.flux_to_velocity`` / ``transport.velocity_to_flux`` for domain
-  geometry and wind conversion.
+- ``vector_regions.transport.velocity_to_flux`` (converts domain-center
+  velocity (N,3) to edge flux (E,); it calls ``transport.as_mesh`` internally)
+  and ``transport.areas`` for domain geometry.
 - ``vector_regions.domain_transport.cfl_substep_count`` /
   ``upwind_mass_flux`` for conservative upwind transport and CFL substeps.
 - ``climate.moisture.saturation_vapor_pressure`` / ``saturation_mixing_ratio``
   / ``saturation_water_mm`` / ``condensation_rates`` / ``evaporation_rate`` /
   ``relative_humidity`` / ``cloudiness`` for thermodynamic/moisture invariants.
+  (``transport.gradient`` / ``transport.flux_to_velocity`` are NOT used here.)
 
 Local (documented) operators:
-- orographic precipitation from a local least-squares domain height gradient
-  (not grid bilinear shadow sampler from ``climate.moisture`` and not edge
-  gradient misuse);
+- ``_uv_to_xyz``: converts local east/north wind components (u,v) to 3D
+  velocity for ``transport.velocity_to_flux``.
+- ``_domain_local_gradient``: local least-squares gradient (east,north m)
+  per domain from neighbor centroids; zero fallback for isolated/degenerate
+  domains.
+- ``_orographic_rate_domains``: orographic precipitation from local
+  least-squares domain height gradient (not grid bilinear shadow sampler from
+  ``climate.moisture`` and not edge gradient misuse);
 - macro-step operator split: conservative upwind advection substeps, then
   explicit moisture physics (E, P_ls, P_conv, P_oro, runoff clamp) with a
   deterministic mass-balance report.
@@ -28,7 +34,6 @@ Local (documented) operators:
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
 from typing import Any
 
 import numpy as np
@@ -95,6 +100,10 @@ def _water_flags(graph: DomainGraph, is_water: Any = None) -> np.ndarray:
 
 
 def _uv_to_xyz(u: np.ndarray, v: np.ndarray, lat_deg: np.ndarray, lon_deg: np.ndarray) -> np.ndarray:
+    """Local operator (V4b-1): convert east/north wind (u,v, m/s) to 3D velocity.
+
+    Needed because ``transport.velocity_to_flux`` expects velocity shape (N,3).
+    """
     lat = np.radians(np.asarray(lat_deg, dtype=float))
     lon = np.radians(np.asarray(lon_deg, dtype=float))
     east = np.stack([-np.sin(lon), np.cos(lon), np.zeros_like(lon)], axis=1)
@@ -236,7 +245,7 @@ def moisture_budget_domains(graph: Any, moisture0: Any = None, *,
                             steps: int = 1,
                             cfl_limit: float = CFL_LIMIT,
                             w_max_mm: float = W_MAX_MM,
-                            convergence_k: float = CONVERGENCE_K,
+                            convergence_k: float = CONVERGENCE_K,  # reserved (not applied in V4b-1)
                             clip_negative: bool = True) -> dict:
     """Conservative moisture/precipitation budget on vector domains.
 
@@ -245,6 +254,9 @@ def moisture_budget_domains(graph: Any, moisture0: Any = None, *,
     ``wind_flux`` (edge, a->b) or by ``u``/``v`` converted through
     ``transport.velocity_to_flux``.  ``temperature``/``t_sfc`` controls
     saturation/capacity; if omitted a neutral 15C default is used and marked.
+
+    ``convergence_k`` is reserved for a future divergence/convergence moisture
+    source term (mesh moisture uses it); currently not applied in V4b-1.
 
     Returns dict with ``moisture`` (N, mm), ``precipitation`` (N, mm/year eq),
     ``evaporation`` (mm/year eq), ``runoff`` (mm/year eq), ``source`` (mm/year eq),
