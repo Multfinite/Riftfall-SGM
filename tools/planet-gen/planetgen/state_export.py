@@ -810,6 +810,29 @@ def _lithosphere_features(ny: int, nx: int, real: dict, water: Any = None) -> di
     out["terrane_boundary"] = (terrane & _neighbour_any(~terrane)).astype(np.uint8)
     # переходная кора: континентальная клетка у океанической (окраина континента)
     out["transitional_crust"] = (continental & _neighbour_any(oceanic)).astype(np.uint8)
+    # Разломы - из производной сетки кодов границ (векторных дуг).
+    out["fault_id"] = bound.astype(np.uint8)
+    # Берег - клетки на стыке воды и суши.
+    if water_a is not None:
+        is_water = water_a > 0
+        out["coastline"] = (is_water & _neighbour_any(~is_water)).astype(np.uint8)
+    else:
+        out["coastline"] = zeros
+    # Изохроны - кромки полос возраста коры (перепад возраста с соседом).
+    age_s = arr("crust_age_s")
+    if age_s is not None and age_s.size:
+        age_f = age_s.astype(float)
+        edge = np.zeros((ny, nx), dtype=bool)
+        for dj, di in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+            shifted = np.roll(age_f, di, axis=1)
+            if dj == 1:
+                shifted = np.vstack([shifted[1:], shifted[-1:]])
+            elif dj == -1:
+                shifted = np.vstack([shifted[:1], shifted[:-1]])
+            edge |= np.abs(age_f - shifted) > 0.0
+        out["isochron"] = edge.astype(np.uint8)
+    else:
+        out["isochron"] = zeros
 
     # классификация границ по относительному движению плит (полюса из таблицы)
     rel = _relative_motion_cells(ny, nx, plate, crust, poles)
@@ -820,7 +843,22 @@ def _lithosphere_features(ny: int, nx: int, real: dict, water: Any = None) -> di
 
     # вулканы: детерминированная выборка на конвергентных границах
     roll = np.abs(_mix2(ii, jj, 7)) % 100
-    volc = convergent & (roll < 25)
+    # Изолированные вулканы: кандидат (roll < 25) остаётся, только если он
+    # локальный минимум roll среди соседей - иначе граница превращалась в
+    # сплошную линию точек.
+    volc_cand = convergent & (roll < 25)
+    neigh_min = np.full((ny, nx), 255.0)
+    for dj in (-1, 0, 1):
+        for di in (-1, 0, 1):
+            if dj == 0 and di == 0:
+                continue
+            shifted = np.roll(roll, di, axis=1)
+            if dj == 1:
+                shifted = np.vstack([shifted[1:], shifted[-1:]])
+            elif dj == -1:
+                shifted = np.vstack([shifted[:1], shifted[:-1]])
+            neigh_min = np.minimum(neigh_min, shifted)
+    volc = volc_cand & (roll <= neigh_min)
     volcano_id = np.zeros((ny, nx), dtype=np.uint8)
     volcano_id[volc] = (np.arange(1, int(volc.sum()) + 1) % 255 + 1).astype(np.uint8)
     out["volcano_id"] = volcano_id

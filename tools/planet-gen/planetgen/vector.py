@@ -237,22 +237,56 @@ def _ring_sign(rings) -> float:
     return 1.0 if total > 0.0 else -1.0
 
 
+def _perimeter_pos(pt, nx: int, ny: int) -> float:
+    """Позиция точки рамки на периметре бокса (по часовой от (0,0))."""
+    x, y = pt
+    eps = 1e-6
+    if abs(y) < eps:
+        return x
+    if abs(x - nx) < eps:
+        return nx + y
+    if abs(y - ny) < eps:
+        return nx + ny + (nx - x)
+    return 2 * nx + ny + (ny - y)
+
+
+def _perimeter_point(t: float, nx: int, ny: int):
+    total = 2 * nx + 2 * ny
+    t %= total
+    if t <= nx:
+        return (t, 0.0)
+    t -= nx
+    if t <= ny:
+        return (float(nx), t)
+    t -= ny
+    if t <= nx:
+        return (nx - t, float(ny))
+    t -= nx
+    return (0.0, ny - t)
+
+
 def _close_on_frame(points, nx: int, ny: int, sign: float):
     """Замыкает открытую изолинию по рамке карты.
 
-    Концы цепочки лежат на шве (`x = 0` или `x = nx`). Замыкание идёт по
-    рамке: до `y = 0`, поперёк карты и обратно — или так же до `y = ny`.
-    Из двух путей берётся тот, у которого знак площади совпадает с остальными
-    кольцами: он ограничивает область с нужной стороны.
+    Концы цепочки лежат на рамке (шов ИЛИ полюсная кромка). Замыкание идёт по
+    периметру рамки: от конца к началу в одну из двух сторон. Выбирается путь,
+    у которого знак площади совпадает с остальными кольцами. Раньше
+    предполагался только шов, и кольцо, открытое на полюсной кромке,
+    замыкалось вертикальной линией через всю карту - отсюда «вертикальные
+    полосы» в масках.
     """
     start, end = points[0], points[-1]
-    candidates = [_closed(points + [(end[0], edge), (start[0], edge)])
-                  for edge in (0.0, float(ny))]
-    for ring in candidates:
+    t0 = _perimeter_pos(start, nx, ny)
+    t1 = _perimeter_pos(end, nx, ny)
+    total = 2 * nx + 2 * ny
+    for delta in ((t1 - t0) % total, -((t0 - t1) % total)):
+        steps = max(2, int(abs(delta) / max(1.0, min(nx, ny) / 8.0)))
+        path = [_perimeter_point(t0 + delta * k / steps, nx, ny)
+                for k in range(1, steps)]
+        ring = _closed(points + path + [start])
         if len(ring) >= 4 and _ring_area(ring) * sign > 0.0:
             return ring
-    return candidates[0]
-
+    return _closed(points + [start])
 
 def _closed(points):
     """Кольцо без повторяющихся подряд точек, замкнутое на первую."""

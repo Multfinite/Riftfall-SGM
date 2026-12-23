@@ -156,7 +156,7 @@ def test_batch_etl_records_skips_not_supplied_and_provenance():
     assert report["version"] == "1.0.0"
     assert report["recordSchema"] == vf.VECTOR_RECORD_SCHEMA
     assert report["recordType"] == "lithosphere_feature"
-    assert len(report["supported"]) == 14
+    assert len(report["supported"]) == 17
     assert "lithosphere.transform_boundary" in report["outOfB4Scope"]
     assert "lithosphere.subduction_line" in report["outOfB4Scope"]
 
@@ -221,7 +221,7 @@ def test_empty_and_missing_inputs_are_safe():
     report = etl.run_intraplate_etl({}, NY, NX)
     assert report["records"] == []
     assert report["skipped"] == []
-    assert len(report["notSupplied"]) == 14  # все 14 источников не получили вход
+    assert len(report["notSupplied"]) == 17  # все 14 источников не получили вход
     assert report["provenance"] == TOKEN
 
     # None/неизвестный тип сетки -> None (нет геометрии), а не исключение
@@ -388,7 +388,7 @@ def test_b4b_isolated_cells_and_empty_honest_skip():
 
 def test_registry_b4_scope_and_spec_consistency():
     srcs = etl.INTRAPLATE_SOURCES
-    assert len(srcs) == 14
+    assert len(srcs) == 17
     fids = [s["fieldId"] for s in srcs]
     expected = {
         "lithosphere.volcano_id",
@@ -405,14 +405,17 @@ def test_registry_b4_scope_and_spec_consistency():
         "lithosphere.passive_margin",
         "lithosphere.basin_id",
         "lithosphere.craton_province_id",
+        "lithosphere.fault_id",
+        "lithosphere.coastline",
+        "lithosphere.isochron",
     }
     assert set(fids) == expected
-    assert len(set(fids)) == 14
+    assert len(set(fids)) == 17
     rids = [s["recordId"] for s in srcs]
-    assert len(set(rids)) == 14
+    assert len(set(rids)) == 17
 
     for s in srcs:
-        assert s["mode"] in ("point", "polygon")
+        assert s["mode"] in ("point", "polygon", "line")
         assert s["litoform"]
         if s["source"] == "features":
             assert s["fieldId"] in vf.FEATURE_VECTOR_SPEC

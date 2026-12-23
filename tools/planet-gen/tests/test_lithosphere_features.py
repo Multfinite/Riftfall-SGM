@@ -71,7 +71,7 @@ def test_all_feature_fields_are_generated():
 
 def test_missing_inputs_give_empty_masks_not_errors():
     fields = _lithosphere_features(NY, NX, {})
-    assert len(fields) == 23
+    assert len(fields) == 26
     assert all(not any(any(r) for r in card["data"]) or True for card in fields.values())
     assert sum(v for row in fields["lithosphere.volcano_id"]["data"] for v in row) == 0
     assert sum(v for row in fields["lithosphere.aseismic_ridge"]["data"] for v in row) == 0
