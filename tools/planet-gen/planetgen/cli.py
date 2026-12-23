@@ -237,6 +237,7 @@ def build_relief_svg(seed: int, plates: list[Plate], field, width: float, height
             tolerance_deg=params.band_tolerance_deg,
             step=params.band_grid_step,
             blur_passes=2,
+            upsample=2,
         )
         rect_count = 0
         polygons_total = 0

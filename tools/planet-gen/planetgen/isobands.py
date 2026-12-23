@@ -23,6 +23,35 @@ from . import vector
 MOAT = -1.0e9
 
 
+def _upsample(field, factor: int):
+    """Билинейное увеличение узловой сетки (ny+1)x(nx+1) в factor раз.
+
+    Повышает разрешение полигонов изолиний: контур получает в factor раз
+    больше точек и перестаёт быть ромбовидным на длинных рёбрах сетки.
+    """
+    if factor <= 1 or not field:
+        return field
+    ny = len(field) - 1
+    nx = len(field[0]) - 1
+    out = []
+    for j in range(ny * factor + 1):
+        fj = j / factor
+        j0 = min(ny - 1, int(fj))
+        tj = fj - j0
+        row0 = field[j0]
+        row1 = field[j0 + 1]
+        row = []
+        for i in range(nx * factor + 1):
+            fi = i / factor
+            i0 = min(nx - 1, int(fi))
+            ti = fi - i0
+            top = row0[i0] * (1 - ti) + row0[i0 + 1] * ti
+            bot = row1[i0] * (1 - ti) + row1[i0 + 1] * ti
+            row.append(top * (1 - tj) + bot * tj)
+        out.append(row)
+    return out
+
+
 def _blur_field(field, passes: int = 2):
     """Box-blur поля высот (3x3) перед контурированием.
 
@@ -85,7 +114,7 @@ def build_bands(field: list[list[float]], nx: int, ny: int, levels,
                 width: float = 360.0, height: float = 180.0,
                 tolerance_deg: float = 0.06, step: int = 2,
                 fine_levels=(0.0,), lat_limit_deg: float = 90.0,
-                blur_passes: int = 0):
+                blur_passes: int = 0, upsample: int = 1):
     """Возвращает `[(low, high, polygons)]` по возрастанию уровня.
 
     `step` — прореживание сетки для изолиний: рельеф крупный, шаг в три клетки
@@ -103,6 +132,10 @@ def build_bands(field: list[list[float]], nx: int, ny: int, levels,
     # кривыми с достаточным числом точек, без ступенек по клеткам.
     if blur_passes:
         field = _blur_field(field, passes=blur_passes)
+    if upsample and upsample > 1:
+        field = _upsample(field, int(upsample))
+        nx *= int(upsample)
+        ny *= int(upsample)
 
     sub, snx, sny = _subsample(field, nx, ny, step)
     coarse = _with_moat(sub, snx, sny)

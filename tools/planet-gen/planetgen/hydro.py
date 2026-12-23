@@ -212,6 +212,30 @@ def flow_directions(field: list[list[float]], fill: list[list[float]], nx: int, 
             receiver[j][i] = -1 if best is None else best
             order.append((here, i, j))
 
+    # Разбор равнин: внутри залитых впадин и озёр уровень ровный, строгого
+    # уклона нет, и без этого сток обрывался в первой же клетке озера -
+    # реки выходили обрубками по 3-4 узла. Клетки без стока получают
+    # направление к ближайшему «выходу» (клетке со стоком) по BFS на том же
+    # уровне затопления; порядок детерминирован индексом.
+    from collections import deque
+
+    resolved = [[receiver[j][i] >= 0 for i in range(nx)] for j in range(ny)]
+    queue: deque = deque()
+    for j in range(ny):
+        for i in range(nx):
+            if resolved[j][i]:
+                queue.append((i, j))
+    while queue:
+        i, j = queue.popleft()
+        for ni, nj in _neighbours(i, j, nx, ny):
+            if resolved[nj][ni]:
+                continue
+            if abs(fill[nj][ni] - fill[j][i]) > 1e-9:
+                continue
+            receiver[nj][ni] = j * nx + i
+            resolved[nj][ni] = True
+            queue.append((ni, nj))
+
     order.sort(key=lambda item: (-item[0], item[2], item[1]))
 
     area = [[max(cos_lat[j], 1e-6) for _ in range(nx)] for j in range(ny)]
@@ -244,18 +268,17 @@ def trace_rivers(receiver, area, field, fill, nx: int, ny: int, cos_lat: list[fl
                 if has_river[tj][ti]:
                     upstream_count[tj][ti] += 1
 
-    used = [[False] * nx for _ in range(ny)]
     rivers = []
     for j in range(ny):
         for i in range(nx):
-            if not has_river[j][i] or upstream_count[j][i] > 0 or used[j][i]:
+            if not has_river[j][i] or upstream_count[j][i] > 0:
                 continue
             nodes = []
             ci, cj = i, j
+            # НЕ обрываем на уже пройденной клетке: река идёт до моря/озера,
+            # наложение с магистралью для линий безвредно, зато каждая река
+            # целиком, а не обрубок до первого слияния.
             while True:
-                if used[cj][ci]:
-                    break
-                used[cj][ci] = True
                 nodes.append((ci, cj))
                 if len(nodes) >= max_nodes:
                     break
