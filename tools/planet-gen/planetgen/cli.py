@@ -493,12 +493,14 @@ def _build_inputs_digest(*, seed: int, width: float, height: float, algorithm: s
                          mesh_mode: str = "grid", mesh_freq: int | None = None,
                          mesh_refine_levels: int | None = None,
                          mesh_refine_threshold: float | None = None,
-                         mesh_steps: dict | None = None) -> str:
+                         mesh_steps: dict | None = None,
+                         climate_engine: str = "mesh") -> str:
     payload = {
         "seed": int(seed), "width": float(width), "height": float(height),
         "rng": str(algorithm), "params": params.to_dict(),
         "exportFields": str(export_fields), "fieldFormat": str(field_format),
         "pipelineVersion": 1, "climateVersion": 1,
+        "climateEngine": str(climate_engine),
         "climateMesh": str(mesh_mode),
         "meshFreq": mesh_freq,
         "meshRefineLevels": mesh_refine_levels,
@@ -588,6 +590,7 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
              checkpoint_file: str | Path | None = None,
              mesh_mode: str = "grid",
              climate_mesh: str | None = None,
+             climate_engine: str | None = None,
              mesh_freq: int | None = None,
              mesh_refine_levels: int | None = None,
              mesh_refine_threshold: float | None = None,
@@ -599,12 +602,37 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
     params.validate()
     # T14: шаг сетки затравок линий течений (None → 25°); проверяем до расчёта.
     currents_seed_step = _resolve_currents_seed_step(currents_seed_step)
+    # VEC-V4b-3b ownership switch (D1): vector is default engine.
+    # --climate-engine: auto|vector|mesh|grid. --climate-mesh: polygon|grid reference subset.
+    # Backward compat: explicit --climate-mesh without --climate-engine selects reference mesh/grid
+    # engine (old semantics) and emits a warning; default (no engine, no mesh) is vector.
+    engine = str(climate_engine).strip().lower() if climate_engine is not None else None
+    if engine is not None and engine not in ("auto", "vector", "mesh", "grid"):
+        raise ValueError(f"climate_engine={climate_engine!r}: expected 'auto'|'vector'|'mesh'|'grid'")
+    legacy_mesh_explicit = climate_mesh is not None
     if climate_mesh is not None:
         mesh_mode = climate_mesh
-    mesh_mode = str(mesh_mode).strip().lower()
+    mesh_mode = str(mesh_mode).strip().lower() if mesh_mode is not None else "polygon"
     if mesh_mode not in ("grid", "polygon"):
-        raise ValueError(
-            f"mesh_mode={mesh_mode!r}: ожидается 'grid' или 'polygon'")
+        raise ValueError(f"mesh_mode={mesh_mode!r}: expected 'grid' or 'polygon'")
+    if engine is None:
+        if legacy_mesh_explicit:
+            # explicit reference request via old flag -> preserve old branch, warn
+            engine = "grid" if mesh_mode == "grid" else "mesh"
+            print(f"[WARN] --climate-mesh is deprecated as ownership selector; "
+                  f"using reference/debug engine '{engine}' for backward compat. "
+                  f"Prefer --climate-engine {engine} (or --climate-engine vector for default).")
+        else:
+            engine = "vector"  # V4b-3b default
+    elif engine == "auto":
+        engine = "vector"
+    # normalize reference subset for mesh engine
+    if engine == "grid":
+        mesh_mode = "grid"
+    elif engine == "mesh":
+        mesh_mode = "polygon"
+    # vector engine ignores mesh_mode for computation but keeps metadata
+    climate_engine_resolved = engine
     # Сетка нужна и при возобновлении из контрольной точки (ветка артефактов пропускается).
     nx, ny = params.grid
     out_dir = Path(out_dir)
@@ -626,7 +654,8 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
         mesh_mode=mesh_mode, mesh_freq=mesh_freq,
         mesh_refine_levels=mesh_refine_levels,
         mesh_refine_threshold=mesh_refine_threshold,
-        mesh_steps=steps_digest)
+        mesh_steps=steps_digest,
+        climate_engine=climate_engine_resolved)
     checkpoint_path = Path(checkpoint_file) if checkpoint_file else (out_dir / "checkpoint.json")
     progress_path = Path(progress_file) if progress_file else (out_dir / "progress.json")
 
@@ -1078,7 +1107,7 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
             else:
                 ck.setdefault("stages", {}).pop("climate", None)
         if not _climate_loaded:
-            _stage_start("climate", message="climate pipeline")
+            _stage_start("climate", message=f"climate pipeline ({climate_engine_resolved})")
             t_climate = time.monotonic()
             _on_layer_ready = None
             if export_on_ready and export_fields and export_fields != "none":
@@ -1088,21 +1117,34 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
                         field_export.export_ready_fields(_ctxp, export_fields, maps_dir=maps, fmt=field_format, already_written=_ready_written)
                     except Exception:
                         pass
-            climate = run_pipeline(params, field, seed, rng_algorithm=algorithm,
-                                   lakes=lakes,
-                                   reporter=reporter,
-                                   checkpoint=ck,
-                                   checkpoint_path=checkpoint_path,
-                                   inputs_digest=inputs_digest,
-                                   checkpoint_every=checkpoint_every,
-                                   on_layer_ready=_on_layer_ready,
-                                   mesh_mode=mesh_mode,
-                                   mesh_freq=mesh_freq,
-                                   mesh_refine_levels=mesh_refine_levels,
-                                   mesh_refine_threshold=mesh_refine_threshold,
-                                   steps_moisture=steps_override["moisture"],
-                                   steps_energy_balance=steps_override["energy_balance"],
-                                   steps_ocean=steps_override["ocean"])
+            if climate_engine_resolved == "vector":
+                from .vector_regions.vector_pipeline import run_pipeline_vector_cli
+                climate = run_pipeline_vector_cli(
+                    seed=seed, field=field, params=params, rng_algorithm=algorithm,
+                    sea_level=0.0,
+                    steps=mesh_steps,
+                    steps_moisture=steps_override["moisture"],
+                    steps_energy=steps_override["energy_balance"],
+                    steps_ocean=steps_override["ocean"],
+                    dt_seconds=None,
+                    export=True,
+                    min_area_m2=0.0)
+            else:
+                climate = run_pipeline(params, field, seed, rng_algorithm=algorithm,
+                                       lakes=lakes,
+                                       reporter=reporter,
+                                       checkpoint=ck,
+                                       checkpoint_path=checkpoint_path,
+                                       inputs_digest=inputs_digest,
+                                       checkpoint_every=checkpoint_every,
+                                       on_layer_ready=_on_layer_ready,
+                                       mesh_mode=mesh_mode,
+                                       mesh_freq=mesh_freq,
+                                       mesh_refine_levels=mesh_refine_levels,
+                                       mesh_refine_threshold=mesh_refine_threshold,
+                                       steps_moisture=steps_override["moisture"],
+                                       steps_energy_balance=steps_override["energy_balance"],
+                                       steps_ocean=steps_override["ocean"])
             climate_art_name = _save_stage("climate", {"climate": climate})
             _stage_ok("climate", seconds=round(time.monotonic() - t_climate, 3),
                       artifacts=[climate_art_name] if climate_art_name else [])
@@ -1143,6 +1185,15 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
         # R3: planet.orbit/1 и planet.sea-ice/1 в report.json из готовых
         # climate["orbit"]/climate["ice"] (без пересчёта; старые кэши — null+причина).
         fill_orbit_ice_report(report, climate_outputs, params)
+        # V4b-3b ownership switch: record resolved climate engine/mode.
+        report["climateEngine"] = {
+            "engine": climate_engine_resolved,
+            "meshMode": mesh_mode,
+            "default": "vector",
+            "legacyClimateMeshFlag": str(climate_mesh) if climate_mesh is not None else None,
+            "note": ("vector is default (D1/V4). mesh/grid are reference/debug; "
+                     "vector CLI artifacts are nearest-domain-centroid projections (NOT-COMPARABLE)."),
+        }
         if climate.get("mesh_mode") == "polygon":
             _md = climate["diagnostics"].get("mesh", {})
             report["climateMesh"] = {
@@ -1152,11 +1203,22 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
                 "nEdges": _md.get("nEdges"),
                 "freq": _md.get("freq"),
                 "refineLevels": _md.get("refineLevels"),
-                "climatePoints": "grid",  # обязательный контрактный артефакт (F01/R-1)
+                "climatePoints": "grid",  # required artifact projection (F01/R-1)
                 "pointsLookup": "nearest-center",
                 "optionalMeshPoints": "maps/climate/climate-points-mesh.json",
                 "artifactCompatProjection": "nearest-center",
                 "sourceGrid": [int(params.grid[0]), int(params.grid[1])],
+            }
+        elif climate.get("climate_engine") == "vector":
+            vmeta = (climate.get("vector") or {}).get("meta") or {}
+            report["climateVector"] = {
+                "mode": "vector",
+                "pipeline": vmeta.get("pipeline"),
+                "version": vmeta.get("version"),
+                "nDomains": vmeta.get("n_domains"),
+                "nEdges": vmeta.get("n_edges"),
+                "projection": "nearest-domain-centroid-to-grid",
+                "note": "Domain-native vector result projected to grid for CLI artifact compatibility; NOT-COMPARABLE to mesh/grid.",
             }
         report["overlays"] = write_overlays(maps, report.get("seed", "?"),
                                             report.get("rng", "?"),
@@ -1609,8 +1671,10 @@ def main(argv: list[str] | None = None) -> int:
                         help="формат экспортного файла поля: json (default) или yaml")
     parser.add_argument("--moisture-prepass", choices=["full", "fast", "skip"], default=os.environ.get("PLANETGEN_MOISTURE_PREPASS", "full"),
                         help="prepass облачности: full (2 прогона moisture, идентично) | fast/skip (1 прогон, быстрее, НЕ идентично)")
-    parser.add_argument("--climate-mesh", choices=["polygon", "grid"], default="polygon",
-                        help="сетка климатического конвейера: polygon (полигональный Mesh, default) | grid (растровая сетка для сверки)")
+    parser.add_argument("--climate-engine", choices=["auto", "vector", "mesh", "grid"], default=None,
+                        help="Climate engine: vector (V4b-3b DEFAULT, domain/relief-anchored vector pipeline) | mesh (reference/debug polygon mesh) | grid (reference/debug raster grid) | auto (alias of vector). Without --climate-engine default is vector (ownership switch D1/V4).")
+    parser.add_argument("--climate-mesh", choices=["polygon", "grid"], default=None,
+                        help="Reference/debug subset for legacy mesh/grid engine: polygon|grid. DEPRECATED as ownership selector; prefer --climate-engine. If passed without --climate-engine, treated as explicit reference mode for backward compat (warning printed).")
     parser.add_argument("--currents-seed-step", type=_positive_finite_float, default=None,
                         metavar="DEG",
                         help="шаг сетки затравок линий течений, градусы (широта и долгота); default 25°; конечное число > 0")
@@ -1750,6 +1814,7 @@ def main(argv: list[str] | None = None) -> int:
                      progress_file=args.progress_file,
                      checkpoint_file=args.checkpoint,
                      mesh_mode=args.climate_mesh,
+                     climate_engine=args.climate_engine,
                      mesh_freq=args.mesh_freq,
                      mesh_refine_levels=args.mesh_refine_levels,
                      mesh_refine_threshold=args.mesh_refine_threshold,

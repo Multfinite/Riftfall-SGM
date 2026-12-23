@@ -64,4 +64,26 @@
 
 ## Вердикт
 
-pass (блокеров нет; минор — применяемый член не экспонирован тестом).
+V4b-2 moisture parity work ACCEPTED (precip/Koppen remain NOT-COMPARABLE, documented); ownership switch V4b-3 remains owner decision.
+
+## V4b-2b-R1R (финальная подтверждающая проверка)
+
+### B1 — нормализация wind_flux_month по числу рёбер
+
+- `tools/planet-gen/planetgen/vector_regions/domain_moisture.py:328` — `_monthly_driver(wind_flux_month, g.n_edges, "wind_flux_month")` (раньше `n = g.n_domains`).
+- Тест `test_wind_flux_month_uses_edge_count_not_domain_count` (tests/test_vector_moisture_transport.py): форма `(12, n_edges)` = `(12, 2)` (n=3, n_edges=2) принимается, `mass_residual_rel <= 1e-9`, moisture shape (3,); форма `(12, n_domains)` = `(12, 3)` отклоняется `ValueError` (`wind_flux_month: expected scalar, (2,), (12,2) or (2,12), got (12, 3)`).
+
+### B2 — масштабирование месячных срезов
+
+- `tools/planet-gen/planetgen/vector_regions/domain_moisture.py:590` — `to_year_month = to_year * float(months_n)`; monthly outputs (precip/evap/runoff/p_ls/p_conv/p_oro) умножаются на `to_year_month`.
+- Тест `test_monthly_shapes_and_aggregation` (tests/test_vector_moisture_transport.py) с ненулевой осадкой (t_month = linspace(-5, 25, 12) по месяцам, ptp(precip_month) > 1e-9) для каждого из полей precip/evap/runoff/p_ls/p_conv/p_oro: `mean(monthly) == annual` (tol 1e-9) и `sum(monthly)/annual ~ 12`.
+
+### Миноры после R1R
+
+- Applied-closure сценарий (tests/test_vector_moisture_transport.py::test_applied_budget_closure_with_sources_sinks_and_clipping) теперь имеет source_rate=[0, 1e-5, 0]: `source_applied_mass = 2.16e9 != 0`, `transport_net = -2.44e-4`; в этой сценарии `neg_clip_mass = 0`, `runoff_applied_mass = 0`, `wmax_clip_mass = 0` (на стенде `neg_clip_mass = 2.762308298350601e-08`).
+- Прочие миноры закрыты: parity notes обновлены (shadow/rainout analog, convergence_k, monthly driver; domain_climate monthly sbar + precip climatology), convergence asserts на узлах 0/2 (узел 1 неизменен).
+
+### Прочие проверки
+
+- mass residual стенда: `1.2469914490564594e-16` (<= 1e-6 strict); shadow/convergence физика соответствует mesh-аналогам (формулы сверены; convergence probe: k=0 → p_conv=0, k=0.2 → p_conv=[70.99, 0, 70.99], residual ~7e-17).
+- production climate, legacy planetgen/vector.py, domain_climate не тронуты в этом фиксе; scope чист.
