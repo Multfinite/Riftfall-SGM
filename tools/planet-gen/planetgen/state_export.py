@@ -797,8 +797,14 @@ def _lithosphere_features(ny: int, nx: int, real: dict, water: Any = None) -> di
     # террейны: провинция terrane, островные дуги и кора у коллизии (аккреция)
     terrane = (prov == PROVINCE_TYPE_NAMES.index("terrane")) if prov is not None \
         else np.zeros((ny, nx), dtype=bool)
-    out["craton_province_id"] = ((prov == PROVINCE_TYPE_NAMES.index("craton")).astype(np.uint8)
-                                 if prov is not None else np.zeros((ny, nx), dtype=np.uint8))
+    # Кратон - стабильная внутренность континентальной плиты: континентальная
+    # кора, удалённая от любых границ (2 клетки). Раньше «кратон» совпадал с
+    # «вся континентальная кора» (province_type=1 по типу коры) и заливал
+    # полкарты одним полигоном.
+    near_boundary = bound > 0
+    for _ in range(2):
+        near_boundary = near_boundary | _neighbour_any(near_boundary)
+    out["craton_province_id"] = (continental & ~near_boundary).astype(np.uint8)
     terrane = terrane | (out["island_arc_id"] > 0) | (continental & _neighbour_any(collision))
     out["terrane_id"] = terrane.astype(np.uint8)
     out["terrane_boundary"] = (terrane & _neighbour_any(~terrane)).astype(np.uint8)
