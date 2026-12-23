@@ -386,7 +386,8 @@ def build_water_svg(seed: int, plates: list[Plate], field, width: float, height:
         padded = ([[-1e9] * (nx + 1)]
                   + [[-1e9] + list(field[j][:nx]) + [-1e9] for j in range(ny)]
                   + [[-1e9] * (nx + 1)])
-        segs = vector.segments_for_levels(padded, nx + 2, ny + 2, levels)
+        # padded: (ny+2) x (nx+2) узлов -> число клеток nx+1, ny+1
+        segs = vector.segments_for_levels(padded, nx + 1, ny + 1, levels)
         step_x = width / nx
         step_y = height / ny
         for level in levels:
