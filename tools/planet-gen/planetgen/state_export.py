@@ -329,6 +329,17 @@ def _plate_geo_inputs(*, plates: Any, labels: Any,
             if outlines:
                 typed_geoms = _vf.derive_boundaries_from_outlines(
                     outlines, classify_boundary)
+                # Изохроны - векторно: параллельные кривые от дуг срединных
+                # хребтов (шаг 3 градуса), а не кромки растровых полос возраста.
+                ridge_parts = []
+                for lito, entry in typed_geoms.items():
+                    if str(lito) != "MidOceanRidge":
+                        continue
+                    geom = entry.get("geometry") if isinstance(entry, dict) and "geometry" in entry else entry
+                    ridge_parts.extend(_offset_arc_lines(geom, (3.0, 6.0, 9.0, 12.0)))
+                if ridge_parts:
+                    typed_geoms["Isochron"] = {"type": "MultiLineString",
+                                               "coordinates": ridge_parts}
     except Exception as _e:  # pragma: no cover - трассировка не должна валить генерацию
         typed_geoms = {}
     result["typed_boundary_geoms"] = typed_geoms
@@ -648,6 +659,64 @@ def _relative_motion_cells(ny: int, nx: int, plate, crust, poles):
             acc |= mask
             acc |= _shift2(mask, -dj, -di) if (dj or di) else mask
     return {"convergent": conv, "divergent": div, "transform": trans}
+
+
+def _offset_arc_lines(geom, offsets_deg):
+    """Параллельные кривые (изохроны) от дуги хребта на сфере.
+
+    Для каждой вершины дуги берётся касательная, нормаль в касательной
+    плоскости и смещение на угол ``delta``: r' = normalize(cos(d)*r + sin(d)*n).
+    Возвращает список линий lon/lat для всех смещений (в обе стороны).
+    """
+    import math as _m
+
+    if not isinstance(geom, dict):
+        return []
+    gtype = geom.get("type")
+    coords = geom.get("coordinates") or []
+    lines = [coords] if gtype == "LineString" else (coords if gtype == "MultiLineString" else [])
+    out = []
+    for line in lines:
+        pts = [(float(pt[0]), float(pt[1])) for pt in line
+               if isinstance(pt, (list, tuple)) and len(pt) >= 2]
+        if len(pts) < 2:
+            continue
+        units = []
+        for lon, lat in pts:
+            lo, la = _m.radians(lon), _m.radians(lat)
+            units.append((_m.cos(la) * _m.cos(lo), _m.cos(la) * _m.sin(lo), _m.sin(la)))
+        for k in range(len(units)):
+            a = units[max(0, k - 1)]
+            b = units[min(len(units) - 1, k + 1)]
+            tang = (b[0] - a[0], b[1] - a[1], b[2] - a[2])
+            r = units[k]
+            n = (r[1] * tang[2] - r[2] * tang[1],
+                 r[2] * tang[0] - r[0] * tang[2],
+                 r[0] * tang[1] - r[1] * tang[0])
+            nn = _m.sqrt(n[0] ** 2 + n[1] ** 2 + n[2] ** 2)
+            if nn < 1e-12:
+                continue
+            units[k] = (r, (n[0] / nn, n[1] / nn, n[2] / nn))
+        base_r = [u[0] if isinstance(u, tuple) and len(u) == 2 else u for u in units]
+        base_n = [u[1] if isinstance(u, tuple) and len(u) == 2 else None for u in units]
+        for delta in offsets_deg:
+            for sign in (1.0, -1.0):
+                line_out = []
+                dd = _m.radians(delta) * sign
+                for r, n in zip(base_r, base_n):
+                    if n is None:
+                        continue
+                    rr = (_m.cos(dd) * r[0] + _m.sin(dd) * n[0],
+                          _m.cos(dd) * r[1] + _m.sin(dd) * n[1],
+                          _m.cos(dd) * r[2] + _m.sin(dd) * n[2])
+                    norm = _m.sqrt(rr[0] ** 2 + rr[1] ** 2 + rr[2] ** 2) or 1.0
+                    rr = (rr[0] / norm, rr[1] / norm, rr[2] / norm)
+                    lon = _m.degrees(_m.atan2(rr[1], rr[0]))
+                    lat = _m.degrees(_m.asin(max(-1.0, min(1.0, rr[2]))))
+                    line_out.append([round(lon, 4), round(lat, 4)])
+                if len(line_out) >= 2:
+                    out.append(line_out)
+    return out
 
 
 def _rasterize_typed_arcs(typed_geoms, ny: int, nx: int):
