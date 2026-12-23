@@ -99,6 +99,15 @@ From `tools/planet-gen` (`W:/Python/Python311/python.exe`, `PYTHONIOENCODING=utf
 - New regression: `tests/test_vector_moisture_transport.py::test_applied_budget_closure_with_sources_sinks_and_clipping` (applied-term closure + non-negative/clipping, exercises precip/shadow/evap). Regressions rc=0: test_vector_moisture_transport (13/13), test_vector_domain_aggregation, test_vector_relief_builder, test_vector_energy_transport, test_vector_foundation.
 - Precip/Koppen parity status unchanged (still NOT-COMPARABLE; see metrics above). Not a V4b-3 ownership switch.
 
+
+## V4b-2b-F2 addendum (2026-12-23, Fixer)
+
+Fixes for V4b-2b-R1 (`docs/reviews/V4b-2b-R1-moisture-parity-review.md`), scope-limited:
+- B1 fixed: `domain_moisture.moisture_budget_domains` normalizes `wind_flux_month` with `g.n_edges` (was `g.n_domains`); test `test_wind_flux_month_uses_edge_count_not_domain_count` covers `(12,n_edges)` accepted and `(12,n_domains)` rejected when counts differ.
+- B2 fixed: monthly mm/year-eq slices scaled by `to_year * months_n` (was `to_year`), so `annual == mean(monthly)`; `test_monthly_shapes_and_aggregation` now non-trivial (varying t_month, nonzero precip) and asserts mean==annual for precip/evap/runoff/p_ls/p_conv/p_oro plus sum/annual ratio ~12 guard.
+- Minors: convergence test asserts nodes 0/2 (actual conv increase) not node 1; applied-closure test exposes all applied members (+transport_net/neg_clip_mass finite, non-zero source_rate case); stale parity notes updated (no "without shadow/convergence/monthly forcing", no "fixed sbar placeholder").
+- Regressions rc=0: test_vector_moisture_transport 14/14, test_vector_parity OK (strict residual still passes), test_vector_domain_aggregation, test_vector_relief_builder, test_vector_energy_transport, test_vector_foundation. No production climate / no domain_climate / no legacy vector.py.
+
 ## Temp cleanup
 
 - Removed temporary patch/check scripts from `%TEMP%` used during this slice.

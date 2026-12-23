@@ -298,9 +298,11 @@ def _run_same_discretization_precip_koppen(field):
       - vector_regions.domain_moisture.moisture_budget_domains -> precipitation_mm_year
       - vector_regions.domain_climate.classify_domains -> Koppen codes
 
-    Physics differs (mesh moisture has shadow/rainout sampler, convergence_k term,
-    evap rescaling/balance; domain_moisture is local upwind+E-P+orography slice with
-    fixed T and no shadow/convergence). Reported with tolerance + NOT-COMPARABLE reason.
+    V4b-2b: domain_moisture now includes shadow/rainout analog, convergence_k, monthly
+    driver and evap rescaling/balance report (applied-budget closure). Physics still differs:
+    mesh uses grid/mesh shadow sampling and coupled monthly T/wind/moisture state evolution;
+    domain path uses local domain-graph operators and the stand's fixed T/wind inputs.
+    Reported with tolerance + NOT-COMPARABLE reason.
     """
     same = _run_same_discretization_ebm_parity(field)
     mesh = same["mesh"]
@@ -409,16 +411,16 @@ def _run_same_discretization_precip_koppen(field):
             "precip": (
                 "Same discretization (mesh freq=4, N=162). Baseline=climate.moisture.moisture_budget_mesh "
                 "(real) with climate.wind.thermal_wind_mesh flux; Vector=vector_regions.domain_moisture.moisture_budget_domains "
-                "(real) with domain_wind u/v. Physics differs: mesh has shadow/rainout sampler, convergence_k term, "
-                "evap rescaling/balance and grid-shadow behaviour; domain moisture is local upwind+E-P+orography slice "
-                "without shadow/convergence/monthly forcing. Tolerance reported (15%) but status is NOT-COMPARABLE "
-                "for ownership switch unless physics differences are accepted by owner."
+                "(real) with domain_wind u/v. V4b-2b: domain moisture now has shadow/rainout analog, convergence_k, "
+                "monthly driver and evap rescaling/balance report (applied-budget closure). Physics still differs: "
+                "mesh shadow sampling/order and coupled monthly T/wind/moisture state evolution vs local domain-graph "
+                "operators on fixed stand inputs. Tolerance reported (15%) but status is NOT-COMPARABLE for ownership."
             ),
             "koppen": (
                 "Same discretization/cells. Baseline=climate.classify.classify_mesh (real) with monthly precip climatology "
                 "from classify.monthly_precip_climatology_cells and monthly insolation from insolation.monthly_flux_cells; "
-                "Vector=vector_regions.domain_climate.classify_domains (real) using annual T + annual precip and fixed sbar placeholder. "
-                "Differences driven by precip physics + annual-vs-monthly classify inputs; NOT-COMPARABLE for strict parity."
+                "Vector=vector_regions.domain_climate.classify_domains (real) with monthly insolation and monthly precip climatology inputs. "
+                "Differences driven by remaining precip physics/state-evolution mismatch and land-mask contract; NOT-COMPARABLE for strict parity."
             ),
         },
     }

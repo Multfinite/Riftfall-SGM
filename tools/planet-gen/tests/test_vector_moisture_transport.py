@@ -215,7 +215,11 @@ def test_convergence_term_increases_precip_and_conserves_mass():
     flux = np.array([5.0e3, -5.0e3], dtype=float)
     r0 = dm.moisture_budget_domains(g2, w0.copy(), wind_flux=flux, temperature=np.full(3,20.0), is_water=np.array([True,True,True]), dt_seconds=3600.0, steps=3, convergence_k=0.0)
     r1 = dm.moisture_budget_domains(g2, w0.copy(), wind_flux=flux, temperature=np.full(3,20.0), is_water=np.array([True,True,True]), dt_seconds=3600.0, steps=3, convergence_k=0.2)
-    assert r1["p_conv_mm_year"][1] >= r0["p_conv_mm_year"][1] - 1e-9
+    # Convergence is into nodes 0 and 2 (flux into middle => divergence negative at ends?),
+    # so convective precip increase must appear on nodes 0/2; node 1 stays zero here.
+    assert r1["p_conv_mm_year"][0] > r0["p_conv_mm_year"][0] + 1e-6
+    assert r1["p_conv_mm_year"][2] > r0["p_conv_mm_year"][2] + 1e-6
+    assert abs(r1["p_conv_mm_year"][1] - r0["p_conv_mm_year"][1]) <= 1e-9
     assert abs(r1["diagnostics"]["mass_residual_rel"]) <= 1e-8
     assert abs(r0["diagnostics"]["mass_residual_rel"]) <= 1e-8
     print("convergence term mass ok", r1["p_conv_mm_year"], r1["diagnostics"]["mass_residual_rel"])
@@ -224,18 +228,76 @@ def test_convergence_term_increases_precip_and_conserves_mass():
 def test_monthly_shapes_and_aggregation():
     g = _make_graph()
     n = g.n_domains
-    t_month = np.full((12,n), 15.0)
-    u_month = np.zeros((12,n)); v_month = np.zeros((12,n))
-    res = dm.moisture_budget_domains(g, np.full(n,10.0), u_month=u_month, v_month=v_month, t_month=t_month,
-                                     is_water=np.ones(n, dtype=bool), dt_seconds=3600.0, steps=1)
-    assert res["precip_month"].shape == (12,n)
-    assert res["evap_month"].shape == (12,n)
+    # Non-trivial monthly driver: temperatures vary by month so precip/evap differ.
+    t_month = np.tile(np.linspace(-5.0, 25.0, 12)[:, None], (1, n))
+    u_month = np.zeros((12, n))
+    v_month = np.zeros((12, n))
+    # constant moisture driver to keep transport deterministic/simple
+    res = dm.moisture_budget_domains(g, np.full(n, 20.0), u_month=u_month, v_month=v_month, t_month=t_month,
+                                     is_water=np.ones(n, dtype=bool), dt_seconds=3600.0, steps=2)
+    assert res["precip_month"].shape == (12, n)
+    assert res["evap_month"].shape == (12, n)
+    assert res["runoff_month"].shape == (12, n)
+    assert res["p_ls_month"].shape == (12, n)
+    assert res["p_conv_month"].shape == (12, n)
+    assert res["p_oro_month"].shape == (12, n)
     assert np.all(np.isfinite(res["precip_month"]))
-    # annual approx equals mean of monthly mm/year-equivalent outputs in this construction
-    ann = np.mean(res["precip_month"], axis=0)
-    assert np.max(np.abs(ann - res["precipitation_mm_year"])) <= 1e-6 * max(1.0, np.max(np.abs(ann)))
+    # Months must actually differ (non-trivial case).
+    assert np.max(np.ptp(res["precip_month"], axis=0)) > 1e-9
+    # annual mm/year must equal mean of monthly mm/year-eq slices.
+    for name, annual_key in [("precip", "precipitation_mm_year"), ("evap", "evaporation_mm_year"),
+                             ("runoff", "runoff_mm_year"), ("p_ls", "p_ls_mm_year"),
+                             ("p_conv", "p_conv_mm_year"), ("p_oro", "p_oro_mm_year")]:
+        monthly = res[f"{name}_month"]
+        annual = res[annual_key]
+        mean_monthly = np.mean(monthly, axis=0)
+        assert np.max(np.abs(mean_monthly - annual)) <= 1e-9 * max(1.0, np.max(np.abs(annual)), np.max(np.abs(mean_monthly))), (
+            name, float(np.max(np.abs(mean_monthly - annual))), float(np.max(np.abs(annual))))
+        # also ensure it is NOT the wrong sum (would be 12x for nonzero)
+        if np.max(np.abs(annual)) > 1e-9:
+            ratio = float(np.max(np.abs(np.sum(monthly, axis=0))) / np.max(np.abs(annual)))
+            assert abs(ratio - 12.0) < 1e-6, (name, ratio)
     assert abs(res["diagnostics"]["mass_residual_rel"]) <= 1e-8
-    print("monthly shapes/aggregation ok", res["precip_month"].shape)
+    print("monthly shapes/aggregation ok", res["precip_month"].shape, "ptp=", float(np.max(np.ptp(res["precip_month"], axis=0))))
+
+
+def test_wind_flux_month_uses_edge_count_not_domain_count():
+    """B1: wind_flux_month is per-edge (E), not per-domain (N)."""
+    from planetgen.vector_regions.domain_graph import Domain, BoundaryEdge, DomainGraph
+
+    domains = []
+    for did, lon in [(0, -10.0), (1, 0.0), (2, 10.0)]:
+        domains.append(Domain(id=did, centroid_lon=lon, centroid_lat=0.0,
+                              area_m2=1.0e10, polygon=[], neighbors=[], elevation_mean_m=0.0,
+                              is_water=True, kind="ocean"))
+    domains[0] = Domain(**{**domains[0].__dict__, "neighbors": [1]})
+    domains[1] = Domain(**{**domains[1].__dict__, "neighbors": [0, 2]})
+    domains[2] = Domain(**{**domains[2].__dict__, "neighbors": [1]})
+    edges = [BoundaryEdge(a=0, b=1, length_m=1e6, shared_length_m=1e5),
+             BoundaryEdge(a=1, b=2, length_m=1e6, shared_length_m=1e5)]
+    g = tr.enrich_boundary_edges(DomainGraph(radius_m=6_371_000.0, domains=domains, edges=edges))
+    assert g.n_domains == 3 and g.n_edges == 2
+
+    w0 = np.full(3, 20.0)
+    t_month = np.full((12, 3), 20.0)
+    flux_month = np.zeros((12, g.n_edges), dtype=float)  # (12, E) - correct
+    res = dm.moisture_budget_domains(g, w0, wind_flux_month=flux_month, t_month=t_month,
+                                     is_water=np.ones(3, dtype=bool), dt_seconds=3600.0, steps=1)
+    # (12,n_edges) accepted and simulation runs; mass closes.
+    assert abs(res["diagnostics"]["mass_residual_rel"]) <= 1e-9
+    assert res["moisture"].shape == (3,)
+
+    # (12, n_domains) must NOT be silently accepted when n_domains != n_edges.
+    bad = np.zeros((12, g.n_domains), dtype=float)  # (12,3) wrong for flux (E=2)
+    try:
+        dm.moisture_budget_domains(g, w0, wind_flux_month=bad, t_month=t_month,
+                                   is_water=np.ones(3, dtype=bool), dt_seconds=3600.0, steps=1)
+    except ValueError as e:
+        msg = str(e)
+        assert "wind_flux_month" in msg or "wind_flux" in msg
+    else:
+        raise AssertionError("expected ValueError for wind_flux_month with domain-shaped columns")
+    print("wind_flux_month edge-count ok")
 
 
 def test_evap_balance_report():
@@ -278,6 +340,7 @@ def test_applied_budget_closure_with_sources_sinks_and_clipping():
         height_m=np.array([0.0, 1500.0, 0.0], dtype=float),
         temperature=t,
         is_water=np.array([True, False, True]),
+        source_rate=np.array([0.0, 1e-5, 0.0], dtype=float),  # non-zero external source
         dt_seconds=3600.0, steps=6, convergence_k=0.2,
     )
     d = res["diagnostics"]
@@ -285,9 +348,13 @@ def test_applied_budget_closure_with_sources_sinks_and_clipping():
     # Applied-term budget closure (machine precision).
     for k in ["source_applied_mass", "evap_applied_mass", "precip_applied_mass",
               "runoff_applied_mass", "shadow_applied_mass", "adv_renorm_mass",
-              "wmax_clip_mass", "mass_applied_delta", "budget_basis"]:
+              "wmax_clip_mass", "mass_applied_delta", "budget_basis", "transport_net", "neg_clip_mass"]:
         assert k in d, k
+        if k != "budget_basis":
+            assert np.isfinite(float(d[k])), (k, d[k])
     assert d["budget_basis"] == "applied_terms_v4b2b_f1"
+    # All applied members must be exposed and participate in identity.
+    assert d["source_applied_mass"] != 0.0  # external source was provided
     applied = (d["transport_net"] + d["shadow_applied_mass"] + d["evap_applied_mass"]
                + d["source_applied_mass"] - d["precip_applied_mass"] - d["runoff_applied_mass"]
                + d["neg_clip_mass"] + d["wmax_clip_mass"])
@@ -322,6 +389,7 @@ if __name__ == "__main__":
         test_shadow_rainout_leeward_drier,
         test_convergence_term_increases_precip_and_conserves_mass,
         test_monthly_shapes_and_aggregation,
+        test_wind_flux_month_uses_edge_count_not_domain_count,
         test_evap_balance_report,
         test_applied_budget_closure_with_sources_sinks_and_clipping,
     ]

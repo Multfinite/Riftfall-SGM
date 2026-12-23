@@ -325,7 +325,7 @@ def moisture_budget_domains(graph: Any, moisture0: Any = None, *,
     t_month_arr = _monthly_driver(t_month, n, "t_month")
     u_month_arr = _monthly_driver(u_month, n, "u_month")
     v_month_arr = _monthly_driver(v_month, n, "v_month")
-    flux_month_arr = _monthly_driver(wind_flux_month, n, "wind_flux_month") if wind_flux_month is not None else None
+    flux_month_arr = _monthly_driver(wind_flux_month, g.n_edges, "wind_flux_month") if wind_flux_month is not None else None
     if monthly:
         if t_month_arr is None:
             t_base = temperature if temperature is not None else (t_sfc if t_sfc is not None else np.full(n, 15.0))
@@ -585,13 +585,16 @@ def moisture_budget_domains(graph: Any, moisture0: Any = None, *,
         "orographic_fraction": float(oro_frac), "evap_scale": float(evap_scale), "balance_ratio": float(balance_ratio),
     }
     if monthly or months_n == 12:
+        # Each monthly slice covers (steps*dt) seconds; convert to mm/year-equivalent
+        # so annual == mean(monthly_slices), not sum.
+        to_year_month = to_year * float(months_n)
         out["w_month"] = w_month
-        out["precip_month"] = precip_month * to_year
-        out["evap_month"] = evap_month_scaled * to_year
-        out["runoff_month"] = runoff_month * to_year
-        out["p_ls_month"] = p_ls_month * to_year
-        out["p_conv_month"] = p_conv_month * to_year
-        out["p_oro_month"] = p_oro_month * to_year
+        out["precip_month"] = precip_month * to_year_month
+        out["evap_month"] = evap_month_scaled * to_year_month
+        out["runoff_month"] = runoff_month * to_year_month
+        out["p_ls_month"] = p_ls_month * to_year_month
+        out["p_conv_month"] = p_conv_month * to_year_month
+        out["p_oro_month"] = p_oro_month * to_year_month
         out["precip_month_mm_interval"] = precip_month
         out["t_month"] = t_month_arr
     return out
