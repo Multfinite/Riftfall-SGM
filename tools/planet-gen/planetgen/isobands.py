@@ -114,7 +114,8 @@ def build_bands(field: list[list[float]], nx: int, ny: int, levels,
                 width: float = 360.0, height: float = 180.0,
                 tolerance_deg: float = 0.06, step: int = 2,
                 fine_levels=(0.0,), lat_limit_deg: float = 90.0,
-                blur_passes: int = 0, upsample: int = 1):
+                blur_passes: int = 0, upsample: int = 1,
+                base_fallback: bool = True):
     """Возвращает `[(low, high, polygons)]` по возрастанию уровня.
 
     `step` — прореживание сетки для изолиний: рельеф крупный, шаг в три клетки
@@ -159,7 +160,7 @@ def build_bands(field: list[list[float]], nx: int, ny: int, levels,
         else:
             polygons = _polygons(coarse, snx, sny, low, segments[low],
                                  width, lat_top, tolerance_deg)
-        if not polygons and index == 0:
+        if not polygons and index == 0 and base_fallback:
             # Ниже минимальной высоты карта «выше уровня» целиком. Всё в
             # градусах, как и остальные полигоны: раньше здесь стояли
             # координаты карты, и в GeoJSON попадала широта 180.

@@ -307,6 +307,10 @@ def _analog_streamline(field, chain, nx: int, ny: int, step: float = 0.15):
                 break  # плоский участок: переходим к следующему узлу
             u = (u - du / norm * step) % nx
             v = v - dv / norm * step
+            if v < 0.0 or v > ny:
+                v = max(0.0, min(float(ny), v))
+                pts.append((u, v))
+                break  # вышли за полюс - дальше не рисуем
             pts.append((u, v))
         # если проскочили/застряли — продолжаем от узла цепочки
         if (u - tu) ** 2 + (v - tv) ** 2 >= 0.09:
@@ -323,7 +327,7 @@ def _analog_streamline(field, chain, nx: int, ny: int, step: float = 0.15):
             sm.append((a[0] + (b[0] - a[0]) * 0.75, a[1] + (b[1] - a[1]) * 0.75))
         sm.append(pts[-1])
         pts = sm
-    return pts
+    return [(u % nx, max(0.0, min(float(ny), v))) for u, v in pts]
 
 
 def build_water_svg(seed: int, plates: list[Plate], field, width: float, height: float,
@@ -391,7 +395,8 @@ def build_water_svg(seed: int, plates: list[Plate], field, width: float, height:
                           for i in range(nx + 1)] for j in range(ny + 1)]
             bands = isobands.build_bands(
                 lake_mask, nx, ny, [0.5, 1.5], width, height,
-                tolerance_deg=params.band_tolerance_deg, blur_passes=1)
+                tolerance_deg=params.band_tolerance_deg, blur_passes=1,
+                base_fallback=False)
             polys = bands[0][2] if bands else []
             if polys:
                 chunks.append(svgout.water_polygon("lake", polys, "#2a6fae", max(depth, 0.1)))
