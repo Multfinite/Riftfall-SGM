@@ -1118,7 +1118,7 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
                     except Exception:
                         pass
             if climate_engine_resolved == "vector":
-                from .vector_regions.vector_pipeline import run_pipeline_vector_cli
+                from .vector_regions.vector_cli import run_pipeline_vector_cli
                 climate = run_pipeline_vector_cli(
                     seed=seed, field=field, params=params, rng_algorithm=algorithm,
                     sea_level=0.0,

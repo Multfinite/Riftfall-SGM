@@ -87,7 +87,7 @@ def main() -> int:
         raise AssertionError("mesh/grid run_pipeline should not be called in this test")
 
     # patch
-    import planetgen.vector_regions.vector_pipeline as vp
+    import planetgen.vector_regions.vector_cli as vp
     orig_v = vp.run_pipeline_vector_cli
     orig_m = cli_mod.run_pipeline
     orig_art = cli_mod.write_pipeline_artifacts
@@ -146,7 +146,7 @@ def main() -> int:
         raise RuntimeError("STOP_AFTER_CAPTURE")
 
     from planetgen import cli as cli_mod2
-    import planetgen.vector_regions.vector_pipeline as vp2
+    import planetgen.vector_regions.vector_cli as vp2
     orig_v2 = vp2.run_pipeline_vector_cli
     orig_m2 = cli_mod2.run_pipeline
     cli_mod2.run_pipeline = fake_run_pipeline2

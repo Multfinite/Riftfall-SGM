@@ -2,7 +2,7 @@
 
 Date: 2026-12-23 (local)
 Task: `polygonal-climate / VEC-V4b-3b` (board `task_mxztahbh_0026_w7lmb5`, exec-v4b3b)
-Scope: CLI ownership switch only. No legacy deletion (V4c). No physics changes.
+Scope: CLI ownership switch only. No legacy deletion (V4c). No physics changes. CLI adapter placed in new `vector_cli.py` (no touch to `vector_pipeline.py` per V4b-3a boundary).
 
 ## Decision / contract
 
@@ -25,11 +25,11 @@ Scope: CLI ownership switch only. No legacy deletion (V4c). No physics changes.
   - mesh/grid: calls existing `planetgen.climate.pipeline.run_pipeline(...)` unchanged.
 - Report records ownership: `report["climateEngine"]` (`engine`, `meshMode`, default, legacy flag, note). Vector adds `report["climateVector"]` (pipeline/version/domain counts/projection note). Existing `climateMesh` block preserved for polygon reference runs.
 
-### `tools/planet-gen/planetgen/vector_regions/vector_pipeline.py` (additive only)
+### `tools/planet-gen/planetgen/vector_regions/vector_cli.py` (new, additive)
 - Added `vector_result_to_cli_climate(...)`: adapter that projects domain-native `run_pipeline_vector()` output to grid-shaped CLI climate dict expected by existing artifact/state/budget code.
   - Projection: nearest domain centroid -> grid cell (deterministic). Labeled `NOT-COMPARABLE`/projection in diagnostics/provenance.
   - No physics changes; no existing stage modified.
-- Added `run_pipeline_vector_cli(...)`: convenience wrapper (runs `run_pipeline_vector` then adapter). This is the CLI entrypoint.
+- Added `run_pipeline_vector_cli(...)`: convenience wrapper (imports public `run_pipeline_vector` from `vector_pipeline.py`, then adapts). This is the CLI entrypoint. `vector_pipeline.py` was NOT modified (owned by parallel V4b-3a wave).
 
 ## How to run each mode
 
@@ -58,7 +58,7 @@ Environment: `W:/Python/Python311/python.exe` (Python 3.11.9), `PYTHONIOENCODING
 
 | Test | Command | Result |
 |---|---|---|
-| New CLI ownership switch (script-style) | `W:/Python/Python311/python.exe tests/test_cli_climate_engine.py` | PASS (all ok). Checks: help shows modes/default/deprecated; default generate() calls vector branch (monkeypatch) and not mesh pipeline; report has `climateEngine.engine==vector` and `climateVector`; explicit `mesh`/`grid` call reference pipeline with expected mesh_mode; legacy `--climate-mesh grid` without engine selects reference grid (warning); `--dump-params` rc=0. |
+| New CLI ownership switch (script-style) | `W:/Python/Python311/python.exe tests/test_cli_vector_engine.py` | PASS (all ok). Checks: help shows modes/default/deprecated; default generate() calls vector branch (monkeypatch) and not mesh pipeline; report has `climateEngine.engine==vector` and `climateVector`; explicit `mesh`/`grid` call reference pipeline with expected mesh_mode; legacy `--climate-mesh grid` without engine selects reference grid (warning); `--dump-params` rc=0. |
 | Existing CLI orbit/ice (script-style) | `W:/Python/Python311/python.exe tests/test_cli_orbit_ice.py` | PASS (`Итого: все ок`). |
 
 Notes:
