@@ -364,7 +364,7 @@ class PlanetParams:
     # который иначе рвёт верхние уровни на тысячи мелких пятен.
     hillshade_levels: int = 12
     hillshade_vector_grid_step: int = 3
-    hillshade_vector_smoothing_cells: int = 1
+    hillshade_vector_smoothing_cells: int = 2
 
     # Цвет 3D-глифов: базовый оттенок по ТИПУ поля [А] (§5.1/§5.2
     # OVERLAYS.md). Переопределяется --set glyph_velocity_color=#rrggbb

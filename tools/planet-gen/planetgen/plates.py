@@ -249,6 +249,15 @@ def build_plates(
         # Без modulo: вершина lon=180 должна давать x=360, а не 0 (иначе
         # кольцо рвётся на шве и ячейки «перекрываются» в тесте покрытия).
         map_poly = [(lon + 180.0, 90.0 - lat) for lon, lat in ring]
+        # Ориентация: все кольца по часовой (отрицательная площадь), чтобы
+        # заливка nonzero не зависела от порядка вершин клиппера.
+        signed = 0.0
+        for k in range(len(map_poly) - 1):
+            x1, y1 = map_poly[k]
+            x2, y2 = map_poly[k + 1]
+            signed += x1 * y2 - x2 * y1
+        if signed > 0:
+            map_poly = list(reversed(map_poly))
         cells.append([map_poly])
 
     outlines = build_vector_coverage(seeds_units, weights, width=width, height=height,

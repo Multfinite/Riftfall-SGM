@@ -205,6 +205,17 @@ def river_path(nodes, width_m: float, depth_m: float, scale_x: float, scale_y: f
     if len(nodes) < 2:
         return ""
     coords = [(x * scale_x, y * scale_y) for x, y in nodes]
+    # Сглаживание Чайкина (2 итерации): убирает 90-градусные ступеньки
+    # маршрута по центрам клеток. Ширина/глубина интерполируются вместе.
+    for _ in range(2):
+        if len(coords) < 3:
+            break
+        smoothed = [coords[0]]
+        for a, b in zip(coords, coords[1:]):
+            smoothed.append((a[0] + (b[0] - a[0]) * 0.25, a[1] + (b[1] - a[1]) * 0.25))
+            smoothed.append((a[0] + (b[0] - a[0]) * 0.75, a[1] + (b[1] - a[1]) * 0.75))
+        smoothed.append(coords[-1])
+        coords = smoothed
     d = "M " + " L ".join(f"{num(x)},{num(y)}" for x, y in coords)
     widths = ",".join(num(width_m) for _ in coords)
     depths = ",".join(num(depth_m) for _ in coords)
