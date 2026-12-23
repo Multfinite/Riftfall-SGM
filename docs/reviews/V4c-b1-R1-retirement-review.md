@@ -54,8 +54,8 @@ Task: независимая проверка коммита `0e0be6c` (удал
 | `tests/test_climate_sampling.py` | 0 | OK |
 | `tests/test_climate_solver.py` | 0 | OK |
 | `tests/test_climate_ocean.py` | 1 | Pre-existing (ветровая дивергенция: max \|div\| = 1.12e-06, шкала 4.3e-06) |
-| `tests/test_field_export_ice.py` | 1 | Падает из-за B1 (12 FAIL) |
-| `tests/test_currents_lines.py` | 1 | Падает из-за B3 (TypeError: mesh_mode) |
+| `tests/test_field_export_ice.py` | 0 | OK после fec6802 (B1 закрыт; «All ice field_export checks passed») |
+| `tests/test_currents_lines.py` | 0 | OK после fec6802 (B3 закрыт; 58 ok, 0 FAIL) |
 | `tests/test_state_export.py`, `tests/test_state_export_ice.py`, `tests/test_geology_scaffold.py` | 0 | OK |
 
 ## Замечания по отчёту исполнителя (`docs/reviews/V4c-b1-reference-retirement.md`)
@@ -73,3 +73,33 @@ Task: независимая проверка коммита `0e0be6c` (удал
 5. Убрать мёртвый код cli.py:1315-1316 и избыточный `or climate.get("mesh_mode") == "vector"` (cli.py:1185); решить вопрос с `"mesh_mode": "vector"` в vector_cli.py:91.
 6. Разделить в `field_export.build_field_document` ошибку shape mismatch (line 658) от NaN/inf; убрать дублирующую проверку в `_to_grid`.
 7. По желанию: сохранить структуру блока `report["overlays"]` при ошибке write_overlays (cli.py:1196-1203).
+
+## V4c-b1-R1R — подтверждение закрытия (fec6802)
+
+Verdict: pass.
+
+Required line: `V4c-b1 reference retirement ACCEPTED (V4c-b2 writers remains after artifact-contract decision).`
+
+### Проверка закрытия блокеров
+
+1. **B1 (ICE unavailable)** — закрыто. `tools/planet-gen/planetgen/field_export.py:_is_unavailable` снова содержит ICE-ветку (annual/monthly для `ice.sea_ice_fraction`, `ice.thickness_m`, `ice.bridge_mask`, `ice.flow_mask`): unavailable, если `climate["ice"]` отсутствует/None или конкретное значение None; фабрикации нет. `tests/test_field_export_ice.py` rc=0 (0 FAIL; «All ice field_export checks passed»). `pipeline.py`/`mesh_pipeline.py` не восстановлены (нет файлов, нет импортов).
+2. **B2 (export_field_documents пропускает недоступные поля)** — закрыто. `export_field_documents` теперь пропускает `field_id`, где `_is_unavailable(ctx, field_id)` истинно, до `build_field_document` (нет placeholder-файлов). Новый тест `tests/test_field_export_vector_unavailable.py` rc=0: 12 vector-missing полей (precip ls/conv/oro, moisture rh/qsat/wsat/es, wind psi/geopotential/tAnomaly, currents psi/zetaTau) отсутствуют в exported docs и файлов; shape mismatch по-прежнему бросает ошибку («форма ... не совпадает с сеткой») и не маскируется недоступностью. `tests/test_field_export.py` rc=0 (annual = written ∪ skipped, без дублей).
+3. **B3 (mesh_mode/mesh_freq в test_currents_lines)** — закрыто. `mesh_mode=`/`mesh_freq=` отсутствуют в `tests/test_currents_lines.py`; тест rc=0 (0 FAIL). Контракт V4c-b1-F1: `currents_layer_entry` всегда возвращает запись слоя `currents.lines` при успешной стадии (даже при 0 features), GeoJSON остаётся пустой FeatureCollection; `validate_manifest`/`write_currents_overlay` допускают пустые features только для `currents.lines` (фильтр ошибки «currents.lines: пустые features» в `write_currents_overlay`); непустые проверки сохранены.
+4. **B4 (world-sim e2e импорт удалённого pipeline)** — закрыто. `tools/world-sim/tests/test_real_climate_gen_to_sim_e2e.py` переписан на `run_pipeline_vector_cli`; fallback `diagnostics.waterBalance` вычисляется из mean precip/evap с явной пометкой в `note` (без фабрикации climate-полей); тест rc=0 (`ok`).
+
+### Миноры
+
+- Мёртвая `mesh_mode=="polygon"` ветка cli.py:1315-1316 удалена (заменена комментарием).
+- Избыточный `or climate.get("mesh_mode") == "vector"` в cli.py:1185 удалён.
+- Shape mismatch отделён от NaN/inf (`_FieldShapeError`; shape бросает, NaN/inf помечает unavailable); дублирующая NaN-проверка в `_to_grid` удалена.
+- Overlays best-effort: при ошибке `write_overlays` пишется best-effort manifest (build_manifest), в `report["overlays"]` сохраняются file/bytes/layers/error, `overlaysError` и `currentsLines` проставляются.
+- Осталось не закрыто (V4c-b2-deferred): `tools/planet-gen/planetgen/cache_store.py:3` — docstring всё ещё упоминает `run_pipeline` («результат run_pipeline»). `docs/contracts/climate-map-format.md` run_pipeline не содержит (проверено).
+- Также vestigial: `tools/planet-gen/planetgen/vector_regions/vector_cli.py:91` по-прежнему задаёт `"mesh_mode": "vector"` в проекции (cli.py уже не читает mesh_mode).
+- В `tests/test_currents_lines.py` некоторые ordering-проверки ослаблены с явным allowance на empty-currents case (контракт V4c-b1-F1 допускает 0 features при малом vector-прогоне; слой currents.lines при этом присутствует).
+
+### Не регрессия
+
+- `fec6802` затрагивает только: `cli.py`, `climate/currents_lines.py`, `planetgen/field_export.py`, `planetgen/overlays.py`, тесты (`test_currents_lines.py`, `test_field_export.py`, новый `test_field_export_vector_unavailable.py`), world-sim e2e, доки (`docs/reviews/V4c-b1-F1-fixes.md`, `docs/reviews/V4c-b1-R1-retirement-review.md`).
+- Shared physics (mesh/solver/wind/moisture/ocean/ebalance/ice/classify/insolation/albedo/surface/weather/sampling), `planetgen/vector.py`, `vector_regions/*` — без изменений.
+- `tests/test_climate_ocean.py` — pre-existing (rc=1, max |div| = 1.12e-06, шкала 4.3e-06); `ocean.py` не менялся.
+
