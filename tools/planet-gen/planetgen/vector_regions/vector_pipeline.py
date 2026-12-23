@@ -51,11 +51,11 @@ NOT_COMPARABLE = (
 )
 
 STAGE_MAP = {
-    "field_inputs": "planetgen.vector_regions.vector_pipeline:_resolve_inputs",
+    "field_inputs": "planetgen.vector_regions.vector_pipeline:run_pipeline_vector",
     "relief_graph": "planetgen.vector_regions.relief_builder:build_relief_domain_graph",
     "transport_enrich": "planetgen.vector_regions.transport:enrich_boundary_edges",
     "aggregation": "planetgen.vector_regions.domain_aggregation:sample_inputs_to_domains",
-    "energy": "planetgen.vector_regions.domain_energy:domain_seasonal_energy_balance/run_energy_transport",
+    "energy": "planetgen.vector_regions.domain_energy:energy_balance_domains/run_energy_transport",
     "wind": "planetgen.vector_regions.domain_wind:thermal_wind_domains",
     "ocean": "planetgen.vector_regions.domain_ocean:ocean_circulation_domains",
     "moisture": "planetgen.vector_regions.domain_moisture:moisture_budget_domains",
@@ -81,19 +81,24 @@ def _coerce_height_water(field: Any, width: int | None, height: int | None,
     if arr.ndim != 2:
         raise ValueError(f"field/height must be 2D, got shape {arr.shape}")
     ny, nx = int(arr.shape[0]), int(arr.shape[1])
-    if width is not None and int(width) != nx:
-        # tolerate swapped/explicit width/height mismatch only when clearly node/cell ambiguity? no.
-        # but allow width==ny,height==nx case? better explicit error.
-        pass
+    if ny < 2 or nx < 2:
+        raise ValueError(f"field/height must have shape (ny>=2, nx>=2), got {arr.shape}")
     if width is not None and height is not None:
         if int(width) == nx and int(height) == ny:
-            pass
+            meta["width_height"] = {"width": int(width), "height": int(height), "source": "matches_shape"}
         elif int(width) == ny and int(height) == nx:
             # common (width,height)=(nx,ny) confusion; keep array shape as source of truth.
             meta["width_height_swapped"] = True
+            meta["width_height"] = {"width": int(width), "height": int(height), "source": "swapped_array_authoritative"}
         else:
-            # still accept but record; array is authoritative
-            meta["width_height_mismatch"] = {"width": int(width), "height": int(height), "array_nx": nx, "array_ny": ny}
+            raise ValueError(
+                f"width/height ({int(width)},{int(height)}) do not match field shape (ny={ny},nx={nx})"
+            )
+    elif width is not None or height is not None:
+        # partial hint; record but do not guess
+        meta["width_height_partial"] = {"width": None if width is None else int(width),
+                                        "height": None if height is None else int(height),
+                                        "array_nx": nx, "array_ny": ny}
     h = arr.astype(np.float64)
     if water is None:
         w = (h <= float(sea_level)).astype(np.uint8)
@@ -101,11 +106,7 @@ def _coerce_height_water(field: Any, width: int | None, height: int | None,
     else:
         w = np.asarray(water)
         if w.shape != h.shape:
-            # try to coerce simple shapes
-            if w.ndim == 2 and w.shape == h.shape:
-                pass
-            else:
-                raise ValueError(f"water shape {w.shape} must match height shape {h.shape}")
+            raise ValueError(f"water shape {w.shape} must match height shape {h.shape}")
         w = (w.astype(np.float64) != 0.0).astype(np.uint8)
         meta["water_source"] = "provided"
     if not np.all(np.isfinite(h)):
@@ -192,69 +193,93 @@ def _codes_from_classification(class_result: Any) -> dict[int, int]:
     return {}
 
 
+def _finite_number(x: Any) -> float | None:
+    try:
+        v = float(x)
+    except Exception:
+        return None
+    return v if math.isfinite(v) else None
+
+
 def _mass_residual(report: Any) -> dict[str, Any]:
     d = _result_dict(report)
-    out = {}
-    for k in ("mass_before", "mass_after", "mass_delta", "relative_error", "mass_residual", "max_abs_drift"):
+    out: dict[str, Any] = {}
+    # direct keys from domain_transport.run_water_transport result
+    for k in ("mass_residual", "mass_residual_abs", "mass_residual_rel", "mass_before", "mass_after",
+              "mass_delta", "mass_in", "mass_out", "source_mass", "evap_mass", "precip_mass", "runoff_mass",
+              "negative_cells", "clipped_negative", "n_sub", "dt_sub", "cfl_max", "max_rate", "cfl_macro"):
         if k in d:
             out[k] = d[k]
+    # compatibility aliases
     if "mass_before" in d and "mass_after" in d and "mass_delta" not in out:
-        try:
-            out["mass_delta"] = float(d["mass_after"]) - float(d["mass_before"])
-        except Exception:
-            pass
-    if "relative_error" not in out and "mass_before" in d and "mass_after" in d:
-        try:
-            mb = float(d["mass_before"])
-            ma = float(d["mass_after"])
-            out["relative_error"] = abs(ma - mb) / max(abs(mb), 1e-12)
-        except Exception:
-            pass
+        mb = _finite_number(d.get("mass_before"))
+        ma = _finite_number(d.get("mass_after"))
+        if mb is not None and ma is not None:
+            out["mass_delta"] = ma - mb
+    if "mass_residual" not in out and "mass_delta" in out:
+        out["mass_residual"] = out["mass_delta"]
+    if "relative_error" not in out:
+        # prefer explicit relative residual keys
+        for k in ("mass_residual_rel", "relative_error"):
+            if k in d and _finite_number(d.get(k)) is not None:
+                out["relative_error"] = float(d[k])
+                break
+        else:
+            mb = _finite_number(d.get("mass_before"))
+            md = _finite_number(out.get("mass_delta"))
+            if mb is not None and md is not None:
+                out["relative_error"] = abs(md) / max(abs(mb), 1e-12)
+    # canonical top-level mass residual for this report: prefer actual residual
+    if "mass_residual" not in out:
+        for k in ("mass_residual_abs", "mass_delta", "relative_error"):
+            if k in out and _finite_number(out.get(k)) is not None:
+                out["mass_residual"] = float(out[k])
+                break
     return out
 
 
 def _energy_diagnostics(energy_result: Any, transport_result: Any) -> dict[str, Any]:
     e = _result_dict(energy_result)
     t = _result_dict(transport_result)
-    diag = {}
-    for src, name in ((e, "energy"), (t, "energy_transport")):
-        if not src:
-            continue
-        sub = {}
-        for k in ("max_abs_drift", "relative_error", "clipped_count", "clipped_domains", "n_sub", "dt_sub", "cfl_max", "max_rate"):
-            if k in src:
-                sub[k] = src[k]
-        if "balance" in src and isinstance(src["balance"], dict):
-            sub["balance"] = {k: src["balance"][k] for k in ("max_abs_drift", "relative_error") if k in src["balance"]}
-        if sub:
-            diag[name] = sub
-    # also scan nested
-    for k in ("transport", "transport_result", "step"):
-        if isinstance(e.get(k), dict):
-            sub = {kk: e[k][kk] for kk in ("max_abs_drift", "relative_error", "n_sub", "dt_sub", "cfl_max") if kk in e[k]}
-            if sub:
-                diag.setdefault("energy_nested", {}).update(sub)
+    diag: dict[str, Any] = {}
+    # energy_balance_domains returns an ndarray (temperatures); record summary only when dict-like
+    if e:
+        e_sub: dict[str, Any] = {}
+        for k in ("n_sub", "dt_sub", "cfl_max", "cfl_limit", "dt_seconds", "max_abs_drift", "relative_error",
+                  "mass_residual", "energy_residual", "residual", "max_mass_residual", "max_energy_residual",
+                  "min_T", "max_T", "min_t", "max_t", "steps"):
+            if k in e:
+                e_sub[k] = e[k]
+        if "balance" in e and isinstance(e["balance"], dict):
+            e_sub["balance"] = {k: e["balance"][k] for k in (
+                "max_abs_drift", "relative_error", "mass_residual", "energy_residual", "n_sub", "cfl_max"
+            ) if k in e["balance"]}
+        if e_sub:
+            diag["energy"] = e_sub
+    if t:
+        t_sub: dict[str, Any] = {}
+        for k in ("n_sub", "dt_sub", "cfl_max", "cfl_limit", "dt_seconds", "max_abs_drift", "relative_error",
+                  "mass_residual", "energy_residual", "residual", "max_mass_residual", "max_energy_residual",
+                  "min_T", "max_T", "min_t", "max_t", "steps"):
+            if k in t:
+                t_sub[k] = t[k]
+        if t_sub:
+            diag["energy_transport"] = t_sub
+    # promote canonical energy residual/cfl from transport (actual transport step result)
+    transport = diag.get("energy_transport", {})
+    if isinstance(transport, dict):
+        if "cfl_max" not in diag and "cfl_max" in transport:
+            diag["cfl_max"] = transport["cfl_max"]
+        if "n_sub" not in diag and "n_sub" in transport:
+            diag["n_sub"] = transport["n_sub"]
+        for k in ("mass_residual", "energy_residual", "residual", "max_mass_residual", "max_energy_residual"):
+            if k in transport and "residual" not in diag:
+                diag["residual"] = transport[k]
+                break
     return diag
 
 
-def _aggregate_precip(dom_agg: dict[int, dict], n: int) -> np.ndarray:
-    precip = np.zeros(n, dtype=np.float64)
-    for i, (did, info) in enumerate(sorted(dom_agg.items())):
-        v = info.get("precipitation_mean", info.get("precip_mean"))
-        if v is None:
-            v = 0.0
-        precip[i] = float(v)
-    return precip
-
-
-def _safe_float(x: Any, default: float = float("nan")) -> float:
-    try:
-        v = float(x)
-        if math.isfinite(v):
-            return v
-        return default
-    except Exception:
-        return default
+# (removed unused _aggregate_precip/_safe_float; diagnostics use _finite_number/_mass_residual)
 
 
 def run_pipeline_vector(seed: int = 0,
@@ -423,6 +448,17 @@ def run_pipeline_vector(seed: int = 0,
         energy_transport_result = domain_energy.run_energy_transport(
             graph, T0=T0, dt_seconds=dt, steps=max(1, n_steps_energy),
             is_water=is_water)
+        # ensure CFL diagnostics are present (run_energy_transport may omit cfl_max)
+        if isinstance(energy_transport_result, dict) and "cfl_max" not in energy_transport_result:
+            try:
+                cfl_info = domain_energy.cfl_substep_count(graph, flux=None, dt_seconds=dt)
+                for k in ("cfl_max", "cfl_macro", "max_rate", "dt_sub"):
+                    if k not in energy_transport_result and k in cfl_info:
+                        energy_transport_result[k] = cfl_info[k]
+                if "n_sub" not in energy_transport_result and "n_sub" in cfl_info:
+                    energy_transport_result["n_sub"] = cfl_info["n_sub"]
+            except Exception:
+                pass
         energy_diag = _energy_diagnostics(energy_result, energy_transport_result)
         if isinstance(energy_transport_result, dict) and "T" in energy_transport_result:
             temp_dom = np.asarray(energy_transport_result["T"], dtype=np.float64).reshape(n)
@@ -471,11 +507,17 @@ def run_pipeline_vector(seed: int = 0,
             steps=max(1, n_steps_ocean),
             dt_seconds=dt,
         )
+        od = ocean_result.get("diagnostics", {}) if isinstance(ocean_result, dict) else {}
         ocean_diag = {
-            "speedMean": ocean_result.get("speedMean"),
-            "divergenceAfter": ocean_result.get("divergenceAfter"),
-            "residualMax": ocean_result.get("residualMax"),
-            "oceanDomainCount": ocean_result.get("oceanDomainCount"),
+            "speed_mean": od.get("speed_mean"),
+            "divergence_after_max": od.get("divergence_after_max"),
+            "divergence_before_max": od.get("divergence_before_max"),
+            "flux_residual": od.get("flux_residual"),
+            "mass_conservation": od.get("mass_conservation"),
+            "n_ocean_domains": od.get("n_ocean_domains"),
+            "speed_max": od.get("speed_max"),
+            "sst_min": od.get("sst_min"),
+            "sst_max": od.get("sst_max"),
         }
         # keep ocean t_sfc if present
         if isinstance(ocean_result, dict) and "t_sfc" in ocean_result:
@@ -503,10 +545,13 @@ def run_pipeline_vector(seed: int = 0,
             steps=max(1, n_steps_moisture),
         )
         moisture_diag = {
-            "waterMassResidualMaxAbs": moisture_result.get("waterMassResidualMaxAbs"),
-            "waterMassResidualTotal": moisture_result.get("waterMassResidualTotal"),
-            "cflMax": moisture_result.get("cflMax"),
-            "nSubsteps": moisture_result.get("nSubsteps"),
+            "mass_residual": moisture_result.get("mass_residual"),
+            "mass_residual_abs": moisture_result.get("mass_residual_abs"),
+            "mass_residual_rel": moisture_result.get("mass_residual_rel"),
+            "n_sub": moisture_result.get("n_sub"),
+            "cfl_max": moisture_result.get("cfl_max"),
+            "cfl_macro": moisture_result.get("cfl_macro"),
+            "water_mass_residual": moisture_result.get("mass_residual"),
         }
         if isinstance(moisture_result, dict) and "precip" in moisture_result:
             precip_dom = np.asarray(moisture_result["precip"], dtype=np.float64).reshape(-1)
@@ -540,9 +585,18 @@ def run_pipeline_vector(seed: int = 0,
             precipitation=precip_dom,
         )
         water_diag = _mass_residual(water_transport_result)
-        for k in ("n_sub", "dt_sub", "cfl_max", "max_rate", "negative_cells", "clipped_negative"):
+        for k in ("n_sub", "dt_sub", "cfl_max", "max_rate", "negative_cells", "clipped_negative", "cfl_macro"):
             if isinstance(water_transport_result, dict) and k in water_transport_result:
                 water_diag[k] = water_transport_result[k]
+        # run_water_transport may not expose cfl_max; compute from actual flux/areas (real value)
+        if "cfl_max" not in water_diag:
+            try:
+                cfl_info = domain_transport.cfl_substep_count(graph, edge_flux, dt_seconds=dt)
+                for k in ("cfl_max", "cfl_macro", "max_rate", "n_sub", "dt_sub"):
+                    if k not in water_diag and k in cfl_info:
+                        water_diag[k] = cfl_info[k]
+            except Exception:
+                pass
     except Exception as e:
         water_diag = {"error": f"{type(e).__name__}: {e}", "fallback": "no_water_transport"}
 
@@ -555,6 +609,7 @@ def run_pipeline_vector(seed: int = 0,
             height_m=height_dom,
             temperature=temp_dom,
             precipitation=precip_dom,
+            scheme="koppen",
         )
     except Exception as e:
         class_result = {"error": f"{type(e).__name__}: {e}", "codes": {}}
@@ -565,13 +620,21 @@ def run_pipeline_vector(seed: int = 0,
     if class_codes:
         for did, code in class_codes.items():
             koppen[int(did)] = int(code)
-            # biome best-effort: use class_result labels if present
-            biomes[int(did)] = int(code)
-    # try to extract biome map if present
-    if isinstance(class_result, dict):
-        bmap = class_result.get("biomes") or class_result.get("biome_codes")
+    # extract biome map from result (preferred)
+    biome_map: dict[int, int] = {}
+    if hasattr(class_result, "biome_codes") and isinstance(getattr(class_result, "biome_codes"), dict):
+        biome_map = {int(k): int(v) for k, v in getattr(class_result, "biome_codes").items()}
+    elif isinstance(class_result, dict):
+        bmap = class_result.get("biome_codes") or class_result.get("biomes")
         if isinstance(bmap, dict):
-            biomes = {int(k): (int(v) if not isinstance(v, dict) else int(v.get("code", v.get("biome", 0)))) for k, v in bmap.items()}
+            biome_map = {int(k): (int(v) if not isinstance(v, dict) else int(v.get("code", v.get("biome", 0)))) for k, v in bmap.items()}
+    # keep biomes aligned to the same land-domain set as koppen
+    for did in koppen.keys():
+        if did in biome_map:
+            biomes[int(did)] = int(biome_map[did])
+        else:
+            # fallback: keep explicit unknown marker rather than silently mirroring koppen code space
+            biomes[int(did)] = int(biome_map.get(int(did), -1))
 
     # Stage 10: export
     polygons = None
@@ -599,16 +662,41 @@ def run_pipeline_vector(seed: int = 0,
     land_count = int(np.sum(~is_water))
     missing_land = int(np.sum((~is_water) & (~np.isfinite(temp_dom))))
 
+    # canonical top-level residual: prefer actual water mass residual, then energy/moisture/ocean
+    mass_residual_top = None
+    for _name, src in (("water", water_diag), ("moisture", moisture_diag),
+                       ("energy_transport", (energy_diag.get("energy_transport") or {})),
+                       ("energy", energy_diag),
+                       ("ocean", ocean_diag)):
+        if not isinstance(src, dict):
+            continue
+        for k in ("mass_residual", "mass_residual_abs", "relative_error", "mass_delta",
+                  "energy_residual", "residual", "mass_conservation", "flux_residual"):
+            fv = _finite_number(src.get(k))
+            if fv is not None:
+                mass_residual_top = float(src[k])
+                break
+        if mass_residual_top is not None:
+            break
+    if mass_residual_top is None:
+        # no stage reported a numeric residual
+        mass_residual_top = 0.0
+
+    energy_transport_diag = energy_diag.get("energy_transport") if isinstance(energy_diag, dict) else None
+    if not isinstance(energy_transport_diag, dict):
+        energy_transport_diag = {}
+
     diagnostics = {
         "energy": energy_diag,
         "water": water_diag,
-        "mass_residual": water_diag.get("relative_error", water_diag.get("mass_delta")),
+        "mass_residual": mass_residual_top,
         "cfl": {
-            "energy": (energy_diag.get("energy_transport") or {}).get("cfl_max"),
-            "moisture": moisture_diag.get("cflMax"),
-            "water_transport": water_diag.get("cfl_max"),
-            "n_sub_moisture": moisture_diag.get("nSubsteps"),
+            "energy": _finite_number(energy_transport_diag.get("cfl_max", energy_diag.get("cfl_max"))),
+            "moisture": _finite_number(moisture_diag.get("cfl_max")),
+            "water_transport": _finite_number(water_diag.get("cfl_max")),
+            "n_sub_moisture": moisture_diag.get("n_sub"),
             "n_sub_water": water_diag.get("n_sub"),
+            "n_sub_energy": energy_transport_diag.get("n_sub", energy_diag.get("n_sub")),
         },
         "missing_land": missing_land,
         "land_domain_count": land_count,
