@@ -249,7 +249,7 @@ def flow_directions(field: list[list[float]], fill: list[list[float]], nx: int, 
 def trace_rivers(receiver, area, field, fill, nx: int, ny: int, cos_lat: list[float],
                  cell_area_km2: float, min_area_km2: float = MIN_RIVER_AREA_KM2,
                  width_coeff: float = WIDTH_COEFF, depth_coeff: float = DEPTH_COEFF,
-                 ):
+                 sea_level: float = 0.0):
     """Цепочки рек: от истока до моря или озера.
 
     Река начинается там, где водосбор превысил порог, а выше по течению
@@ -283,6 +283,9 @@ def trace_rivers(receiver, area, field, fill, nx: int, ny: int, cos_lat: list[fl
                 if target < 0:
                     break
                 tj, ti = divmod(target, nx)
+                # Устье: в океан река не заходит (иначе «подводные реки»).
+                if field[tj][ti] <= sea_level:
+                    break
                 if not has_river[tj][ti]:
                     nodes.append((ti, tj))
                     break

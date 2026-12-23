@@ -235,6 +235,17 @@ def river_curve(nodes, width_m: float, depth_m: float, scale_x: float,
     if len(nodes) < 2:
         return ""
     pts = [(x * scale_x, y * scale_y) for x, y in nodes]
+    # Чайкин по узлам стока: ступеньки сетки превращаются в плавную трассу,
+    # но кривая остаётся в коридоре исходной линии (не срезает через рельеф).
+    for _ in range(2):
+        if len(pts) < 3:
+            break
+        smoothed = [pts[0]]
+        for a, b in zip(pts, pts[1:]):
+            smoothed.append((a[0] + (b[0] - a[0]) * 0.25, a[1] + (b[1] - a[1]) * 0.25))
+            smoothed.append((a[0] + (b[0] - a[0]) * 0.75, a[1] + (b[1] - a[1]) * 0.75))
+        smoothed.append(pts[-1])
+        pts = smoothed
     if len(pts) == 2:
         d = f"M {num(pts[0][0])},{num(pts[0][1])} L {num(pts[1][0])},{num(pts[1][1])}"
     else:
