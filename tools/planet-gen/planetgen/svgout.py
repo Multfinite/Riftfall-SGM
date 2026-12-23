@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from .plates import Plate
 from .torus import Polygon
+import math
 
 PRECISION = 3
 
@@ -226,27 +227,27 @@ def river_path(nodes, width_m: float, depth_m: float, scale_x: float, scale_y: f
 
 
 def river_curve(nodes, width_m: float, depth_m: float, scale_x: float,
-                scale_y: float, indent: str = "  ") -> str:
-    """Река гладкой кривой: Catmull-Rom по узлам стока -> кубические Безье.
+                scale_y: float, tangents=None, indent: str = "  ") -> str:
+    """Река гладкой кривой по узлам стока.
 
-    Геометрия строится из данных (узлов стока), а не сглаживается после:
-    каждый сегмент - настоящая кривая ``C`` с контрольными точками.
+    Если заданы ``tangents`` (единичные векторы направления русла в каждом
+    узле, обычно антиградиент рельефа), сегменты - кубические Эрмитовы
+    кривые: направления касательных произвольные (не привязаны к сетке),
+    а форма следует рельефу. Без касательных - Catmull-Rom.
     """
     if len(nodes) < 2:
         return ""
     pts = [(x * scale_x, y * scale_y) for x, y in nodes]
-    # Чайкин по узлам стока: ступеньки сетки превращаются в плавную трассу,
-    # но кривая остаётся в коридоре исходной линии (не срезает через рельеф).
-    for _ in range(2):
-        if len(pts) < 3:
-            break
-        smoothed = [pts[0]]
-        for a, b in zip(pts, pts[1:]):
-            smoothed.append((a[0] + (b[0] - a[0]) * 0.25, a[1] + (b[1] - a[1]) * 0.25))
-            smoothed.append((a[0] + (b[0] - a[0]) * 0.75, a[1] + (b[1] - a[1]) * 0.75))
-        smoothed.append(pts[-1])
-        pts = smoothed
-    if len(pts) == 2:
+    if tangents is not None and len(tangents) == len(pts) and len(pts) > 2:
+        parts = [f"M {num(pts[0][0])},{num(pts[0][1])}"]
+        for (p1, p2, m1, m2) in zip(pts, pts[1:], tangents, tangents[1:]):
+            seg = math.hypot(p2[0] - p1[0], p2[1] - p1[1])
+            c1 = (p1[0] + m1[0] * seg / 3.0, p1[1] + m1[1] * seg / 3.0)
+            c2 = (p2[0] - m2[0] * seg / 3.0, p2[1] - m2[1] * seg / 3.0)
+            parts.append(f"C {num(c1[0])},{num(c1[1])} {num(c2[0])},{num(c2[1])} "
+                         f"{num(p2[0])},{num(p2[1])}")
+        d = " ".join(parts)
+    elif len(pts) == 2:
         d = f"M {num(pts[0][0])},{num(pts[0][1])} L {num(pts[1][0])},{num(pts[1][1])}"
     else:
         ext = [pts[0]] + list(pts) + [pts[-1]]
@@ -266,7 +267,6 @@ def river_curve(nodes, width_m: float, depth_m: float, scale_x: float,
         f'data-width-m="{widths}" data-depth-m="{depths}" '
         f'stroke="#3f8fc4" stroke-width="1.1" fill="none" stroke-linecap="round" d="{d}"/>'
     )
-
 
 def water_polygon(kind: str, polygons, color: str,
                   height_above_ground_m: float = 0.0, indent: str = "  ") -> str:

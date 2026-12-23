@@ -328,7 +328,18 @@ def build_water_svg(seed: int, plates: list[Plate], field, width: float, height:
                       params.river_width_coeff * math.sqrt(max(total_area, 1.0)))
         depth_m = max(params.river_min_depth_m,
                       params.river_depth_coeff * width_m ** params.river_depth_exponent)
-        chunks.append(svgout.river_curve(chain, width_m, depth_m, width / nx, height / ny))
+        tangents = []
+        for ci, cj in chain:
+            ci_c = max(0, min(nx - 1, int(ci)))
+            cj_c = max(0, min(ny - 1, int(cj)))
+            h = field[cj_c][(ci_c + 1) % nx] - field[cj_c][(ci_c - 1) % nx]
+            v = field[min(ny - 1, cj_c + 1)][ci_c] - field[max(0, cj_c - 1)][ci_c]
+            # антиградиент (вниз по склону); y сетки растёт к югу
+            tx, ty = -h, -v
+            norm = math.hypot(tx, ty) or 1.0
+            tangents.append((tx / norm, ty / norm))
+        chunks.append(svgout.river_curve(chain, width_m, depth_m, width / nx, height / ny,
+                                         tangents=tangents))
 
     chunks.append(svgout.footer())
 

@@ -189,6 +189,16 @@ def find_lakes(field: list[list[float]], fill: list[list[float]], nx: int, ny: i
     return lakes
 
 
+def _neighbours8(i: int, j: int, nx: int, ny: int):
+    """8 соседей с длиной шага: 1 по осям, sqrt(2) по диагонали."""
+    for di, dj in ((-1, 0), (1, 0), (0, -1), (0, 1),
+                  (-1, -1), (-1, 1), (1, -1), (1, 1)):
+        ni, nj = i + di, j + dj
+        if nj < 0 or nj >= ny:
+            continue
+        yield ni % nx, nj, (math.sqrt(2.0) if di and dj else 1.0)
+
+
 def flow_directions(field: list[list[float]], fill: list[list[float]], nx: int, ny: int,
                     cos_lat: list[float]):
     """Направление стока и площадь водосбора в клетках.
@@ -202,11 +212,12 @@ def flow_directions(field: list[list[float]], fill: list[list[float]], nx: int, 
         for i in range(nx):
             here = fill[j][i]
             best = None
-            best_level = here
-            for ni, nj in _neighbours(i, j, nx, ny):
+            best_slope = 0.0
+            for ni, nj, dist in _neighbours8(i, j, nx, ny):
                 candidate = fill[nj][ni]
-                if candidate < best_level - 1e-9:
-                    best_level = candidate
+                drop = (here - candidate) / dist
+                if drop > best_slope + 1e-12:
+                    best_slope = drop
                     best = nj * nx + ni
             receiver[j][i] = -1 if best is None else best
             order.append((here, i, j))
@@ -226,7 +237,7 @@ def flow_directions(field: list[list[float]], fill: list[list[float]], nx: int, 
                 queue.append((i, j))
     while queue:
         i, j = queue.popleft()
-        for ni, nj in _neighbours(i, j, nx, ny):
+        for ni, nj, _dist in _neighbours8(i, j, nx, ny):
             if resolved[nj][ni]:
                 continue
             if abs(fill[nj][ni] - fill[j][i]) > 1e-9:
