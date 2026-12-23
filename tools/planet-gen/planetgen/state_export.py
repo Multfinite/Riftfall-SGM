@@ -876,7 +876,7 @@ def _lithosphere_features(ny: int, nx: int, real: dict, water: Any = None) -> di
     # переходная кора: континентальная клетка у океанической (окраина континента)
     out["transitional_crust"] = (continental & _neighbour_any(oceanic)).astype(np.uint8)
     # Разломы - из производной сетки кодов границ (векторных дуг).
-    out["fault_id"] = bound.astype(np.uint8)
+    out["fault_mask"] = bound.astype(np.uint8)
     # Берег - клетки на стыке воды и суши.
     if water_a is not None:
         is_water = water_a > 0

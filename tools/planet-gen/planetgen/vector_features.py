@@ -50,7 +50,7 @@ FEATURE_VECTOR_SPEC: dict[str, tuple[str, str]] = {
     "lithosphere.terrane_boundary": ("TerraneBoundary", "polygon"),
     "lithosphere.terrane_id": ("ContinentalFragment", "polygon"),
     "lithosphere.craton_province_id": ("Craton", "polygon"),
-    "lithosphere.fault_id": ("Fault", "line"),
+    "lithosphere.fault_mask": ("Fault", "line"),
     "lithosphere.coastline": ("Coastline", "line"),
     "lithosphere.isochron": ("Isochron", "line"),
     "lithosphere.transitional_crust": ("TransitionalCrust", "polygon"),

@@ -405,7 +405,7 @@ def test_registry_b4_scope_and_spec_consistency():
         "lithosphere.passive_margin",
         "lithosphere.basin_id",
         "lithosphere.craton_province_id",
-        "lithosphere.fault_id",
+        "lithosphere.fault_mask",
         "lithosphere.coastline",
         "lithosphere.isochron",
     }
