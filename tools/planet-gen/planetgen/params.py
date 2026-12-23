@@ -266,7 +266,7 @@ class PlanetParams:
     river_min_width_m: float = 8.0
     river_min_depth_m: float = 0.4
     river_depth_exponent: float = 0.6
-    max_rivers: int = 200
+    max_rivers: int = 2000
     lake_min_area_divisor: int = 4000
     max_lakes: int = 120
 

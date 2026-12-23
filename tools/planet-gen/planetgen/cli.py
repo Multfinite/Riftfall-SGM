@@ -293,24 +293,36 @@ def _analog_streamline(field, chain, nx: int, ny: int, step: float = 0.15):
     трасса перескакивает к следующему узлу цепочки.
     """
     pts = []
-    for k, (ci, cj) in enumerate(chain):
-        pts.append((ci + 0.5, cj + 0.5))
-        if k + 1 >= len(chain):
-            continue
-        tu = chain[k + 1][0] + 0.5
-        tv = chain[k + 1][1] + 0.5
-        u, v = ci + 0.5, cj + 0.5
-        for _ in range(60):
+    u, v = chain[0][0] + 0.5, chain[0][1] + 0.5
+    pts.append((u, v))
+    for k in range(1, len(chain)):
+        tu = chain[k][0] + 0.5
+        tv = chain[k][1] + 0.5
+        for _ in range(120):
             if (u - tu) ** 2 + (v - tv) ** 2 < 0.09:
                 break
             _val, du, dv = _field_and_grad(field, u, v, nx, ny)
             norm = math.hypot(du, dv)
             if norm < 1e-9:
-                break  # плоский участок: идём к следующему узлу
-            u += -du / norm * step
-            v += -dv / norm * step
-            u %= nx
+                break  # плоский участок: переходим к следующему узлу
+            u = (u - du / norm * step) % nx
+            v = v - dv / norm * step
             pts.append((u, v))
+        # если проскочили/застряли — продолжаем от узла цепочки
+        if (u - tu) ** 2 + (v - tv) ** 2 >= 0.09:
+            u, v = tu, tv
+            pts.append((u, v))
+    # Финальное лёгкое сглаживание: стыки между участками интеграции
+    # перестают быть изломами, коридор исходной трассы сохраняется.
+    for _ in range(1):
+        if len(pts) < 3:
+            break
+        sm = [pts[0]]
+        for a, b in zip(pts, pts[1:]):
+            sm.append((a[0] + (b[0] - a[0]) * 0.25, a[1] + (b[1] - a[1]) * 0.25))
+            sm.append((a[0] + (b[0] - a[0]) * 0.75, a[1] + (b[1] - a[1]) * 0.75))
+        sm.append(pts[-1])
+        pts = sm
     return pts
 
 
@@ -368,9 +380,21 @@ def build_water_svg(seed: int, plates: list[Plate], field, width: float, height:
     for lake in big_lakes:
         cx, cy = lake["center"]
         depth = lake["level"] - field[int(round(cy))][int(round(cx))]
+        # Точка-маркер (каноническая заливка бассейна) + полигон реального
+        # размера озера из его клеток, чтобы озеро было видно.
         chunks.append(svgout.water_body(
             "lake", (cx + 0.5) * width / nx, (cy + 0.5) * height / ny, max(depth, 0.1)
         ))
+        lake_cells = set(lake.get("cells") or [])
+        if lake_cells:
+            lake_mask = [[1.0 if (min(i, nx - 1), min(j, ny - 1)) in lake_cells else 0.0
+                          for i in range(nx + 1)] for j in range(ny + 1)]
+            bands = isobands.build_bands(
+                lake_mask, nx, ny, [0.5, 1.5], width, height,
+                tolerance_deg=params.band_tolerance_deg, blur_passes=1)
+            polys = bands[0][2] if bands else []
+            if polys:
+                chunks.append(svgout.water_polygon("lake", polys, "#2a6fae", max(depth, 0.1)))
 
     # Реки - кубические Безье по узлам стока (кривая из данных, не лестница).
     for chain in rivers[:params.max_rivers]:
