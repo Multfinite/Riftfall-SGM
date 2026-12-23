@@ -1182,7 +1182,7 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
             "note": ("Vector is the only climate engine (V4c-b1 retired reference mesh/grid orchestration). "
                      "CLI artifacts are nearest-domain-centroid projections (NOT-COMPARABLE to retired mesh/grid). "),
         }
-        if climate.get("climate_engine") == "vector" or climate.get("mesh_mode") == "vector":
+        if climate.get("climate_engine") == "vector":
             vmeta = (climate.get("vector") or {}).get("meta") or {}
             report["climateVector"] = {
                 "mode": "vector",
@@ -1197,10 +1197,24 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
             report["overlays"] = write_overlays(maps, report.get("seed", "?"),
                                                 report.get("rng", "?"),
                                                 extra=climate_layers_list)
-            report["overlays"]["currentsLines"] = currents_block.get("overlay")
         except Exception as _ov_err:
-            report["overlays"] = {"error": str(_ov_err), "layers": []}
+            # Не теряем структуру/прочие результаты; фиксируем ошибку в report.
+            # Best-effort: пишем манифест без валидации, чтобы overlays.json и
+            # слои (в т.ч. currentsLines) не терялись из-за одного невалидного слоя.
+            try:
+                from .overlays import build_manifest as _build_manifest
+                _manifest = _build_manifest(report.get("seed", "?"), report.get("rng", "?"), maps, extra=climate_layers_list)
+                _target = maps / "overlays.json"
+                _text = json.dumps(_manifest, ensure_ascii=False, indent=2) + "\n"
+                _target.write_text(_text, encoding="utf-8", newline="\n")
+                report["overlays"] = {"file": str(_target), "bytes": len(_text.encode("utf-8")),
+                                      "layers": len(_manifest.get("layers", [])), "error": str(_ov_err)}
+            except Exception:
+                report["overlays"] = {"error": str(_ov_err), "layers": [], "file": None}
             report["overlaysError"] = str(_ov_err)
+        overlays_block = report.setdefault("overlays", {"layers": []})
+        if isinstance(overlays_block, dict):
+            overlays_block["currentsLines"] = currents_block.get("overlay")
         # GEN-0 / C0: стартовое состояние мира (t=0) + бюджетный отчёт.
         # Строим state ДО экспорта срезов: geo/water-поля planet.field/1 читают
         # реальные значения из t0_state через FieldContext.state (W2-GEN).
@@ -1312,8 +1326,7 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
             "state": report.get("state"),
             "budgets": {"schema": budget_report.get("schema"), "status": budget_report.get("status")},
         }
-        if climate.get("mesh_mode") == "polygon":
-            run_manifest["climateOutputs"] = report.get("climateMesh")
+        # V4c-b1: retired reference mesh/grid orchestration; no climateOutputs mesh block.
         (out_dir / "run-manifest.json").write_text(
             json.dumps(run_manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n"
         )
@@ -1534,8 +1547,38 @@ def export_only(out_dir: Path, *, source_dir: Path, export_fields: str,
     currents_block, currents_layer = write_currents_lines(
         maps, params, climate, seed_step_deg=currents_seed_step)
     report["currentsLines"] = currents_block
-    report["overlays"] = write_currents_overlay(
-        maps, currents_layer, seed=f"{seed:#x}", rng=rng_algorithm)
+    # Best-effort: при ошибке валидации overlays (напр. пустые non-currents
+    # слои) всё равно пишем манифест, чтобы export-only не терял currentsLines.
+    try:
+        report["overlays"] = write_currents_overlay(
+            maps, currents_layer, seed=f"{seed:#x}", rng=rng_algorithm)
+    except Exception as _ov_err:
+        try:
+            from .overlays import build_manifest as _build_manifest
+            _manifest = _build_manifest(f"{seed:#x}", rng_algorithm, maps, extra=[currents_layer] if currents_layer else None)
+            _target = maps / "overlays.json"
+            _text = json.dumps(_manifest, ensure_ascii=False, indent=2) + "\n"
+            _target.write_text(_text, encoding="utf-8", newline="\n")
+            report["overlays"] = {"file": str(_target), "bytes": len(_text.encode("utf-8")),
+                                  "layers": len(_manifest.get("layers", [])), "error": str(_ov_err)}
+        except Exception:
+            report["overlays"] = {"error": str(_ov_err), "layers": [], "file": None}
+        report["overlaysError"] = str(_ov_err)
+    # Если currents_layer is None, write_currents_overlay мог не создать файл.
+    # Для export-only сохраняем overlays.json (без currents.lines) для стабильности.
+    if isinstance(report.get("overlays"), dict) and not (maps / "overlays.json").exists():
+        try:
+            from .overlays import build_manifest as _build_manifest
+            _manifest = _build_manifest(f"{seed:#x}", rng_algorithm, maps, extra=None)
+            _target = maps / "overlays.json"
+            _text = json.dumps(_manifest, ensure_ascii=False, indent=2) + "\n"
+            _target.write_text(_text, encoding="utf-8", newline="\n")
+            report["overlays"] = {"file": str(_target), "bytes": len(_text.encode("utf-8")),
+                                  "layers": len(_manifest.get("layers", []))}
+        except Exception:
+            pass
+    if isinstance(report.get("overlays"), dict):
+        report["overlays"]["currentsLines"] = currents_block.get("overlay")
 
     # Полный манифест данных запуска (все данные запуска + перечень экспортированных слоёв).
     run_manifest = {

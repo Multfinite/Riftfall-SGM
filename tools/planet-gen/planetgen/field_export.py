@@ -642,6 +642,10 @@ def _field_source(ctx: FieldContext, field_id: str) -> tuple[str, object]:
 # ── документ ────────────────────────────────────────────────────────────────
 
 
+class _FieldShapeError(ValueError):
+    """Shape mismatch between source field and export grid."""
+
+
 def _to_grid(values: object, ny: int, nx: int) -> list[list[float]]:
     """ndarray (ny, nx) → список [ny][nx] чисел float32 (repr-точность, без null).
 
@@ -655,8 +659,9 @@ def _to_grid(values: object, ny: int, nx: int) -> list[list[float]]:
     elif array.shape == (nx,):
         array = np.broadcast_to(array[None, :], (ny, nx)).copy()
     if array.shape != (ny, nx):
-        raise ValueError(f"field_export: форма источника {array.shape} не совпадает с сеткой "
-                         f"({ny}, {nx}) для экспорта")
+        raise _FieldShapeError(
+            f"field_export: форма источника {array.shape} не совпадает с сеткой "
+            f"({ny}, {nx}) для экспорта")
     if not np.all(np.isfinite(array)):
         raise ValueError("field_export: источник содержит NaN/inf")
     casted = array.astype(np.float32)
@@ -664,10 +669,7 @@ def _to_grid(values: object, ny: int, nx: int) -> list[list[float]]:
     for j in range(ny):
         row: list[float] = []
         for i in range(nx):
-            value = float(casted[j, i])
-            if value != value or value in (float("inf"), float("-inf")):
-                raise ValueError("field_export: источник содержит NaN/inf")
-            row.append(value)
+            row.append(float(casted[j, i]))
         rows.append(row)
     return rows
 
@@ -736,8 +738,11 @@ def build_field_document(ctx: FieldContext, field_id: str) -> dict:
         else:
             u, v = values
             data = {VECTOR_U_KEY: _to_grid(u, ny, nx), VECTOR_V_KEY: _to_grid(v, ny, nx)}
+    except _FieldShapeError:
+        # Shape mismatch is a real contract bug, not "unavailable" data.
+        raise
     except ValueError as e:
-        # V4c-b1: vector projection can yield NaN/empty for some legacy fields; mark unavailable.
+        # V4c-b1: vector projection can yield NaN/inf for some legacy fields; mark unavailable.
         data = {SCALAR_VALUE_KEY: None} if entry["kind"] == "scalar" else {VECTOR_U_KEY: None, VECTOR_V_KEY: None}
         return {
             "schema": FIELD_SCHEMA,
@@ -846,15 +851,20 @@ def write_field_document(target: Path, doc: dict, fmt: str) -> dict:
 
 
 def export_field_documents(ctx: FieldContext, selection: str) -> list[tuple[str, dict]]:
-    """Документы выбранных полей (fieldId, doc) в порядке реестра."""
+    """Документы выбранных полей (fieldId, doc) в порядке реестра.
+
+    Недоступные для текущего источника поля (``_is_unavailable``) пропускаются
+    до построения документа, чтобы экспорт не записывал placeholder-файлы.
+    """
     documents: list[tuple[str, dict]] = []
     for field_id in select_field_ids(selection):
+        if _is_unavailable(ctx, field_id):
+            continue
         try:
             documents.append((field_id, build_field_document(ctx, field_id)))
         except ValueError:
-            # T12: поле реестра, честно недоступное на источнике (mesh:
-            # currents.zetaTau_annual), не роняет экспорт остальных полей;
-            # вызывающий получает список пропуска через `unavailable_fields`.
+            # T12: защитный fallback — если источник сообщил unavailable через
+            # исключение, не роняем экспорт остальных полей.
             if _is_unavailable(ctx, field_id):
                 continue
             raise
@@ -1009,9 +1019,29 @@ def _is_unavailable(ctx: FieldContext, field_id: str) -> bool:
 
     R-1/F01: mesh psi/zetaTau not computed (phi-only). V4c-b1: vector CLI
     projection may omit moisture decomposition fields; mark them unavailable
-    instead of fabricating zeros.
+    instead of fabricating zeros. Ice fields are unavailable when the climate
+    source has no ice block or the specific value is None (no fabrication).
     """
     climate = ctx.climate or {}
+    # ICE: annual/monthly fields depend on climate["ice"] payload.
+    ice = climate.get("ice") if isinstance(climate.get("ice"), dict) else None
+    if field_id == "ice.sea_ice_fraction":
+        return ice is None or ice.get("ice_fraction_annual") is None
+    if field_id == "ice.thickness_m":
+        return ice is None or ice.get("ice_thickness_annual") is None
+    if field_id == "ice.bridge_mask":
+        return ice is None or ice.get("ice_bridge_mask_annual") is None
+    if field_id == "ice.flow_mask":
+        return ice is None or ice.get("flow_mask_annual") is None
+    if field_id.startswith("ice.sea_ice_fraction.month."):
+        return ice is None or ice.get("ice_fraction") is None
+    if field_id.startswith("ice.thickness_m.month."):
+        return ice is None or ice.get("ice_thickness_m") is None
+    if field_id.startswith("ice.bridge_mask.month."):
+        return ice is None or ice.get("ice_bridge_mask") is None
+    if field_id.startswith("ice.flow_mask.month."):
+        return ice is None or ice.get("flow_mask_month") is None
+
     moist = climate.get("moisture") or {}
     # vector projection may omit some moisture decomposition/diagnostic fields
     moisture_keys = {

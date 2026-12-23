@@ -419,6 +419,9 @@ def _validate_layer_file(layer: dict, maps: Path) -> list:
         return errors
     features = collection.get("features", [])
     if not features:
+        # V4c-b1-F1 (решение лида): currents.lines может быть пустым при успешной стадии.
+        if lid == "currents.lines":
+            return errors
         errors.append(f"{lid}: пустые features")
         return errors
 

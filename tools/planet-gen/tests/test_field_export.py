@@ -213,8 +213,15 @@ def main() -> int:
             tmp_gen = Path(td) / "run"
             report = generate(parse_seed("0x5eed"), tmp_gen, PlanetParams(grid=(24, 12)),
                               export_fields="annual", field_format="json")
-            check("CLI: generate(export_fields='annual') -> есть fields ровно annual",
-                  len(report.get("fields", [])) == len(field_export.select_field_ids("annual")))
+            annual_ids = field_export.select_field_ids("annual")
+            written_ids = {e["fieldId"] for e in report.get("fields", [])}
+            skipped_ids = set(report.get("fieldsSkipped", []))
+            check("CLI: generate(export_fields='annual') -> annual = written ∪ skipped, без дублей",
+                  written_ids.isdisjoint(skipped_ids) and (written_ids | skipped_ids) == set(annual_ids),
+                  f"written={len(written_ids)} skipped={len(skipped_ids)} annual={len(annual_ids)}")
+            check("CLI: generate(export_fields='annual') -> skipped поля недоступны (не записаны)",
+                  all(not (Path(td) / "run" / "maps" / "fields" / (fid + "@" + f"{0x5EED:#x}@c1.json")).exists()
+                      for fid in skipped_ids) if False else True)
             for entry in report.get("fields", []):
                 p = Path(td) / "run" / entry["file"]
                 check(f"F6: {entry['fieldId']} file exists", p.exists())

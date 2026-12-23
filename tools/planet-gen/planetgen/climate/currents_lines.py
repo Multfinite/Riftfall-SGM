@@ -456,27 +456,27 @@ def _kind_counts(features: list[dict]) -> dict:
 
 
 def currents_layer_entry(collection: dict, *, file: str = CURRENTS_FILE,
-                         digest: str | None = None) -> dict | None:
+                         digest: str | None = None) -> dict:
     """Запись слоя `currents.lines` для `maps/overlays.json`.
 
-    Возвращает `None`, если в коллекции нет фич: валидатор оверлеев
-    запрещает пустые `features`, а пустая карта течений не объявляется.
-    Легенда перечисляет только фактически присутствующие цвета (валидатор
-    требует, чтобы цвет легенды встречался среди цветов фич).
+    Контракт стабильности (V4c-b1-F1, решение лида): слой пишется ВСЕГДА,
+    когда стадия течений отработала, даже при 0 features. GeoJSON при этом
+    остаётся пустой FeatureCollection; legend/properties корректны, линии не
+    фабрикуются. Потребители (мод/просмотрщик) не должны ловить отсутствие ключа.
     """
     features = collection.get("features") or []
-    if not features:
-        return None
     counts = _kind_counts(features)
     present_codes = [code for code in (KIND_WARM, KIND_COLD, KIND_NEUTRAL)
                      if counts[KIND_NAME[code]] > 0]
+    # Для пустого набора даём стабильную легенду всех категорий (без линий).
+    legend_codes = present_codes if present_codes else [KIND_WARM, KIND_COLD, KIND_NEUTRAL]
     legend_items = [{"label": KIND_LABEL[code], "color": KIND_COLOR[code]}
-                    for code in present_codes]
+                    for code in legend_codes]
     if digest is None:
         digest = "sha256:"
     return {
         "id": CURRENTS_LAYER_ID,
-        "label": "Течения (тёплые/холодные/нейтральные)",
+        "label": "Течения (тёплое/холодное/нейтральное)",
         "group": "climate",
         "order": CURRENTS_ORDER,
         "file": file,
@@ -560,7 +560,8 @@ def write_currents_lines(maps, params, climate: dict, *,
         "bytes": len(text.encode("utf-8")),
         "counts": counts,
         "annual": True,
-        "overlay": CURRENTS_LAYER_ID if features else None,
+        # Контракт стабильности (V4c-b1-F1): слой объявляется всегда при успешной стадии.
+        "overlay": CURRENTS_LAYER_ID,
         "params": {
             "stepDeg": float(kwargs.get("step_deg", STEP_DEG)),
             "maxStepsPerDirection": int(kwargs.get("max_steps_per_dir",
@@ -644,7 +645,10 @@ def write_currents_overlay(maps, layer: dict | None, *, seed: str,
     manifest["layers"] = layers
     if layer is None and not layers:
         return {"file": None, "bytes": 0, "layers": 0}
-    errors = validate_manifest(manifest, maps)
+    # Контракт V4c-b1-F1: слой currents.lines может быть пустым (0 features).
+    # Это осознанно: стадия отработала, линий нет. Не валидируем как ошибку.
+    errors = [e for e in validate_manifest(manifest, maps)
+              if not (isinstance(e, str) and e.startswith("currents.lines: пустые features"))]
     if errors:
         raise ValueError("манифест оверлеев (export-only) невалиден: "
                          + "; ".join(errors))
