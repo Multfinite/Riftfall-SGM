@@ -378,6 +378,32 @@ def build_water_svg(seed: int, plates: list[Plate], field, width: float, height:
         width, height, f"Riftfall — water, {seed:#x}, {algorithm}", seed, algorithm
     )]
 
+    # Фон: изолинии рельефа без раскраски, чтобы реки читались по рельефу.
+    try:
+        low = min(min(row) for row in field[:ny])
+        high = max(max(row) for row in field[:ny])
+        levels = [low + (high - low) * k / 8.0 for k in range(1, 8)]
+        padded = ([[-1e9] * (nx + 1)]
+                  + [[-1e9] + list(field[j][:nx]) + [-1e9] for j in range(ny)]
+                  + [[-1e9] * (nx + 1)])
+        segs = vector.segments_for_levels(padded, nx + 2, ny + 2, levels)
+        step_x = width / nx
+        step_y = height / ny
+        for level in levels:
+            chains = vector.chain(segs.get(level, []))
+            d_parts = []
+            for points in chains:
+                if len(points) < 2:
+                    continue
+                coords = [((x - 1) * step_x, (y - 1) * step_y) for x, y in points]
+                d_parts.append("M " + " L ".join(f"{svgout.num(u)},{svgout.num(v)}"
+                                                 for u, v in coords))
+            if d_parts:
+                chunks.append(f'  <path d="{" ".join(d_parts)}" fill="none" '
+                              f'stroke="#9fb0c3" stroke-width="0.18" opacity="0.55"/>')
+    except Exception:
+        pass  # фон не обязателен - карта воды строится и без него
+
     # Водоёмы - точками: закрытые бассейны воды заливаются по точкам
     # (Спека Г §5.2), это каноническое представление.
     chunks.append(svgout.water_body("ocean", ocean_x, ocean_y, ocean_above))
@@ -425,7 +451,7 @@ def build_water_svg(seed: int, plates: list[Plate], field, width: float, height:
         # Рисуем с явным преувеличением (оно в атрибутах): 0.12 град у самой
         # малой реки до 1.1 град у самой крупной, по sqrt отношения ширин.
         real_half = width_m * deg_per_m / 2.0
-        half_deg = max(real_half, 0.12 + 1.0 * math.sqrt(max(width_m, 0.0) / max_w))
+        half_deg = max(real_half, 0.08 + 1.42 * math.sqrt(max(width_m, 0.0) / max_w))
         chunks.append(svgout.river_ribbon(analog, half_deg, width_m))
 
     chunks.append(svgout.footer())
