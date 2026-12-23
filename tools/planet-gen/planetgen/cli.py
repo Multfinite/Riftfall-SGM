@@ -305,7 +305,6 @@ def build_water_svg(seed: int, plates: list[Plate], field, width: float, height:
         min_area_km2=params.min_river_area_km2,
         width_coeff=params.river_width_coeff,
         depth_coeff=params.river_depth_coeff,
-        max_nodes=params.max_river_nodes,
     )
 
     chunks = [svgout.header(

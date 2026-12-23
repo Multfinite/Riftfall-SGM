@@ -34,7 +34,6 @@ DEPTH_COEFF = 0.05
 # около 4 400 км², поэтому порог задан в этих единицах, а не «на глаз»:
 # 60 000 км² примерно соответствует началу постоянного водотока.
 MIN_RIVER_AREA_KM2 = 60_000.0
-MAX_RIVER_NODES = 4000
 
 
 def _neighbours(i: int, j: int, nx: int, ny: int):
@@ -250,7 +249,7 @@ def flow_directions(field: list[list[float]], fill: list[list[float]], nx: int, 
 def trace_rivers(receiver, area, field, fill, nx: int, ny: int, cos_lat: list[float],
                  cell_area_km2: float, min_area_km2: float = MIN_RIVER_AREA_KM2,
                  width_coeff: float = WIDTH_COEFF, depth_coeff: float = DEPTH_COEFF,
-                 max_nodes: int = MAX_RIVER_NODES):
+                 ):
     """Цепочки рек: от истока до моря или озера.
 
     Река начинается там, где водосбор превысил порог, а выше по течению
@@ -280,8 +279,6 @@ def trace_rivers(receiver, area, field, fill, nx: int, ny: int, cos_lat: list[fl
             # целиком, а не обрубок до первого слияния.
             while True:
                 nodes.append((ci, cj))
-                if len(nodes) >= max_nodes:
-                    break
                 target = receiver[cj][ci]
                 if target < 0:
                     break

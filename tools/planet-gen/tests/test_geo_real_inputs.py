@@ -68,7 +68,7 @@ def make_inputs():
     receiver, area = hydro.flow_directions(field, fill, NX, NY, cos_lat)
     cell_area = 4.0 * math.pi * params.planet_radius_km ** 2 / (NX * NY)
     rivers = hydro.trace_rivers(receiver, area, field, fill, NX, NY, cos_lat,
-                                cell_area, min_area_km2=1.0, max_nodes=200)
+                                cell_area, min_area_km2=1.0)
     mask = [[0] * NX for _ in range(NY)]
     for lake in lakes:
         for ci, cj in lake["cells"]:

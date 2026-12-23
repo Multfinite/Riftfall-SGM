@@ -263,7 +263,6 @@ class PlanetParams:
     min_river_area_km2: float = 60_000.0
     river_width_coeff: float = 2.0
     river_depth_coeff: float = 0.05
-    max_river_nodes: int = 4000
     river_min_width_m: float = 8.0
     river_min_depth_m: float = 0.4
     river_depth_exponent: float = 0.6
@@ -518,7 +517,7 @@ class PlanetParams:
             raise ValueError("подбор уровня моря: полоса > 0 и хотя бы один проход")
         if self.planet_radius_km <= 0:
             raise ValueError("радиус планеты задаётся положительным")
-        if self.min_river_area_km2 <= 0 or self.max_river_nodes < 2:
+        if self.min_river_area_km2 <= 0:
             raise ValueError("порог реки > 0 и хотя бы две точки в русле")
         if self.lake_min_area_divisor < 1 or self.max_lakes < 0:
             raise ValueError("озёра: делитель ≥ 1 и число озёр неотрицательное")
@@ -785,8 +784,7 @@ class PlanetParams:
                 "minRiverAreaKm2": self.min_river_area_km2,
                 "widthCoeff": self.river_width_coeff,
                 "depthCoeff": self.river_depth_coeff,
-                "maxRiverNodes": self.max_river_nodes,
-                "minWidthM": self.river_min_width_m,
+                    "minWidthM": self.river_min_width_m,
                 "minDepthM": self.river_min_depth_m,
                 "depthExponent": self.river_depth_exponent,
                 "maxRivers": self.max_rivers,
