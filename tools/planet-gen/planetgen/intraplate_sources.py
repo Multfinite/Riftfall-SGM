@@ -92,6 +92,7 @@ _REGISTRY: tuple[tuple[str, str, str, str], ...] = (
     ("lithosphere.transitional_crust",          "polygon", "feat:transitional_crust",          "features"),
     ("lithosphere.passive_margin",              "polygon", "feat:passive_margin",              "features"),
     ("lithosphere.basin_id",                     "polygon", "feat:basin",                       "basin"),
+    ("lithosphere.craton_province_id",            "polygon", "feat:craton_province_id",           "features"),
 )
 
 _BASIN_LITOFORM = "Basin"

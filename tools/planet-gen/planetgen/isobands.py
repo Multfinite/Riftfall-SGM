@@ -23,6 +23,27 @@ from . import vector
 MOAT = -1.0e9
 
 
+def _smooth_ring(ring, passes: int = 2):
+    """Сгладить замкнутое кольцо пояса (Чайкин), не выходя за рамку карты.
+
+    Маршевые квадраты дают ступеньки по сетке; угол-срез превращает их в
+    плавную изолинию. Координаты зажимаются к [-180,180]x[-90,90], чтобы
+    кольцо не оторвалось от края карты.
+    """
+    if len(ring) < 4:
+        return ring
+    pts = ring[:-1] if ring[0] == ring[-1] else list(ring)
+    for _ in range(passes):
+        out = []
+        n = len(pts)
+        for k in range(n):
+            p0, p1 = pts[k], pts[(k + 1) % n]
+            out.append((p0[0] + (p1[0] - p0[0]) * 0.25, p0[1] + (p1[1] - p0[1]) * 0.25))
+            out.append((p0[0] + (p1[0] - p0[0]) * 0.75, p0[1] + (p1[1] - p0[1]) * 0.75))
+        pts = [(max(-180.0, min(180.0, x)), max(-90.0, min(90.0, y))) for x, y in out]
+    return pts + [pts[0]]
+
+
 def build_bands(field: list[list[float]], nx: int, ny: int, levels,
                 width: float = 360.0, height: float = 180.0,
                 tolerance_deg: float = 0.06, step: int = 2,
@@ -73,6 +94,7 @@ def build_bands(field: list[list[float]], nx: int, ny: int, levels,
                     (180.0, lat_top), (-180.0, lat_top),
                     (-180.0, -lat_top)]
             polygons = [[vector.densify_ring(base)]]
+        polygons = [[_smooth_ring(ring) for ring in poly] for poly in polygons]
         bands.append((low, high, polygons))
     return bands
 

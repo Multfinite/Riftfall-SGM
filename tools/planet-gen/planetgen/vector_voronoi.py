@@ -1572,7 +1572,7 @@ def build_vector_coverage(seeds_units, weights, width=360.0, height=180.0,
                          plate_count=None, points_range=(24, 160),
                          cap_radius_deg=6.0, polar_plates="random",
                          cap_min_plates=2, cap_crust=None):
-    """Построить контуры плит из векторного покрытия (planar power diagram + Chaikin).
+    """Построить контуры плит из векторного покрытия (planar power diagram).
 
     Контуры плит строятся из общих
     рёбер planar ``vector_voronoi`` (чистые полигоны, диагональные рёбра,
@@ -1580,7 +1580,7 @@ def build_vector_coverage(seeds_units, weights, width=360.0, height=180.0,
     (W = 2w·(180/π)², см. ``power_weights_from_sphere``),
     поэтому плиты с большим радиусом получают большие ячейки. Рёбра
     диагональные (не 90°) и сшиваются через ``vector.chain``; каждая ячейка
-    замыкается, затем Чайкин (2 итерации) скругляет углы.
+    замыкается без сглаживания, чтобы общие рёбра соседей совпадали точно.
 
     Параметры:
       seeds_units — список единичных векторов (x,y,z), по одному на плиту.
@@ -1627,53 +1627,13 @@ def build_vector_coverage(seeds_units, weights, width=360.0, height=180.0,
         ring = list(poly)
         if ring[0] != ring[-1]:
             ring.append(ring[0])
-        # Чайкин (2 итерации) для скругления углов.
-        if len(ring) >= 4:
-            closed = ring[0] == ring[-1]
-            pts = ring[:-1] if closed else list(ring)
-            for _pass in range(2):
-                new_pts = []
-                nn = len(pts)
-                for k in range(nn):
-                    p0 = pts[k]
-                    p1 = pts[(k + 1) % nn]
-                    q = (p0[0] + (p1[0] - p0[0]) * 0.25, p0[1] + (p1[1] - p0[1]) * 0.25)
-                    r = (p0[0] + (p1[0] - p0[0]) * 0.75, p0[1] + (p1[1] - p0[1]) * 0.75)
-                    new_pts.append(q)
-                    new_pts.append(r)
-                pts = new_pts
-            if closed:
-                pts.append(pts[0])
-            ring = pts
-        map_ring = [((lon + 180.0) % 360.0, 90.0 - lat) for lon, lat in ring]
-        # Разрезать по шву, чтобы куски не перелетали через карту.
-        pieces = []
-        cur = [map_ring[0]]
-        for a, b in zip(map_ring, map_ring[1:]):
-            dx = b[0] - a[0]
-            on_seam = (min(abs(a[0]), abs(a[0] - 360.0)) < 1e-6
-                       or min(abs(b[0]), abs(b[0] - 360.0)) < 1e-6)
-            if on_seam:
-                dx = 0.0
-            if dx > 180.0:
-                t = (0.0 - a[0]) / (b[0] - 360.0 - a[0])
-                y0 = a[1] + t * (b[1] - a[1])
-                cur.append((0.0, y0))
-                pieces.append(cur)
-                cur = [(360.0, y0)]
-            elif dx < -180.0:
-                t = (360.0 - a[0]) / (b[0] + 360.0 - a[0])
-                y0 = a[1] + t * (b[1] - a[1])
-                cur.append((360.0, y0))
-                pieces.append(cur)
-                cur = [(0.0, y0)]
-            cur.append(b)
-        pieces.append(cur)
-        good = []
-        for piece in pieces:
-            if len(piece) >= 3:
-                if piece[0] != piece[-1]:
-                    piece = piece + [piece[0]]
-                good.append(piece)
-        outlines.append(good)
+        # Без независимого сглаживания: контур = точное кольцо ячейки.
+        # Чайкин по каждому кольцу отдельно сдвигал общие рёбра по-разному
+        # и создавал щели/нахлёсты между соседними плитами.
+        # Как и у ячеек: без modulo и без разрыва по шву. Кольцо уже лежит в
+        # боксе, вершина lon=180 даёт x=360 (а не 0), поэтому скачков через
+        # карту нет; разрезание по шву только теряло куски (правый край пуст,
+        # соседи нахлёстывались).
+        map_ring = [(lon + 180.0, 90.0 - lat) for lon, lat in ring]
+        outlines.append([map_ring] if len(map_ring) >= 3 else [])
     return outlines

@@ -205,8 +205,13 @@ def river_path(nodes, width_m: float, depth_m: float, scale_x: float, scale_y: f
     if len(nodes) < 2:
         return ""
     coords = [(x * scale_x, y * scale_y) for x, y in nodes]
-    # Сглаживание Чайкина (2 итерации): убирает 90-градусные ступеньки
-    # маршрута по центрам клеток. Ширина/глубина интерполируются вместе.
+    # Сначала упростить лестничную цепочку центров клеток (снять мелкие
+    # ступеньки), затем сгладить: иначе Чайкин режет углы у каждой ступеньки
+    # и река остаётся прямоугольной.
+    from .vector import simplify as _simplify
+    if len(coords) > 2:
+        coords = _simplify(coords, max(scale_x, scale_y) * 1.5) or coords
+    # Сглаживание Чайкина (2 итерации).
     for _ in range(2):
         if len(coords) < 3:
             break
