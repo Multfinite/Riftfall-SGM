@@ -399,7 +399,11 @@ def build_water_svg(seed: int, plates: list[Plate], field, width: float, height:
                 base_fallback=False)
             polys = bands[0][2] if bands else []
             if polys:
-                chunks.append(svgout.water_polygon("lake", polys, "#2a6fae", max(depth, 0.1)))
+                # level_polygons отдаёт lon/lat - переводим в координаты карты.
+                map_polys = [[[(lon + 180.0, 90.0 - lat) for lon, lat in ring]
+                              for ring in poly] for poly in polys]
+                chunks.append(svgout.water_polygon("lake", map_polys, "#2a6fae",
+                                                   max(depth, 0.1)))
 
     # Реки - кубические Безье по узлам стока (кривая из данных, не лестница).
     shown = rivers[:params.max_rivers] if params.max_rivers > 0 else rivers
@@ -411,10 +415,15 @@ def build_water_svg(seed: int, plates: list[Plate], field, width: float, height:
         depth_m = max(params.river_min_depth_m,
                       params.river_depth_coeff * width_m ** params.river_depth_exponent)
         river_specs.append((chain, width_m, depth_m))
-    max_width = max((w for _c, w, _d in river_specs), default=1.0) or 1.0
+    widths = [w for _c, w, _d in river_specs] or [1.0]
+    min_width = min(widths)
+    max_width = max(widths)
+    log_span = math.log(max_width / max(min_width, 1e-9)) or 1.0
     for chain, width_m, depth_m in river_specs:
-        # Толщина линии - от ширины русла: крупные реки видны, малые тонкие.
-        stroke_px = 0.35 + 2.65 * math.sqrt(max(width_m, 0.0) / max_width)
+        # Толщина линии - от ширины русла (лог-шкала по фактическому диапазону):
+        # самая малая река 0.25 px, самая крупная 3.5 px, остальные между.
+        t = (math.log(max(width_m, 1e-9) / max(min_width, 1e-9)) / log_span)
+        stroke_px = 0.25 + 3.25 * max(0.0, min(1.0, t))
         # Аналоговая трасса: непрерывный спуск по градиенту поля высот.
         analog = _analog_streamline(field, chain, nx, ny)
         chunks.append(svgout.river_curve(analog, width_m, depth_m, width / nx, height / ny,
