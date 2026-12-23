@@ -56,10 +56,18 @@ def vector_result_to_cli_climate(vector_result, *, field, params, seed=0, rng_al
     u_month = np.repeat(u[np.newaxis, :, :], 12, axis=0)
     v_month = np.repeat(v[np.newaxis, :, :], 12, axis=0)
 
+    # build_weather_model requires moisture_out keys: precip_mm_year, cloudiness, w
+    # (see planetgen.climate.weather.build_weather_model). precip is annual mm/year
+    # projected from vector_result fields; cloudiness/w are adapter-level approximations.
+    moisture_out = {
+        "precip_mm_year": precip,
+        "cloudiness": np.zeros(shape, dtype=np.float64),
+        "w": np.maximum(precip / 50.0, 0.0).astype(np.float64),
+    }
     model = _weather.build_weather_model(
         lat, is_water,
-        {"t_sfc": temp, "t_month": t_month, "f_c": np.zeros(shape)},
-        {"cloudiness": np.zeros(shape), "w": np.maximum(precip / 50.0, 0.0)},
+        {"t_sfc": temp, "t_month": t_month, "f_c": np.zeros(shape, dtype=np.float64)},
+        moisture_out,
         seed,
         wind_month=(u_month, v_month),
         period_seconds=float(getattr(params, "rotation_period_seconds", 86400.0)),

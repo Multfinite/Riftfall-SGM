@@ -494,7 +494,7 @@ def _build_inputs_digest(*, seed: int, width: float, height: float, algorithm: s
                          mesh_refine_levels: int | None = None,
                          mesh_refine_threshold: float | None = None,
                          mesh_steps: dict | None = None,
-                         climate_engine: str = "mesh") -> str:
+                         climate_engine: str = "vector") -> str:
     payload = {
         "seed": int(seed), "width": float(width), "height": float(height),
         "rng": str(algorithm), "params": params.to_dict(),
@@ -631,7 +631,9 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
         mesh_mode = "grid"
     elif engine == "mesh":
         mesh_mode = "polygon"
-    # vector engine ignores mesh_mode for computation but keeps metadata
+    # vector engine ignores mesh_mode for computation; keep report honest (no fake polygon default)
+    if engine == "vector":
+        mesh_mode = None
     climate_engine_resolved = engine
     # Сетка нужна и при возобновлении из контрольной точки (ветка артефактов пропускается).
     nx, ny = params.grid
@@ -1119,6 +1121,9 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
                         pass
             if climate_engine_resolved == "vector":
                 from .vector_regions.vector_cli import run_pipeline_vector_cli
+                # Vector pipeline owns physics; reference-only CLI controls not applicable:
+                # lakes/reporter/checkpoint/checkpoint_path/inputs_digest/checkpoint_every/
+                # on_layer_ready are mesh/grid-pipeline concerns and are intentionally not passed.
                 climate = run_pipeline_vector_cli(
                     seed=seed, field=field, params=params, rng_algorithm=algorithm,
                     sea_level=0.0,
@@ -1186,13 +1191,16 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
         # climate["orbit"]/climate["ice"] (без пересчёта; старые кэши — null+причина).
         fill_orbit_ice_report(report, climate_outputs, params)
         # V4b-3b ownership switch: record resolved climate engine/mode.
+        default_applied = (climate_engine is None and climate_mesh is None)
         report["climateEngine"] = {
             "engine": climate_engine_resolved,
             "meshMode": mesh_mode,
-            "default": "vector",
+            "default": "vector" if default_applied else climate_engine_resolved,
+            "defaultApplied": default_applied,
             "legacyClimateMeshFlag": str(climate_mesh) if climate_mesh is not None else None,
             "note": ("vector is default (D1/V4). mesh/grid are reference/debug; "
-                     "vector CLI artifacts are nearest-domain-centroid projections (NOT-COMPARABLE)."),
+                     "vector CLI artifacts are nearest-domain-centroid projections (NOT-COMPARABLE). "
+                     "meshMode is only meaningful for reference mesh/grid engines."),
         }
         if climate.get("mesh_mode") == "polygon":
             _md = climate["diagnostics"].get("mesh", {})
