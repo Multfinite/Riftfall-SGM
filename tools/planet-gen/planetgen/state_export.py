@@ -21,6 +21,7 @@ GEO_TIME_UNITS = "s"
 GEO_TIME_DTYPE = "uint64"
 GEO_TIME_ZERO = 0
 GEO_RECORD_SCHEMA = "planet.geology/record/1"
+VECTOR_FEATURE_SCHEMA = "planet.geology/vector-feature/1"
 
 # [Г] Перевод псевдовозраста `Plate.age` (0..1, plates.py) в uint64-секунды
 # геооси. 1 Ga = 1e9 лет × 365,25 сут/год × 86400 с/сут = 31_557_600_000_000_000 с.
@@ -471,14 +472,52 @@ def _hydro_geo_inputs(*, lakes: Any, rivers: Any, mask: Any,
             outlet = {"type": "lake", "id": int(lake_id[ej, ei])}
         else:
             outlet = {"type": "inland", "id": 0}
+        # Векторная геометрия реки: LineString в lon/lat по центрам клеток.
+        coords = [[round((ci + 0.5) * 360.0 / nx - 180.0, 6),
+                   round(90.0 - (cj + 0.5) * 180.0 / ny, 6)] for ci, cj in nodes]
         river_network.append({
             "recordId": f"river:{number + 1}", "recordSchema": GEO_RECORD_SCHEMA,
             "type": "river", "nodes": [[ci, cj] for ci, cj in nodes],
+            "geometry": {"type": "LineString", "coordinates": coords},
+            "nodeWidthsM": [round(width, 3)] * len(nodes),
+            "nodeDepthsM": [round(depth, 3)] * len(nodes),
             "catchmentAreaKm2": round(catchment, 3),
             "widthM": round(width, 3), "depthM": round(depth, 3),
             "outlet": outlet, "proxy": True, "source": "generated",
             "producer": "hydrosphere.rivers@0.1.0",
         })
+
+    # Векторные полигоны озёр из клеток (изолинии по маске озера, сглаженные).
+    from . import isobands as _isob
+    lake_records: list[dict] = []
+    for number, lake in enumerate(lake_list[:253]):
+        lake_cells = {(int(ci), int(cj)) for ci, cj in (lake.get("cells") or [])
+                      if 0 <= int(ci) < nx and 0 <= int(cj) < ny}
+        if not lake_cells:
+            continue
+        lake_mask = [[1.0 if (min(i, nx - 1), min(j, ny - 1)) in lake_cells else 0.0
+                      for i in range(nx + 1)] for j in range(ny + 1)]
+        bands = _isob.build_bands(lake_mask, nx, ny, [0.5, 1.5], 360.0, 180.0,
+                                  tolerance_deg=0.1, blur_passes=1)
+        polys = bands[0][2] if bands else []
+        for poly in polys:
+            for ring in poly[:1]:
+                if len(ring) < 4:
+                    continue
+                level = max(0.0, float(lake.get("level", 0.0) or 0.0))
+                bottom = float(lake.get("bottom", 0.0) or 0.0)
+                lake_records.append({
+                    "recordId": f"lake:{number + 1}", "recordSchema": VECTOR_FEATURE_SCHEMA,
+                    "type": "lithosphere_feature", "featureType": "Polygon",
+                    "geometry": {"type": "Polygon", "coordinates": [ring]},
+                    "properties": {
+                        "litoform": "Lake", "lakeId": number + 1,
+                        "levelM": round(level, 3),
+                        "depthM": round(max(0.0, level - bottom), 3),
+                        "areaCells": len(lake_cells),
+                    },
+                    "source": "generated", "producer": "hydrosphere.lakes@0.1.0",
+                })
 
     result.update({
         "basin_id": basin_id, "basin_type": basin_type,
@@ -487,6 +526,7 @@ def _hydro_geo_inputs(*, lakes: Any, rivers: Any, mask: Any,
         "river_mask": river_mask, "river_width_m": river_width,
         "river_depth_m": river_depth, "river_discharge_m3s": discharge,
         "river_network": river_network,
+        "lakes_table": lake_records,
     })
     return result
 
@@ -873,6 +913,7 @@ def build_geology_scaffold(*, ny: int, nx: int, water: Any = None,
             "proxy": True, "source": "generated", "producer": "lithosphere.plates@0.1.0",
         }]
     river_network = real.get("river_network", [])
+    lakes_table = real.get("lakes_table", [])
     features = _lithosphere_features(ny, nx, real, water)
 
     # V1/V3/C2a (vector-first + offline ETL): векторные представления для хранения
@@ -1006,13 +1047,20 @@ def build_geology_scaffold(*, ny: int, nx: int, water: Any = None,
                 cache="derived-regenerable", derivedFrom="lithosphere.vector_features"),
             "hydrosphere.river_mask": _geo_field(
                 kind="mask", units="code", data=g("river_mask", u8_zero), tier="must",
-                producer="hydrosphere.rivers@0.1.0", legend={"0": "no river", "1": "river"}),
+                producer="hydrosphere.rivers@0.2.0", legend={"0": "no river", "1": "river"},
+                cache="derived-regenerable", derivedFrom="hydrosphere.river_network"),
             "hydrosphere.river_width_m": _geo_field(
                 kind="scalar", units="m", data=g("river_width_m", f32_zero), tier="must",
-                producer="hydrosphere.rivers@0.1.0"),
+                producer="hydrosphere.rivers@0.2.0",
+                cache="derived-regenerable", derivedFrom="hydrosphere.river_network"),
             "hydrosphere.lake_id": _geo_field(
                 kind="mask", units="code", data=g("lake_id", u8_zero), tier="must",
-                producer="hydrosphere.rivers@0.1.0", legend={"0": "no lake"}),
+                producer="hydrosphere.lakes@0.2.0", legend={"0": "no lake"},
+                cache="derived-regenerable", derivedFrom="hydrosphere.lakes"),
+            "hydrosphere.lakes": _geo_field(
+                kind="table", units="1", data=lakes_table, tier="must", proxy=False,
+                producer="hydrosphere.lakes@0.1.0",
+                recordSchema=VECTOR_FEATURE_SCHEMA, appendOnly=False),
             "hydrosphere.river_network": _geo_field(
                 kind="table", units="1", data=river_network, tier="must", proxy=False,
                 producer="hydrosphere.rivers@0.1.0",
@@ -1051,13 +1099,16 @@ def build_geology_scaffold(*, ny: int, nx: int, water: Any = None,
                 producer="energy.heat_flow@0.1.0"),
             "hydrosphere.lake_level_m": _geo_field(
                 kind="scalar", units="m", data=g("lake_level_m", f32_zero), tier="must",
-                producer="hydrosphere.rivers@0.1.0", proxy=False),
+                producer="hydrosphere.lakes@0.2.0", proxy=False,
+                cache="derived-regenerable", derivedFrom="hydrosphere.lakes"),
             "hydrosphere.river_discharge_m3s": _geo_field(
                 kind="scalar", units="m3/s", data=g("river_discharge_m3s", f32_zero), tier="should",
-                producer="hydrosphere.rivers@0.1.0"),
+                producer="hydrosphere.rivers@0.2.0",
+                cache="derived-regenerable", derivedFrom="hydrosphere.river_network"),
             "hydrosphere.river_depth_m": _geo_field(
                 kind="scalar", units="m", data=g("river_depth_m", f32_zero), tier="should",
-                producer="hydrosphere.rivers@0.1.0"),
+                producer="hydrosphere.rivers@0.2.0",
+                cache="derived-regenerable", derivedFrom="hydrosphere.river_network"),
         },
         "diagnostic": {
             "lithosphere.boundary_type": _geo_field(

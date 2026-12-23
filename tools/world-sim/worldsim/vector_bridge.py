@@ -72,6 +72,8 @@ BOUNDARY_SPEED_MM_YR = {
 VECTOR_FEATURE_FIELDS = (
     "lithosphere.vector_features",
     "lithosphere.plate_outlines",
+    "hydrosphere.river_network",
+    "hydrosphere.lakes",
 )
 
 DERIVED_FIELDS = (
@@ -182,7 +184,9 @@ def derive_vector_diagnostic_grids(
     ``{"status": "no-vector-input"}`` when there is nothing to derive.
     """
     arcs = _collect_arcs(state)
-    if not arcs:
+    has_hydro = bool(_table_data(state, "hydrosphere.river_network")
+                     or _table_data(state, "hydrosphere.lakes"))
+    if not arcs and not has_hydro:
         return {"status": "no-vector-input"}
 
     digest = _vector_digest(state)
@@ -233,6 +237,87 @@ def derive_vector_diagnostic_grids(
         for v in row:
             if v:
                 cells_by_code[v] = cells_by_code.get(v, 0) + 1
+
+    # ── гидросфера: векторные таблицы -> сетки (тот же однонаправленный кэш) ──
+    hydro_rivers = _table_data(state, "hydrosphere.river_network")
+    hydro_lakes = _table_data(state, "hydrosphere.lakes")
+    if hydro_rivers or hydro_lakes:
+        static_layer = state.setdefault("layers", {}).setdefault("static", {})
+        initial_layer = state.setdefault("layers", {}).setdefault("initial", {})
+
+        def _ring_contains(lon, lat, ring):
+            inside = False
+            j = len(ring) - 1
+            for k in range(len(ring)):
+                xi, yi = ring[k][0], ring[k][1]
+                xj, yj = ring[j][0], ring[j][1]
+                if (yi > lat) != (yj > lat):
+                    xc = (xj - xi) * (lat - yi) / (yj - yi) + xi
+                    if lon < xc:
+                        inside = not inside
+                j = k
+            return inside
+
+        lake_id_grid = [[0] * nx for _ in range(ny)]
+        lake_level_grid = [[0.0] * nx for _ in range(ny)]
+        for rec in hydro_lakes:
+            if not isinstance(rec, dict):
+                continue
+            props = rec.get("properties") or {}
+            lid = int(props.get("lakeId", 0) or 0)
+            level = float(props.get("levelM", 0.0) or 0.0)
+            geom = rec.get("geometry") or {}
+            gtype = geom.get("type")
+            coords = geom.get("coordinates") or []
+            polys = coords if gtype == "MultiPolygon" else ([coords] if gtype == "Polygon" else [])
+            for poly in polys:
+                if not poly:
+                    continue
+                outer = poly[0]
+                for j in range(ny):
+                    lat = 90.0 - (j + 0.5) * 180.0 / ny
+                    for i in range(nx):
+                        lon = (i + 0.5) * 360.0 / nx - 180.0
+                        if _ring_contains(lon, lat, outer):
+                            lake_id_grid[j][i] = lid
+                            lake_level_grid[j][i] = level
+
+        river_mask_grid = [[0] * nx for _ in range(ny)]
+        river_width_grid = [[0.0] * nx for _ in range(ny)]
+        river_depth_grid = [[0.0] * nx for _ in range(ny)]
+        river_flow_grid = [[0.0] * nx for _ in range(ny)]
+        for rec in hydro_rivers:
+            if not isinstance(rec, dict):
+                continue
+            geom = rec.get("geometry") or {}
+            if geom.get("type") != "LineString":
+                continue
+            line = geom.get("coordinates") or []
+            width = float(rec.get("widthM", 0.0) or 0.0)
+            depth = float(rec.get("depthM", 0.0) or 0.0)
+            flow = width * depth * 1.0
+            for a, b in zip(line, line[1:]):
+                for j, i in _walk_cells(a, b, ny, nx):
+                    river_mask_grid[j][i] = 1
+                    river_width_grid[j][i] = max(river_width_grid[j][i], width)
+                    river_depth_grid[j][i] = max(river_depth_grid[j][i], depth)
+                    river_flow_grid[j][i] = max(river_flow_grid[j][i], flow)
+
+        hydro_meta = {
+            "kind": "cell", "layout": "cell", "proxy": True, "source": "derived",
+            "derivedFrom": ["hydrosphere.river_network", "hydrosphere.lakes"],
+            "derivedFromDigest": digest,
+            "cache": "derived-regenerable",
+            "producer": "worldsim.vector_bridge@0.1.0",
+        }
+        static_layer["hydrosphere.river_mask"] = {"units": "code", "data": river_mask_grid,
+                                                  "legend": {"0": "no river", "1": "river"},
+                                                  **hydro_meta}
+        static_layer["hydrosphere.river_width_m"] = {"units": "m", "data": river_width_grid, **hydro_meta}
+        static_layer["hydrosphere.lake_id"] = {"units": "code", "data": lake_id_grid, **hydro_meta}
+        initial_layer["hydrosphere.lake_level_m"] = {"units": "m", "data": lake_level_grid, **hydro_meta}
+        initial_layer["hydrosphere.river_depth_m"] = {"units": "m", "data": river_depth_grid, **hydro_meta}
+        initial_layer["hydrosphere.river_discharge_m3s"] = {"units": "m3/s", "data": river_flow_grid, **hydro_meta}
 
     meta = {
         "kind": "cell", "layout": "cell", "proxy": True,

@@ -69,6 +69,39 @@ def test_cache_regenerated_after_reload():
     return 0
 
 
+def test_hydro_vector_tables_derive_grids():
+    st = _state()
+    st["layers"]["static"]["hydrosphere.river_network"] = {
+        "kind": "table", "units": "1", "data": [{
+            "recordId": "river:1", "type": "river",
+            "geometry": {"type": "LineString",
+                         "coordinates": [[-60.0, 0.0], [60.0, 0.0]]},
+            "widthM": 120.0, "depthM": 3.0,
+        }],
+    }
+    st["layers"]["static"]["hydrosphere.lakes"] = {
+        "kind": "table", "units": "1", "data": [{
+            "recordId": "lake:1", "properties": {"lakeId": 3, "levelM": 250.0},
+            "geometry": {"type": "Polygon", "coordinates": [[
+                [-20.0, -10.0], [20.0, -10.0], [20.0, 10.0], [-20.0, 10.0], [-20.0, -10.0],
+            ]]},
+        }],
+    }
+    rep = derive_vector_diagnostic_grids(st)
+    assert rep["status"] == "derived", rep
+    static = st["layers"]["static"]
+    initial = st["layers"]["initial"]
+    assert "hydrosphere.river_mask" in static
+    assert any(v for row in static["hydrosphere.river_mask"]["data"] for v in row)
+    assert static["hydrosphere.river_mask"]["cache"] == "derived-regenerable"
+    lake = static["hydrosphere.lake_id"]["data"]
+    assert any(v == 3 for row in lake for v in row), "озеро залито по полигону"
+    assert "hydrosphere.lake_level_m" in initial
+    assert any(v == 250.0 for row in initial["hydrosphere.lake_level_m"]["data"] for v in row)
+    assert any(v for row in initial["hydrosphere.river_discharge_m3s"]["data"] for v in row)
+    return 0
+
+
 def test_cache_not_persisted():
     from worldsim.state import save_state, load_state, strip_derived_cache
     from worldsim.delta import make_state_delta
@@ -156,6 +189,7 @@ def main() -> int:
 
     failures += check("производный кэш не персистится", test_cache_not_persisted() == 0)
     failures += check("кэш регенерируется после перезагрузки", test_cache_regenerated_after_reload() == 0)
+    failures += check("гидро-таблицы выводят сетки", test_hydro_vector_tables_derive_grids() == 0)
 
     print(f"\n{'всё прошло' if failures == 0 else f'провалов {failures}'}")
     return 0 if failures == 0 else 1
