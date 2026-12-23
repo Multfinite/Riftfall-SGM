@@ -70,3 +70,7 @@ from . import domain_ocean as _do
 __all__ = __all__ + [n for n in getattr(_do, "__all__", []) if n not in __all__]
 from . import vector_export as _ve
 __all__ = __all__ + [n for n in getattr(_ve, "__all__", []) if n not in __all__]
+
+from . import vector_pipeline
+from .vector_pipeline import run_pipeline_vector, STAGE_MAP as VECTOR_PIPELINE_STAGE_MAP
+__all__ = __all__ + ["vector_pipeline", "run_pipeline_vector", "VECTOR_PIPELINE_STAGE_MAP"]
