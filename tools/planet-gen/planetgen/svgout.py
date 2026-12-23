@@ -326,8 +326,8 @@ def river_ribbon(points, half_width: float, width_m: float,
         ring.append(ring[0])
     pts = " ".join(f"{num(x)},{num(y)}" for x, y in ring)
     return (f'{indent}<polygon data-class="river" data-flow="to-end" '
-            f'data-width-m="{num(width_m)}" fill="#3f8fc4" opacity="0.85" '
-            f'stroke="#2a6f9e" stroke-width="0.15" points="{pts}"/>')
+            f'data-width-m="{num(width_m)}" fill="#1d6fb8" opacity="1.0" '
+            f'stroke="#0b3d66" stroke-width="0.2" points="{pts}"/>')
 
 
 def water_body(kind: str, cx: float, cy: float, height_above_ground_m: float,

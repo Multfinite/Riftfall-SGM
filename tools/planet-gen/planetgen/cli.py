@@ -246,6 +246,26 @@ def build_relief_svg(seed: int, plates: list[Plate], field, width: float, height
             group = svgout.band_polygons_group(band_low, band_high, polygons)
             if group:
                 chunks.append(group)
+        # Береговая линия (уровень моря): по ней видно, где кончается вода.
+        try:
+            padded = ([[-1e9] * (nx + 2)]
+                      + [[-1e9] + list(field[j][:nx]) + [-1e9] for j in range(ny)]
+                      + [[-1e9] * (nx + 2)])
+            coast_segs = vector.segments_for_levels(padded, nx + 1, ny + 1, [0.0])
+            step_x = width / nx
+            step_y = height / ny
+            d_parts = []
+            for points in vector.chain(coast_segs.get(0.0, [])):
+                if len(points) < 2:
+                    continue
+                coords = [((x - 1) * step_x, (y - 1) * step_y) for x, y in points]
+                d_parts.append("M " + " L ".join(f"{svgout.num(u)},{svgout.num(v)}"
+                                                 for u, v in coords))
+            if d_parts:
+                chunks.append(f'  <path d="{" ".join(d_parts)}" fill="none" '
+                              f'stroke="#0b3d66" stroke-width="0.3" opacity="0.9"/>')
+        except Exception:
+            pass
     chunks.append(svgout.footer())
 
     info = {
@@ -383,9 +403,9 @@ def build_water_svg(seed: int, plates: list[Plate], field, width: float, height:
         low = min(min(row) for row in field[:ny])
         high = max(max(row) for row in field[:ny])
         levels = [low + (high - low) * k / 8.0 for k in range(1, 8)]
-        padded = ([[-1e9] * (nx + 1)]
+        padded = ([[-1e9] * (nx + 2)]
                   + [[-1e9] + list(field[j][:nx]) + [-1e9] for j in range(ny)]
-                  + [[-1e9] * (nx + 1)])
+                  + [[-1e9] * (nx + 2)])
         # padded: (ny+2) x (nx+2) узлов -> число клеток nx+1, ny+1
         segs = vector.segments_for_levels(padded, nx + 1, ny + 1, levels)
         step_x = width / nx
@@ -401,7 +421,20 @@ def build_water_svg(seed: int, plates: list[Plate], field, width: float, height:
                                                  for u, v in coords))
             if d_parts:
                 chunks.append(f'  <path d="{" ".join(d_parts)}" fill="none" '
-                              f'stroke="#9fb0c3" stroke-width="0.18" opacity="0.55"/>')
+                              f'stroke="#9fb0c3" stroke-width="0.18" opacity="0.35"/>')
+        # Береговая линия (уровень моря) - отдельно и заметно: по ней видно,
+        # откуда начинается земля.
+        coast_segs = vector.segments_for_levels(padded, nx + 1, ny + 1, [0.0])
+        d_parts = []
+        for points in vector.chain(coast_segs.get(0.0, [])):
+            if len(points) < 2:
+                continue
+            coords = [((x - 1) * step_x, (y - 1) * step_y) for x, y in points]
+            d_parts.append("M " + " L ".join(f"{svgout.num(u)},{svgout.num(v)}"
+                                             for u, v in coords))
+        if d_parts:
+            chunks.append(f'  <path d="{" ".join(d_parts)}" fill="none" '
+                          f'stroke="#0b3d66" stroke-width="0.45" opacity="0.9"/>')
     except Exception:
         pass  # фон не обязателен - карта воды строится и без него
 
@@ -452,7 +485,7 @@ def build_water_svg(seed: int, plates: list[Plate], field, width: float, height:
         # Рисуем с явным преувеличением (оно в атрибутах): 0.12 град у самой
         # малой реки до 1.1 град у самой крупной, по sqrt отношения ширин.
         real_half = width_m * deg_per_m / 2.0
-        half_deg = max(real_half, 0.08 + 1.42 * math.sqrt(max(width_m, 0.0) / max_w))
+        half_deg = max(real_half, 0.14 + 1.6 * math.sqrt(max(width_m, 0.0) / max_w))
         chunks.append(svgout.river_ribbon(analog, half_deg, width_m))
 
     chunks.append(svgout.footer())
