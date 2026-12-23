@@ -62,13 +62,21 @@ def _smooth_ring(ring, passes: int = 2):
     if len(ring) < 4:
         return ring
     pts = ring[:-1] if ring[0] == ring[-1] else list(ring)
+
+    def on_frame(pt):
+        return (abs(abs(pt[0]) - 180.0) < 1e-9 or abs(abs(pt[1]) - 90.0) < 1e-9)
+
     for _ in range(passes):
         out = []
         n = len(pts)
         for k in range(n):
             p0, p1 = pts[k], pts[(k + 1) % n]
-            out.append((p0[0] + (p1[0] - p0[0]) * 0.25, p0[1] + (p1[1] - p0[1]) * 0.25))
-            out.append((p0[0] + (p1[0] - p0[0]) * 0.75, p0[1] + (p1[1] - p0[1]) * 0.75))
+            q = (p0[0] + (p1[0] - p0[0]) * 0.25, p0[1] + (p1[1] - p0[1]) * 0.25)
+            r = (p0[0] + (p1[0] - p0[0]) * 0.75, p0[1] + (p1[1] - p0[1]) * 0.75)
+            # Точки на рамке карты не сдвигаем: иначе нижний пояс терял
+            # площадь по углам и переставал покрывать карту.
+            out.append(p0 if on_frame(p0) else q)
+            out.append(p1 if on_frame(p1) else r)
         pts = [(max(-180.0, min(180.0, x)), max(-90.0, min(90.0, y))) for x, y in out]
     return pts + [pts[0]]
 

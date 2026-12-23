@@ -315,8 +315,11 @@ def _band_paths(values, levels, color_fn):
 
 
 def _text(x, y, content, size=12, weight="normal", anchor="start", extra=""):
+    # fill по умолчанию - только если вызывающий не передал свой (иначе в
+    # одном теге оказывались два атрибута fill и SVG не парсился).
+    fill = "" if "fill=" in extra else 'fill="#20262e" '
     return (f'<text x="{x}" y="{y}" font-size="{size}" font-weight="{weight}" '
-            f'text-anchor="{anchor}" fill="#20262e" {extra}>{_esc(content)}</text>')
+            f'text-anchor="{anchor}" {fill}{extra}>{_esc(content)}</text>')
 
 
 def _esc(text):

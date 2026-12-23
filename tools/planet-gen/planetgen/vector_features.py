@@ -410,7 +410,9 @@ def derive_boundaries_from_outlines(outlines: dict, classify, *,
         j = max(0, min(nb_y - 1, int(math.floor((lat + 90.0) / cell_deg))))
         return i, j
 
-    # 1) индекс всех коротких (реальных граничных) сегментов колец
+    # 1) индекс всех сегментов площадок по бакетам. Длинные рёбра (после
+    # перехода на точные кольца их стало много) режутся на куски <= 10 град:
+    # пропускать их нельзя - именно на них лежат общие границы соседей.
     for pid, rings in (outlines or {}).items():
         for ring in rings or []:
             for k in range(len(ring) - 1):
@@ -420,13 +422,19 @@ def derive_boundaries_from_outlines(outlines: dict, classify, *,
                 dlon = wrap_dx(float(b[0]) - float(a[0]))
                 dlat = float(b[1]) - float(a[1])
                 cl = math.cos(math.radians(max(-89.0, min(89.0, 0.5 * (a[1] + b[1])))))
-                if math.hypot(dlon * max(cl, 1e-6), dlat) > 15.0:
-                    continue  # длинный прыжок через шов/полюс — артефакт замыкания кольца
-                si = len(segments)
-                segments.append((int(pid), (float(a[0]), float(a[1])),
-                                 (float(b[0]), float(b[1]))))
-                bi, bj = bucket_of(float(a[0]), float(a[1]))
-                buckets.setdefault((bi, bj), []).append(si)
+                span = math.hypot(dlon * max(cl, 1e-6), dlat)
+                pieces = max(1, int(math.ceil(span / 10.0)))
+                for q in range(pieces):
+                    t0 = q / pieces
+                    t1 = (q + 1) / pieces
+                    pa = (float(a[0]) + t0 * (float(b[0]) - float(a[0])),
+                          float(a[1]) + t0 * (float(b[1]) - float(a[1])))
+                    pb = (float(a[0]) + t1 * (float(b[0]) - float(a[0])),
+                          float(a[1]) + t1 * (float(b[1]) - float(a[1])))
+                    si = len(segments)
+                    segments.append((int(pid), pa, pb))
+                    bi, bj = bucket_of(pa[0], pa[1])
+                    buckets.setdefault((bi, bj), []).append(si)
 
     def local_point_segment_dist(lon0: float, lat0: float, a, b) -> float:
         cl = math.cos(math.radians(max(-89.9, min(89.9, lat0)))) or 1e-6
@@ -478,17 +486,23 @@ def derive_boundaries_from_outlines(outlines: dict, classify, *,
                             parts_by_lito.setdefault(run_lito, []).append(part)
                 coords = []
 
+            # Ребро длиннее 10 град режется на куски: точные кольца имеют
+            # длинные рёбра, и именно на них лежат общие границы соседей.
+            walk = [ring[0]]
             for k in range(len(ring) - 1):
                 a, b = ring[k], ring[k + 1]
-                if not a or not b or len(a) < 2 or len(b) < 2:
-                    continue
                 dlon = wrap_dx(float(b[0]) - float(a[0]))
                 dlat = float(b[1]) - float(a[1])
                 cl = math.cos(math.radians(max(-89.0, min(89.0, 0.5 * (a[1] + b[1])))))
-                if math.hypot(dlon * max(cl, 1e-6), dlat) > 15.0:
-                    flush()
-                    run_lito = run_q = None
-                    continue
+                span = math.hypot(dlon * max(cl, 1e-6), dlat)
+                pieces = max(1, int(math.ceil(span / 10.0)))
+                for q_i in range(1, pieces + 1):
+                    t = q_i / pieces
+                    walk.append((float(a[0]) + t * (float(b[0]) - float(a[0])),
+                                 float(a[1]) + t * (float(b[1]) - float(a[1]))))
+            for k in range(len(walk) - 1):
+                a, b = walk[k], walk[k + 1]
+                dlon = wrap_dx(float(b[0]) - float(a[0]))
                 mlon = a[0] + 0.5 * dlon
                 if mlon > 180.0:
                     mlon -= 360.0

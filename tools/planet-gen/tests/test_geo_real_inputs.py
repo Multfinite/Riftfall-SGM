@@ -137,7 +137,7 @@ def main() -> int:
             litoforms.add((r.get("properties") or {}).get("litoform"))
             geom_types.add((r.get("geometry") or {}).get("type"))
     motion = {"MidOceanRidge", "ContinentalRift", "SubductionZone",
-              "Transform", "FractureZone", "Suture", "IslandArc"}
+              "Transform", "FractureZone", "Suture"}
     check("vector_features: межплитные дуги присутствуют",
           len(litoforms & motion) >= 2, "litoforms=%s" % sorted(litoforms))
     motion_geoms = {(r.get("geometry") or {}).get("type") for r in vf_table
