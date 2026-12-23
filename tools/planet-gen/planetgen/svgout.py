@@ -231,6 +231,55 @@ def river_path(nodes, width_m: float, depth_m: float, scale_x: float, scale_y: f
     )
 
 
+def river_curve(nodes, width_m: float, depth_m: float, scale_x: float,
+                scale_y: float, indent: str = "  ") -> str:
+    """Река гладкой кривой: Catmull-Rom по узлам стока -> кубические Безье.
+
+    Геометрия строится из данных (узлов стока), а не сглаживается после:
+    каждый сегмент - настоящая кривая ``C`` с контрольными точками.
+    """
+    if len(nodes) < 2:
+        return ""
+    pts = [(x * scale_x, y * scale_y) for x, y in nodes]
+    if len(pts) == 2:
+        d = f"M {num(pts[0][0])},{num(pts[0][1])} L {num(pts[1][0])},{num(pts[1][1])}"
+    else:
+        ext = [pts[0]] + list(pts) + [pts[-1]]
+        parts = [f"M {num(pts[0][0])},{num(pts[0][1])}"]
+        for k in range(1, len(ext) - 2):
+            p0, p1, p2, p3 = ext[k - 1], ext[k], ext[k + 1], ext[k + 2]
+            c1 = (p1[0] + (p2[0] - p0[0]) / 6.0, p1[1] + (p2[1] - p0[1]) / 6.0)
+            c2 = (p2[0] - (p3[0] - p1[0]) / 6.0, p2[1] - (p3[1] - p1[1]) / 6.0)
+            parts.append(f"C {num(c1[0])},{num(c1[1])} {num(c2[0])},{num(c2[1])} "
+                         f"{num(p2[0])},{num(p2[1])}")
+        d = " ".join(parts)
+    count = d.count("C") + 1
+    widths = ",".join(num(width_m) for _ in range(count))
+    depths = ",".join(num(depth_m) for _ in range(count))
+    return (
+        f'{indent}<path data-class="river" data-flow="to-end" '
+        f'data-width-m="{widths}" data-depth-m="{depths}" '
+        f'stroke="#3f8fc4" stroke-width="1.1" fill="none" stroke-linecap="round" d="{d}"/>'
+    )
+
+
+def water_polygon(kind: str, polygons, color: str,
+                  height_above_ground_m: float = 0.0, indent: str = "  ") -> str:
+    """Водоём полигоном (океан/озеро): настоящая площадь, не точка."""
+    parts = [
+        indent + '<g data-class="water-body" data-kind="' + kind + '" '
+        'data-height-above-ground-m="' + num(height_above_ground_m) + '">'
+    ]
+    for poly in polygons:
+        for k, ring in enumerate(poly):
+            pts = " ".join(num(x) + "," + num(y) for x, y in ring)
+            fill = color if k == 0 else "#0b0e12"
+            parts.append(indent + '  <polygon points="' + pts + '" fill="' + fill + '" '
+                         'fill-rule="evenodd" opacity="0.85"/>')
+    parts.append(indent + "</g>")
+    return "\n".join(parts)
+
+
 def water_body(kind: str, cx: float, cy: float, height_above_ground_m: float,
                indent: str = "  ") -> str:
     """Водоём: точка и высота над землёй в ней (Спека Г §5.2)."""

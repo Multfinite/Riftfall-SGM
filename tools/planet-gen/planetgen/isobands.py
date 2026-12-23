@@ -23,6 +23,35 @@ from . import vector
 MOAT = -1.0e9
 
 
+def _blur_field(field, passes: int = 2):
+    """Box-blur поля высот (3x3) перед контурированием.
+
+    Маршевые квадраты по резкой сетке дают мелкие ступеньки на каждой
+    клетке; сглаживание самого поля убирает их в ГЕОМЕТРИИ изолиний
+    (координаты точек), а не постфактум в рендере.
+    """
+    if not field or passes <= 0:
+        return field
+    ny = len(field)
+    nx = len(field[0])
+    cur = [list(row) for row in field]
+    for _ in range(passes):
+        nxt = [[0.0] * nx for _ in range(ny)]
+        for j in range(ny):
+            jm = max(0, j - 1)
+            jp = min(ny - 1, j + 1)
+            for i in range(nx):
+                im = max(0, i - 1)
+                ip = min(nx - 1, i + 1)
+                total = 0.0
+                for jj in (jm, j, jp):
+                    row = cur[jj]
+                    total += row[im] + row[i] + row[ip]
+                nxt[j][i] = total / 9.0
+        cur = nxt
+    return cur
+
+
 def _smooth_ring(ring, passes: int = 2):
     """Сгладить замкнутое кольцо пояса (Чайкин), не выходя за рамку карты.
 
@@ -47,7 +76,8 @@ def _smooth_ring(ring, passes: int = 2):
 def build_bands(field: list[list[float]], nx: int, ny: int, levels,
                 width: float = 360.0, height: float = 180.0,
                 tolerance_deg: float = 0.06, step: int = 2,
-                fine_levels=(0.0,), lat_limit_deg: float = 90.0):
+                fine_levels=(0.0,), lat_limit_deg: float = 90.0,
+                blur_passes: int = 0):
     """Возвращает `[(low, high, polygons)]` по возрастанию уровня.
 
     `step` — прореживание сетки для изолиний: рельеф крупный, шаг в три клетки
@@ -61,6 +91,10 @@ def build_bands(field: list[list[float]], nx: int, ny: int, levels,
     # всё равно не рисует, а полигоны, доходящие до полюса, превращаются в
     # вырожденные треугольники — на глобусе это «пирог» из клиньев.
     field, ny, lat_top = _clip_to_latitude(field, nx, ny, lat_limit_deg)
+    # Реальное сглаживание поля (по запросу): изолинии получаются плавными
+    # кривыми с достаточным числом точек, без ступенек по клеткам.
+    if blur_passes:
+        field = _blur_field(field, passes=blur_passes)
 
     sub, snx, sny = _subsample(field, nx, ny, step)
     coarse = _with_moat(sub, snx, sny)
@@ -122,7 +156,9 @@ def _polygons(grid, nx: int, ny: int, level, segments, width: float,
 def _clip_to_latitude(field, nx: int, ny: int, limit_deg: float):
     """Оставляет строки между ±limit: за ними рисовать нечего."""
     if limit_deg >= 90.0:
-        return field, ny, 90.0
+        # Число строк выводим из фактического поля: вызывающий может передать
+        # и ny, и ny+1 строк (узлы сетки).
+        return field, len(field) - 1, 90.0
     drop = int(round((90.0 - limit_deg) / 180.0 * ny))
     drop = max(0, min(ny // 2, drop))
     clipped = [list(row) for row in field[drop:ny - drop + 1]]

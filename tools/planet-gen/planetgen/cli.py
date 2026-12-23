@@ -236,6 +236,7 @@ def build_relief_svg(seed: int, plates: list[Plate], field, width: float, height
             field, nx, ny, levels, width, height,
             tolerance_deg=params.band_tolerance_deg,
             step=params.band_grid_step,
+            blur_passes=2,
         )
         rect_count = 0
         polygons_total = 0
@@ -309,22 +310,44 @@ def build_water_svg(seed: int, plates: list[Plate], field, width: float, height:
     chunks = [svgout.header(
         width, height, f"Riftfall — water, {seed:#x}, {algorithm}", seed, algorithm
     )]
-    chunks.append(svgout.water_body("ocean", ocean_x, ocean_y, ocean_above))
 
+    # Океан - полигоны из маски воды (field < 0), а не точка-маркер: граница
+    # сглаживается в geometry (box-blur + Чайкин внутри isobands).
+    # Сетка isobands - узловая (ny+1)x(nx+1): маску достраиваем повтором края.
+    water_mask = [[1.0 if field[min(j, ny - 1)][min(i, nx - 1)] < 0.0 else 0.0
+                   for i in range(nx + 1)] for j in range(ny + 1)]
+    ocean_bands = isobands.build_bands(
+        water_mask, nx, ny, [0.5, 1.5], width, height,
+        tolerance_deg=params.band_tolerance_deg, blur_passes=1)
+    ocean_polys = ocean_bands[0][2] if ocean_bands else []
+    if ocean_polys:
+        chunks.append(svgout.water_polygon("ocean", ocean_polys, "#12457a", ocean_above))
+
+    # Озёра - полигоны по клеткам озера, не кружки.
     for lake in big_lakes:
+        lake_cells = set(lake.get("cells") or [])
+        if not lake_cells:
+            continue
+        lake_mask = [[1.0 if (min(i, nx - 1), min(j, ny - 1)) in lake_cells else 0.0
+                      for i in range(nx + 1)] for j in range(ny + 1)]
+        bands = isobands.build_bands(
+            lake_mask, nx, ny, [0.5, 1.5], width, height,
+            tolerance_deg=params.band_tolerance_deg, blur_passes=1)
+        polys = bands[0][2] if bands else []
+        if not polys:
+            continue
         cx, cy = lake["center"]
         depth = lake["level"] - field[int(round(cy))][int(round(cx))]
-        chunks.append(svgout.water_body(
-            "lake", (cx + 0.5) * width / nx, (cy + 0.5) * height / ny, max(depth, 0.1)
-        ))
+        chunks.append(svgout.water_polygon("lake", polys, "#2a6fae", max(depth, 0.1)))
 
+    # Реки - кубические Безье по узлам стока (кривая из данных, не лестница).
     for chain in rivers[:params.max_rivers]:
         total_area = area[chain[-1][1]][chain[-1][0]] * cell_area
         width_m = max(params.river_min_width_m,
                       params.river_width_coeff * math.sqrt(max(total_area, 1.0)))
         depth_m = max(params.river_min_depth_m,
                       params.river_depth_coeff * width_m ** params.river_depth_exponent)
-        chunks.append(svgout.river_path(chain, width_m, depth_m, width / nx, height / ny))
+        chunks.append(svgout.river_curve(chain, width_m, depth_m, width / nx, height / ny))
 
     chunks.append(svgout.footer())
 
