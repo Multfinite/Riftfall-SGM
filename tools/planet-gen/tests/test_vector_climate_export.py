@@ -314,6 +314,25 @@ def test_area_coverage_land_only():
     print("area coverage land-only ok", total)
 
 
+def test_monthly_koppen_determinism_and_full_land_coverage():
+    height, water = _small_height_water()
+    nx, ny = 4, 2
+    g = rb.build_relief_domain_graph(height, nx, ny, sea_level=0.0)
+    temp = [[5.0, 5.0, 15.0, 20.0], [5.0, 5.0, 18.0, 22.0]]
+    precip = [[200.0, 200.0, 800.0, 1200.0], [200.0, 200.0, 900.0, 1300.0]]
+    r1 = dc.classify_domains(g, height_m=height, temperature_c=temp, precipitation_mm_yr=precip, is_water=water)
+    r2 = dc.classify_domains(g, height_m=height, temperature_c=temp, precipitation_mm_yr=precip, is_water=water)
+    assert dict(r1) == dict(r2)
+    land_ids = [d.id for d in g.domains if not (d.is_water or str(d.kind).lower() in ("ocean", "shelf"))]
+    # all land domains classified, no missing/default
+    assert set(r1.keys()) == set(land_ids)
+    assert all(int(r1[d]) >= 0 for d in land_ids)
+    # provenance shows monthly inputs used
+    assert r1.provenance["proxy"]["sbar_w_m2"] == "monthly_insolation (insolation.monthly_flux_cells)"
+    assert r1.provenance["proxy"]["precip_month"] == "monthly_precip_climatology_cells"
+    print("monthly koppen determinism+coverage ok", len(land_ids))
+
+
 def main():
     test_classify_basic()
     test_classify_proxy_provenance()
@@ -334,6 +353,7 @@ def main():
     test_export_antimeridian_crossing()
     test_polygon_count_less_than_domains()
     test_area_coverage_land_only()
+    test_monthly_koppen_determinism_and_full_land_coverage()
     print("ALL VEC-V3b-4 TESTS OK")
 
 

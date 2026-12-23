@@ -24,8 +24,9 @@ import numpy as np
 from . import domain_aggregation as _da
 from .domain_graph import DomainGraph
 
-# Read-only climate classify (Koppen / biome / aridity).
+# Read-only climate classify (Koppen / biome / aridity) and insolation.
 from planetgen.climate import classify as _classify
+from planetgen.climate import insolation as _insolation
 
 EARTH_RADIUS_M = 6_371_000.0
 
@@ -387,6 +388,7 @@ def classify_domains(graph, *args, **kwargs):
     if land_indices:
         Nl = len(land_indices)
         lat_arr = np.array([float(domains[i].centroid_lat) for i in land_indices], dtype=float)
+        lon_arr = np.array([float(domains[i].centroid_lon) for i in land_indices], dtype=float)
 
         # temperature array
         if temp_per_domain is not None:
@@ -419,13 +421,15 @@ def classify_domains(graph, *args, **kwargs):
         else:
             t_month = np.broadcast_to(t_arr[None, :], (12, Nl)).copy()
 
-        # TO-BE (V3b-5): replace constant proxy with real monthly shortwave
-        # from insolation/orbit; 300 W/m2 is a documented placeholder.
-        sbar_month = np.full((12, Nl), 300.0, dtype=float)
+        # V4b-2b: monthly insolation (mesh analog) + monthly precip climatology.
+        tilt_deg = float(thresholds.get("tilt_deg", 23.5)) if isinstance(thresholds, Mapping) else 23.5
+        s0 = float(thresholds.get("s0", 1361.0)) if isinstance(thresholds, Mapping) else 1361.0
+        sbar_month = np.asarray(_insolation.monthly_flux_cells(lat_arr, lon_arr, tilt_deg, s0=s0, ecc=0.0), dtype=np.float64)
+        precip_month = np.asarray(_classify.monthly_precip_climatology_cells(p_arr, t_month), dtype=np.float64)
 
         try:
             res = _classify.classify_cells(t_month, p_arr, lat_arr, sbar_month,
-                                          precip_month=None, biomes=None,
+                                          precip_month=precip_month, biomes=None,
                                           neighbors=None, areas=None)
         except Exception as exc:
             raise ValueError(f"classify_cells failed: {exc}") from exc
@@ -487,9 +491,10 @@ def classify_domains(graph, *args, **kwargs):
             "lapse_rate_c_per_m": proxy["lapse_rate_c_per_m"],
             "latitude_effect_c_per_deg": 0.6,
             "seasonality": "none (MAT constant across months)" if seasonal_amp == 0 else f"amplitude={seasonal_amp}",
-            "sbar_w_m2": 300.0,
+            "sbar_w_m2": "monthly_insolation (insolation.monthly_flux_cells)",
+            "precip_month": "monthly_precip_climatology_cells",
             "precip_if_missing": "zeros" if precip_source == "none" else "provided",
-            "note": "documented proxy; not physical climate",
+            "note": "documented proxy for missing T/precip inputs; classification uses monthly insolation+precip climatology",
         },
         "method": "classify_cells (planetgen.climate.classify) on domain aggregates",
     }
