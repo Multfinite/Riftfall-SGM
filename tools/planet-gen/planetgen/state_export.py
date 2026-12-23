@@ -685,6 +685,8 @@ def _offset_arc_lines(geom, offsets_deg):
         for lon, lat in pts:
             lo, la = _m.radians(lon), _m.radians(lat)
             units.append((_m.cos(la) * _m.cos(lo), _m.cos(la) * _m.sin(lo), _m.sin(la)))
+        # Нормали считаем ДО смещений, по чистым векторам вершин.
+        normals = []
         for k in range(len(units)):
             a = units[max(0, k - 1)]
             b = units[min(len(units) - 1, k + 1)]
@@ -694,16 +696,12 @@ def _offset_arc_lines(geom, offsets_deg):
                  r[2] * tang[0] - r[0] * tang[2],
                  r[0] * tang[1] - r[1] * tang[0])
             nn = _m.sqrt(n[0] ** 2 + n[1] ** 2 + n[2] ** 2)
-            if nn < 1e-12:
-                continue
-            units[k] = (r, (n[0] / nn, n[1] / nn, n[2] / nn))
-        base_r = [u[0] if isinstance(u, tuple) and len(u) == 2 else u for u in units]
-        base_n = [u[1] if isinstance(u, tuple) and len(u) == 2 else None for u in units]
+            normals.append((n[0] / nn, n[1] / nn, n[2] / nn) if nn > 1e-12 else None)
         for delta in offsets_deg:
             for sign in (1.0, -1.0):
-                line_out = []
                 dd = _m.radians(delta) * sign
-                for r, n in zip(base_r, base_n):
+                line_out = []
+                for r, n in zip(units, normals):
                     if n is None:
                         continue
                     rr = (_m.cos(dd) * r[0] + _m.sin(dd) * n[0],
@@ -717,8 +715,6 @@ def _offset_arc_lines(geom, offsets_deg):
                 if len(line_out) >= 2:
                     out.append(line_out)
     return out
-
-
 def _rasterize_typed_arcs(typed_geoms, ny: int, nx: int):
     """Однонаправленный кэш: типизированные векторные дуги -> сетка кодов границ.
 
