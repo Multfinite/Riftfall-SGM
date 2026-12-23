@@ -397,15 +397,23 @@ def build_water_svg(seed: int, plates: list[Plate], field, width: float, height:
                 chunks.append(svgout.water_polygon("lake", polys, "#2a6fae", max(depth, 0.1)))
 
     # Реки - кубические Безье по узлам стока (кривая из данных, не лестница).
-    for chain in rivers[:params.max_rivers]:
+    shown = rivers[:params.max_rivers] if params.max_rivers > 0 else rivers
+    river_specs = []
+    for chain in shown:
         total_area = area[chain[-1][1]][chain[-1][0]] * cell_area
         width_m = max(params.river_min_width_m,
                       params.river_width_coeff * math.sqrt(max(total_area, 1.0)))
         depth_m = max(params.river_min_depth_m,
                       params.river_depth_coeff * width_m ** params.river_depth_exponent)
+        river_specs.append((chain, width_m, depth_m))
+    max_width = max((w for _c, w, _d in river_specs), default=1.0) or 1.0
+    for chain, width_m, depth_m in river_specs:
+        # Толщина линии - от ширины русла: крупные реки видны, малые тонкие.
+        stroke_px = 0.35 + 2.65 * math.sqrt(max(width_m, 0.0) / max_width)
         # Аналоговая трасса: непрерывный спуск по градиенту поля высот.
         analog = _analog_streamline(field, chain, nx, ny)
-        chunks.append(svgout.river_curve(analog, width_m, depth_m, width / nx, height / ny))
+        chunks.append(svgout.river_curve(analog, width_m, depth_m, width / nx, height / ny,
+                                         stroke_px=stroke_px))
 
     chunks.append(svgout.footer())
 

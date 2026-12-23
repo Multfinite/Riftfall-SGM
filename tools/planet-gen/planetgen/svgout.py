@@ -222,12 +222,14 @@ def river_path(nodes, width_m: float, depth_m: float, scale_x: float, scale_y: f
     return (
         f'{indent}<path data-class="river" data-flow="to-end" '
         f'data-width-m="{widths}" data-depth-m="{depths}" '
-        f'stroke="#3f8fc4" stroke-width="1.1" fill="none" stroke-linecap="round" d="{d}"/>'
+        f'stroke="#3f8fc4" stroke-width="1.1" fill="none" '
+        f'stroke-linecap="round" d="{d}"/>'
     )
 
 
 def river_curve(nodes, width_m: float, depth_m: float, scale_x: float,
-                scale_y: float, tangents=None, indent: str = "  ") -> str:
+                scale_y: float, tangents=None, stroke_px: float = 1.1,
+                indent: str = "  ") -> str:
     """Река гладкой кривой по узлам стока.
 
     Если заданы ``tangents`` (единичные векторы направления русла в каждом
@@ -265,8 +267,10 @@ def river_curve(nodes, width_m: float, depth_m: float, scale_x: float,
     return (
         f'{indent}<path data-class="river" data-flow="to-end" '
         f'data-width-m="{widths}" data-depth-m="{depths}" '
-        f'stroke="#3f8fc4" stroke-width="1.1" fill="none" stroke-linecap="round" d="{d}"/>'
+        f'stroke="#3f8fc4" stroke-width="{num(stroke_px)}" fill="none" '
+        f'stroke-linecap="round" d="{d}"/>'
     )
+
 
 def water_polygon(kind: str, polygons, color: str,
                   height_above_ground_m: float = 0.0, indent: str = "  ") -> str:
