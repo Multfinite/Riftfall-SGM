@@ -417,12 +417,15 @@ def build_water_svg(seed: int, plates: list[Plate], field, width: float, height:
         river_specs.append((chain, width_m, depth_m))
     # Ширина в градусах карты: метры / длина градуса на экваторе.
     deg_per_m = 180.0 / (math.pi * params.planet_radius_km * 1000.0)
+    max_w = max((w for _c, w, _d in river_specs), default=1.0) or 1.0
     for chain, width_m, depth_m in river_specs:
         # Аналоговая трасса: непрерывный спуск по градиенту поля высот.
         analog = _analog_streamline(field, chain, nx, ny)
-        # Замкнутая лента: реальная полуширина, но не тоньше видимого пола
-        # (0.35 град = ~1 px) - иначе реку не видно; реальная ширина в атрибуте.
-        half_deg = max(width_m * deg_per_m / 2.0, 0.35)
+        # Реальная полуширина ~0.008 град - невидима при любом разрешении.
+        # Рисуем с явным преувеличением (оно в атрибутах): 0.12 град у самой
+        # малой реки до 1.1 град у самой крупной, по sqrt отношения ширин.
+        real_half = width_m * deg_per_m / 2.0
+        half_deg = max(real_half, 0.12 + 1.0 * math.sqrt(max(width_m, 0.0) / max_w))
         chunks.append(svgout.river_ribbon(analog, half_deg, width_m))
 
     chunks.append(svgout.footer())
