@@ -44,3 +44,20 @@
 
 - B1 (KeyError 'precip_mm_year') воспроизводился на промежуточном состоянии, закрыт коммитом 710a704.
 - report.climateEngine для default: {engine: "vector", meshMode: null, default: "vector", defaultApplied: true, legacyClimateMeshFlag: null}.
+
+## V4b-3b-R1R (повторная проверка)
+
+Verdict: pass
+Строка: `V4b-3b ownership switch ACCEPTED.`
+
+Проверено (закрытие):
+
+- `moisture_out` в `vector_result_to_cli_climate` содержит ровно требуемые ключи `build_weather_model`: `precip_mm_year` (= projected annual precip, shape (ny,nx)), `cloudiness` (zeros), `w` (max(precip/50,0)); лишних фантомных ключей нет (vector_cli.py:59-66).
+- Тест прогоняет `vector_result_to_cli_climate` БЕЗ мока build_weather_model: `weather_model` — реальный WeatherModel (не mock dict); moisture содержит `precip_mm_year`, `cloudiness`, `w`; shape `precip_mm_year` == (ny,nx) = (12,24) для nx=24/ny=12.
+- digest default 'vector' исправлен (`_build_inputs_digest(..., climate_engine: str = "vector")`, cli.py:497); тест: `d_default == d_vec`.
+- vector-ветка не репортит misleading meshMode: `mesh_mode` принудительно None для engine="vector" (cli.py:636) и в report.climateEngine.meshMode для vector — None; note дополнен: "meshMode is only meaningful for reference mesh/grid engines." (cli.py:1203).
+- report.climateEngine.default честный (+ defaultApplied): для явного engine="grid" default=="grid", defaultApplied False; для default default=="vector", defaultApplied True (cli.py:1194-1199; тест: "report.climateEngine.default reflects actual when explicitly selected", "report.climateEngine.defaultApplied is False for explicit engine").
+- неприменимые mesh-параметры задокументированы (комментарий в cli.py:1124-1126: lakes/reporter/checkpoint/checkpoint_path/inputs_digest/checkpoint_every/on_layer_ready — mesh/grid-конкретные, run_pipeline_vector их не поддерживает).
+- тест проверяет warning text (legacy `--climate-mesh`), digest (differs by climate_engine; default == vector), report поля для explicit grid/mesh, vector kwargs (все ключи; seed==7, export==True, min_area_m2==0.0).
+
+Неблокирующих остатков нет.
