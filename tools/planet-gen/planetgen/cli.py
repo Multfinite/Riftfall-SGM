@@ -263,6 +263,57 @@ def build_relief_svg(seed: int, plates: list[Plate], field, width: float, height
     return "\n".join(chunks), info
 
 
+def _field_and_grad(field, u: float, v: float, nx: int, ny: int):
+    """Значение и градиент (du, dv) билинейной интерполяции узловой сетки."""
+    u = max(0.0, min(nx - 1e-9, u))
+    v = max(0.0, min(ny - 1e-9, v))
+    i0 = int(u)
+    j0 = int(v)
+    i1 = min(i0 + 1, nx)
+    j1 = min(j0 + 1, ny)
+    tu = u - i0
+    tv = v - j0
+    f00 = field[j0][i0]
+    f01 = field[j0][i1]
+    f10 = field[j1][i0]
+    f11 = field[j1][i1]
+    value = (f00 * (1 - tu) * (1 - tv) + f01 * tu * (1 - tv)
+             + f10 * (1 - tu) * tv + f11 * tu * tv)
+    du = (f01 - f00) * (1 - tv) + (f11 - f10) * tv
+    dv = (f10 - f00) * (1 - tu) + (f11 - f01) * tu
+    return value, du, dv
+
+
+def _analog_streamline(field, chain, nx: int, ny: int, step: float = 0.15):
+    """Непрерывная трасса вдоль стока: шаги по антиградиенту, не по сетке.
+
+    Между узлами дискретной цепочки точка движется по гладкому полю высот
+    (билинейная интерполяция), поэтому направления - произвольные углы.
+    На плоских участках (озёра, залитые впадины) градиент нулевой - там
+    трасса перескакивает к следующему узлу цепочки.
+    """
+    pts = []
+    for k, (ci, cj) in enumerate(chain):
+        pts.append((ci + 0.5, cj + 0.5))
+        if k + 1 >= len(chain):
+            continue
+        tu = chain[k + 1][0] + 0.5
+        tv = chain[k + 1][1] + 0.5
+        u, v = ci + 0.5, cj + 0.5
+        for _ in range(60):
+            if (u - tu) ** 2 + (v - tv) ** 2 < 0.09:
+                break
+            _val, du, dv = _field_and_grad(field, u, v, nx, ny)
+            norm = math.hypot(du, dv)
+            if norm < 1e-9:
+                break  # плоский участок: идём к следующему узлу
+            u += -du / norm * step
+            v += -dv / norm * step
+            u %= nx
+            pts.append((u, v))
+    return pts
+
+
 def build_water_svg(seed: int, plates: list[Plate], field, width: float, height: float,
                     algorithm: str, params: PlanetParams):
     """Карта воды: океан, озёра во впадинах и реки по стоку.
@@ -328,18 +379,9 @@ def build_water_svg(seed: int, plates: list[Plate], field, width: float, height:
                       params.river_width_coeff * math.sqrt(max(total_area, 1.0)))
         depth_m = max(params.river_min_depth_m,
                       params.river_depth_coeff * width_m ** params.river_depth_exponent)
-        tangents = []
-        for ci, cj in chain:
-            ci_c = max(0, min(nx - 1, int(ci)))
-            cj_c = max(0, min(ny - 1, int(cj)))
-            h = field[cj_c][(ci_c + 1) % nx] - field[cj_c][(ci_c - 1) % nx]
-            v = field[min(ny - 1, cj_c + 1)][ci_c] - field[max(0, cj_c - 1)][ci_c]
-            # антиградиент (вниз по склону); y сетки растёт к югу
-            tx, ty = -h, -v
-            norm = math.hypot(tx, ty) or 1.0
-            tangents.append((tx / norm, ty / norm))
-        chunks.append(svgout.river_curve(chain, width_m, depth_m, width / nx, height / ny,
-                                         tangents=tangents))
+        # Аналоговая трасса: непрерывный спуск по градиенту поля высот.
+        analog = _analog_streamline(field, chain, nx, ny)
+        chunks.append(svgout.river_curve(analog, width_m, depth_m, width / nx, height / ny))
 
     chunks.append(svgout.footer())
 
