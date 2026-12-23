@@ -289,6 +289,47 @@ def water_polygon(kind: str, polygons, color: str,
     return "\n".join(parts)
 
 
+def river_ribbon(points, half_width: float, width_m: float,
+                 indent: str = "  ") -> str:
+    """Река замкнутым полигоном-лентой (видно толщину), а не линией.
+
+    Строится смещением трассы на ±half_width (в единицах карты) по нормали к
+    локальной касательной; шов разворачивается, чтобы лента не рвалась.
+    Реальная ширина сохраняется в ``data-width-m`` (half_width может быть
+    визуальным полом, если реальная ширина меньше пикселя).
+    """
+    if len(points) < 2 or half_width <= 0:
+        return ""
+    # развернуть по шву, чтобы лента не рвалась на границе карты
+    unwrapped = [points[0]]
+    for x, y in points[1:]:
+        px = unwrapped[-1][0]
+        while x - px > 180.0:
+            x -= 360.0
+        while x - px < -180.0:
+            x += 360.0
+        unwrapped.append((x, y))
+    left = []
+    right = []
+    n = len(unwrapped)
+    for k in range(n):
+        p0 = unwrapped[max(0, k - 1)]
+        p1 = unwrapped[min(n - 1, k + 1)]
+        dx, dy = p1[0] - p0[0], p1[1] - p0[1]
+        norm = math.hypot(dx, dy) or 1.0
+        nx_, ny_ = -dy / norm, dx / norm
+        x, y = unwrapped[k]
+        left.append((x + nx_ * half_width, y + ny_ * half_width))
+        right.append((x - nx_ * half_width, y - ny_ * half_width))
+    ring = left + list(reversed(right))
+    if ring[0] != ring[-1]:
+        ring.append(ring[0])
+    pts = " ".join(f"{num(x)},{num(y)}" for x, y in ring)
+    return (f'{indent}<polygon data-class="river" data-flow="to-end" '
+            f'data-width-m="{num(width_m)}" fill="#3f8fc4" opacity="0.85" '
+            f'stroke="#2a6f9e" stroke-width="0.15" points="{pts}"/>')
+
+
 def water_body(kind: str, cx: float, cy: float, height_above_ground_m: float,
                indent: str = "  ") -> str:
     """Водоём: точка и высота над землёй в ней (Спека Г §5.2)."""

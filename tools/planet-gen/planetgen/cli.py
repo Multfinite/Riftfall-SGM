@@ -395,7 +395,7 @@ def build_water_svg(seed: int, plates: list[Plate], field, width: float, height:
                           for i in range(nx + 1)] for j in range(ny + 1)]
             bands = isobands.build_bands(
                 lake_mask, nx, ny, [0.5, 1.5], width, height,
-                tolerance_deg=params.band_tolerance_deg, blur_passes=1,
+                tolerance_deg=0.05, blur_passes=0,
                 base_fallback=False)
             polys = bands[0][2] if bands else []
             if polys:
@@ -415,19 +415,15 @@ def build_water_svg(seed: int, plates: list[Plate], field, width: float, height:
         depth_m = max(params.river_min_depth_m,
                       params.river_depth_coeff * width_m ** params.river_depth_exponent)
         river_specs.append((chain, width_m, depth_m))
-    widths = [w for _c, w, _d in river_specs] or [1.0]
-    min_width = min(widths)
-    max_width = max(widths)
-    log_span = math.log(max_width / max(min_width, 1e-9)) or 1.0
+    # Ширина в градусах карты: метры / длина градуса на экваторе.
+    deg_per_m = 180.0 / (math.pi * params.planet_radius_km * 1000.0)
     for chain, width_m, depth_m in river_specs:
-        # Толщина линии - от ширины русла (лог-шкала по фактическому диапазону):
-        # самая малая река 0.25 px, самая крупная 3.5 px, остальные между.
-        t = (math.log(max(width_m, 1e-9) / max(min_width, 1e-9)) / log_span)
-        stroke_px = 0.25 + 3.25 * max(0.0, min(1.0, t))
         # Аналоговая трасса: непрерывный спуск по градиенту поля высот.
         analog = _analog_streamline(field, chain, nx, ny)
-        chunks.append(svgout.river_curve(analog, width_m, depth_m, width / nx, height / ny,
-                                         stroke_px=stroke_px))
+        # Замкнутая лента: реальная полуширина, но не тоньше видимого пола
+        # (0.35 град = ~1 px) - иначе реку не видно; реальная ширина в атрибуте.
+        half_deg = max(width_m * deg_per_m / 2.0, 0.35)
+        chunks.append(svgout.river_ribbon(analog, half_deg, width_m))
 
     chunks.append(svgout.footer())
 
