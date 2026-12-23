@@ -832,7 +832,7 @@ def build_t0_state(*, seed: int, epoch: str, params: Any, field: list[list[float
     mesh_info = None
     if climate.get("mesh_mode") == "polygon":
         # T12: источник — полигональный меш (скомпилированные срезы
-        # mesh_map_report; срезы остаются на сетке nx×ny, nearest-center).
+        # V4c-b1: vector CLI projection keeps slices on source grid nx*ny (nearest-center).
         _md = (climate.get("diagnostics") or {}).get("mesh") or {}
         mesh_info = {"mode": "polygon",
                      "schema": _md.get("schema", "planet.climate-mesh/1"),
@@ -1031,7 +1031,7 @@ def _first_present(*values: Any) -> Any:
 def build_budget_report(*, climate: dict[str, Any], t: int = 0, dt_seconds: int = 86400) -> dict[str, Any]:
     checks: list[dict[str, Any]] = []
     # numeric sanity — read the real `climate_full` keys produced by
-    # `planetgen.climate.pipeline.run_pipeline`; keep legacy snake_case keys as
+    # vector CLI climate projection (V4c-b1); keep legacy snake_case keys as
     # fallbacks for hand-built / archived states. Without this the finite checks
     # silently validate empty arrays (limit=0) and the budget is vacuously "ok".
     def finite(name: str, arr: Any) -> None:

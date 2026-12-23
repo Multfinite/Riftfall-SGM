@@ -17,6 +17,7 @@ import argparse
 import os
 import json
 import math
+import numpy as np
 import sys
 import time
 from pathlib import Path
@@ -39,9 +40,6 @@ from .spin import write_spin_json
 from .temperature import CLIMATE_MONTHS
 from .palette import palette_from_params
 from .velocity import write_velocity_artifacts
-from .climate.mesh_pipeline import mesh_map_report
-from .climate.pipeline import (cache_climate_fields, cache_pipeline_fields,
-                               run_pipeline)
 from .climate.artifacts import write_pipeline_artifacts
 from .climate.currents_lines import (SEED_STEP_DEG, validate_seed_step_deg,
                                      write_currents_lines,
@@ -488,11 +486,67 @@ def _pipeline_stage_weights() -> dict[str, float]:
     return {"source": 8.0, "relief": 16.0, "climate": 60.0, "artifacts": 10.0, "finalize": 6.0}
 
 
+
+# VEC-V4c-b1: cache helper moved out of retired reference orchestration.
+CACHE_GRID = (360, 180)
+
+def _resample_rows(ny: int, cny: int):
+    import numpy as np
+    return np.clip(((np.arange(cny, dtype=float) + 0.5) * ny / cny).astype(np.int64), 0, ny - 1)
+
+def _resample_cols(nx: int, cnx: int):
+    import numpy as np
+    return np.clip(((np.arange(cnx, dtype=float) + 0.5) * nx / cnx).astype(np.int64), 0, nx - 1)
+
+def _resample_bilinear(field, cny: int, cnx: int):
+    import numpy as np
+    a = np.asarray(field, dtype=float)
+    ny, nx = a.shape
+    ys = (np.arange(cny, dtype=float) + 0.5) * ny / cny - 0.5
+    xs = (np.arange(cnx, dtype=float) + 0.5) * nx / cnx - 0.5
+    y0 = np.floor(ys).astype(np.int64); x0 = np.floor(xs).astype(np.int64)
+    y1 = np.clip(y0 + 1, 0, ny - 1); x1 = (x0 + 1) % nx
+    y0 = np.clip(y0, 0, ny - 1); x0 = x0 % nx
+    wy = (ys - np.floor(ys)).reshape(-1, 1)
+    wx = (xs - np.floor(xs)).reshape(1, -1)
+    return ((1 - wy) * (1 - wx) * a[np.ix_(y0, x0)] + (1 - wy) * wx * a[np.ix_(y0, x1)]
+            + wy * (1 - wx) * a[np.ix_(y1, x0)] + wy * wx * a[np.ix_(y1, x1)])
+
+def _resample_nearest(field, cny: int, cnx: int):
+    import numpy as np
+    a = np.asarray(field)
+    return a[np.ix_(_resample_rows(a.shape[0], cny), _resample_cols(a.shape[1], cnx))]
+
+def cache_pipeline_fields(out: dict, seed: int, rng_algorithm: str) -> dict:
+    """Cache climate fields for preview/export. Vector-only after V4c-b1."""
+    import numpy as np
+    cny, cnx = CACHE_GRID[1], CACHE_GRID[0]
+    monthly = out["precip_month"]
+    return {
+        "version": out.get("version", 1),
+        "grid": [out["nx"], out["ny"]],
+        "cacheGrid": [cnx, cny],
+        "lat": out["lat"][_resample_rows(out["ny"], cny)].astype(np.float32),
+        "periodSeconds": out["config"]["periodSeconds"],
+        "radiusM": out["config"]["radiusKm"] * 1000.0,
+        "pressurePa": out["config"]["pressurePa"],
+        "gravityMs2": out["config"]["gravityMs2"],
+        "seed": int(seed),
+        "rng": rng_algorithm,
+        "isWater": _resample_nearest(out["is_water"], cny, cnx),
+        "fC": _resample_bilinear(out["surface"]["f_c"], cny, cnx).astype(np.float32),
+        "cloudiness": _resample_bilinear(out["moisture"]["cloudiness"], cny, cnx).astype(np.float32),
+        "wMm": _resample_bilinear(out["moisture"]["w"], cny, cnx).astype(np.float32),
+        "tMonth": np.stack([_resample_bilinear(out["surface"]["t_month"][m], cny, cnx) for m in range(12)]).astype(np.float32),
+        "pMonthMm": np.stack([_resample_bilinear(monthly[m], cny, cnx) for m in range(12)]).astype(np.float32),
+        "uMonth": np.stack([_resample_bilinear(out["wind_month"][0][m], cny, cnx) for m in range(12)]).astype(np.float32),
+        "vMonth": np.stack([_resample_bilinear(out["wind_month"][1][m], cny, cnx) for m in range(12)]).astype(np.float32),
+        "koppen": _resample_nearest(out["classify"]["koppen"], cny, cnx),
+        "biomeId": _resample_nearest(out["classify"]["biome_id"], cny, cnx),
+        "aridity": _resample_nearest(out["classify"]["aridity"], cny, cnx),
+    }
 def _build_inputs_digest(*, seed: int, width: float, height: float, algorithm: str,
                          params: PlanetParams, export_fields: str, field_format: str,
-                         mesh_mode: str = "grid", mesh_freq: int | None = None,
-                         mesh_refine_levels: int | None = None,
-                         mesh_refine_threshold: float | None = None,
                          mesh_steps: dict | None = None,
                          climate_engine: str = "vector") -> str:
     payload = {
@@ -501,10 +555,6 @@ def _build_inputs_digest(*, seed: int, width: float, height: float, algorithm: s
         "exportFields": str(export_fields), "fieldFormat": str(field_format),
         "pipelineVersion": 1, "climateVersion": 1,
         "climateEngine": str(climate_engine),
-        "climateMesh": str(mesh_mode),
-        "meshFreq": mesh_freq,
-        "meshRefineLevels": mesh_refine_levels,
-        "meshRefineThreshold": mesh_refine_threshold,
         "meshSteps": dict(mesh_steps or {}),
     }
     return compute_inputs_digest(payload)
@@ -588,53 +638,24 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
              rerun: str | None = None,
              progress_file: str | Path | None = None,
              checkpoint_file: str | Path | None = None,
-             mesh_mode: str = "grid",
-             climate_mesh: str | None = None,
              climate_engine: str | None = None,
-             mesh_freq: int | None = None,
-             mesh_refine_levels: int | None = None,
-             mesh_refine_threshold: float | None = None,
              mesh_steps_moisture: int | None = None,
              mesh_steps_ebalance: int | None = None,
              mesh_steps_ocean: int | None = None,
              mesh_steps: int | None = None,
              currents_seed_step: float | None = None) -> dict:
     params.validate()
-    # T14: шаг сетки затравок линий течений (None → 25°); проверяем до расчёта.
+    # T14: шаг сетки затравок линий течений (None -> 25 deg); проверяем до расчёта.
     currents_seed_step = _resolve_currents_seed_step(currents_seed_step)
-    # VEC-V4b-3b ownership switch (D1): vector is default engine.
-    # --climate-engine: auto|vector|mesh|grid. --climate-mesh: polygon|grid reference subset.
-    # Backward compat: explicit --climate-mesh without --climate-engine selects reference mesh/grid
-    # engine (old semantics) and emits a warning; default (no engine, no mesh) is vector.
-    engine = str(climate_engine).strip().lower() if climate_engine is not None else None
-    if engine is not None and engine not in ("auto", "vector", "mesh", "grid"):
-        raise ValueError(f"climate_engine={climate_engine!r}: expected 'auto'|'vector'|'mesh'|'grid'")
-    legacy_mesh_explicit = climate_mesh is not None
-    if climate_mesh is not None:
-        mesh_mode = climate_mesh
-    mesh_mode = str(mesh_mode).strip().lower() if mesh_mode is not None else "polygon"
-    if mesh_mode not in ("grid", "polygon"):
-        raise ValueError(f"mesh_mode={mesh_mode!r}: expected 'grid' or 'polygon'")
-    if engine is None:
-        if legacy_mesh_explicit:
-            # explicit reference request via old flag -> preserve old branch, warn
-            engine = "grid" if mesh_mode == "grid" else "mesh"
-            print(f"[WARN] --climate-mesh is deprecated as ownership selector; "
-                  f"using reference/debug engine '{engine}' for backward compat. "
-                  f"Prefer --climate-engine {engine} (or --climate-engine vector for default).")
-        else:
-            engine = "vector"  # V4b-3b default
-    elif engine == "auto":
+    # VEC-V4c-b1: reference mesh/grid climate engines removed; vector is the only engine.
+    engine = str(climate_engine).strip().lower() if climate_engine is not None else "vector"
+    if engine == "auto":
         engine = "vector"
-    # normalize reference subset for mesh engine
-    if engine == "grid":
-        mesh_mode = "grid"
-    elif engine == "mesh":
-        mesh_mode = "polygon"
-    # vector engine ignores mesh_mode for computation; keep report honest (no fake polygon default)
-    if engine == "vector":
-        mesh_mode = None
-    climate_engine_resolved = engine
+    if engine != "vector":
+        raise ValueError(
+            f"climate_engine={climate_engine!r}: reference mesh/grid climate engines were retired in V4c-b1; "
+            "use 'vector' (or omit --climate-engine).")
+    climate_engine_resolved = "vector"
     # Сетка нужна и при возобновлении из контрольной точки (ветка артефактов пропускается).
     nx, ny = params.grid
     out_dir = Path(out_dir)
@@ -653,9 +674,6 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
     inputs_digest = _build_inputs_digest(
         seed=seed, width=width, height=height, algorithm=algorithm,
         params=params, export_fields=export_fields, field_format=field_format,
-        mesh_mode=mesh_mode, mesh_freq=mesh_freq,
-        mesh_refine_levels=mesh_refine_levels,
-        mesh_refine_threshold=mesh_refine_threshold,
         mesh_steps=steps_digest,
         climate_engine=climate_engine_resolved)
     checkpoint_path = Path(checkpoint_file) if checkpoint_file else (out_dir / "checkpoint.json")
@@ -1109,61 +1127,26 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
             else:
                 ck.setdefault("stages", {}).pop("climate", None)
         if not _climate_loaded:
-            _stage_start("climate", message=f"climate pipeline ({climate_engine_resolved})")
+            _stage_start("climate", message=f"climate engine ({climate_engine_resolved})")
             t_climate = time.monotonic()
-            _on_layer_ready = None
-            if export_on_ready and export_fields and export_fields != "none":
-                def _on_layer_ready(stage_name, partial_climate):
-                    try:
-                        _ctxp = field_export.FieldContext(partial_climate, params, field, seed, rng_algorithm=algorithm)
-                        field_export.export_ready_fields(_ctxp, export_fields, maps_dir=maps, fmt=field_format, already_written=_ready_written)
-                    except Exception:
-                        pass
-            if climate_engine_resolved == "vector":
-                from .vector_regions.vector_cli import run_pipeline_vector_cli
-                # Vector pipeline owns physics; reference-only CLI controls not applicable:
-                # lakes/reporter/checkpoint/checkpoint_path/inputs_digest/checkpoint_every/
-                # on_layer_ready are mesh/grid-pipeline concerns and are intentionally not passed.
-                climate = run_pipeline_vector_cli(
-                    seed=seed, field=field, params=params, rng_algorithm=algorithm,
-                    sea_level=0.0,
-                    steps=mesh_steps,
-                    steps_moisture=steps_override["moisture"],
-                    steps_energy=steps_override["energy_balance"],
-                    steps_ocean=steps_override["ocean"],
-                    dt_seconds=None,
-                    export=True,
-                    min_area_m2=0.0)
-            else:
-                climate = run_pipeline(params, field, seed, rng_algorithm=algorithm,
-                                       lakes=lakes,
-                                       reporter=reporter,
-                                       checkpoint=ck,
-                                       checkpoint_path=checkpoint_path,
-                                       inputs_digest=inputs_digest,
-                                       checkpoint_every=checkpoint_every,
-                                       on_layer_ready=_on_layer_ready,
-                                       mesh_mode=mesh_mode,
-                                       mesh_freq=mesh_freq,
-                                       mesh_refine_levels=mesh_refine_levels,
-                                       mesh_refine_threshold=mesh_refine_threshold,
-                                       steps_moisture=steps_override["moisture"],
-                                       steps_energy_balance=steps_override["energy_balance"],
-                                       steps_ocean=steps_override["ocean"])
+            from .vector_regions.vector_cli import run_pipeline_vector_cli
+            # VEC-V4c-b1: only vector climate engine. Reference mesh/grid orchestration removed.
+            climate = run_pipeline_vector_cli(
+                seed=seed, field=field, params=params, rng_algorithm=algorithm,
+                sea_level=0.0,
+                steps=mesh_steps,
+                steps_moisture=steps_override["moisture"],
+                steps_energy=steps_override["energy_balance"],
+                steps_ocean=steps_override["ocean"],
+                dt_seconds=None,
+                export=True,
+                min_area_m2=0.0)
             climate_art_name = _save_stage("climate", {"climate": climate})
             _stage_ok("climate", seconds=round(time.monotonic() - t_climate, 3),
                       artifacts=[climate_art_name] if climate_art_name else [])
-        # T12: polygon-режим — нативные выходы. `climate_layers` (mesh-вид) даёт
-        # регионы/поля для карт/таблицы точек; `climate_outputs` (сетка
-        # источника nx×ny, явная проекция nearest-center) — для канона 72×37,
-        # state/planet.field/1 и кэша. Растровый grid-режим не меняется.
+        # Vector pipeline returns a grid-shaped CLI projection (nearest-domain-centroid).
         climate_outputs = climate
         climate_layers = climate
-        if (isinstance(climate, dict)
-                and climate.get("mesh_mode") == "polygon"):
-            _map = mesh_map_report(climate, params)
-            climate_outputs = _map["report_view"]
-            climate_layers = _map["mesh_view"]
         _stage_start("artifacts", message="write climate artifacts/export/report")
         t_art = time.monotonic()
         wind_block, temp_block, climate_layers_list = write_pipeline_artifacts(
@@ -1190,34 +1173,16 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
         # R3: planet.orbit/1 и planet.sea-ice/1 в report.json из готовых
         # climate["orbit"]/climate["ice"] (без пересчёта; старые кэши — null+причина).
         fill_orbit_ice_report(report, climate_outputs, params)
-        # V4b-3b ownership switch: record resolved climate engine/mode.
-        default_applied = (climate_engine is None and climate_mesh is None)
+        # VEC-V4c-b1: vector-only ownership.
+        default_applied = (climate_engine is None)
         report["climateEngine"] = {
-            "engine": climate_engine_resolved,
-            "meshMode": mesh_mode,
-            "default": "vector" if default_applied else climate_engine_resolved,
+            "engine": "vector",
+            "default": "vector",
             "defaultApplied": default_applied,
-            "legacyClimateMeshFlag": str(climate_mesh) if climate_mesh is not None else None,
-            "note": ("vector is default (D1/V4). mesh/grid are reference/debug; "
-                     "vector CLI artifacts are nearest-domain-centroid projections (NOT-COMPARABLE). "
-                     "meshMode is only meaningful for reference mesh/grid engines."),
+            "note": ("Vector is the only climate engine (V4c-b1 retired reference mesh/grid orchestration). "
+                     "CLI artifacts are nearest-domain-centroid projections (NOT-COMPARABLE to retired mesh/grid). "),
         }
-        if climate.get("mesh_mode") == "polygon":
-            _md = climate["diagnostics"].get("mesh", {})
-            report["climateMesh"] = {
-                "mode": "polygon",
-                "schema": _md.get("schema"),
-                "nCells": _md.get("nCells"),
-                "nEdges": _md.get("nEdges"),
-                "freq": _md.get("freq"),
-                "refineLevels": _md.get("refineLevels"),
-                "climatePoints": "grid",  # required artifact projection (F01/R-1)
-                "pointsLookup": "nearest-center",
-                "optionalMeshPoints": "maps/climate/climate-points-mesh.json",
-                "artifactCompatProjection": "nearest-center",
-                "sourceGrid": [int(params.grid[0]), int(params.grid[1])],
-            }
-        elif climate.get("climate_engine") == "vector":
+        if climate.get("climate_engine") == "vector" or climate.get("mesh_mode") == "vector":
             vmeta = (climate.get("vector") or {}).get("meta") or {}
             report["climateVector"] = {
                 "mode": "vector",
@@ -1226,12 +1191,16 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
                 "nDomains": vmeta.get("n_domains"),
                 "nEdges": vmeta.get("n_edges"),
                 "projection": "nearest-domain-centroid-to-grid",
-                "note": "Domain-native vector result projected to grid for CLI artifact compatibility; NOT-COMPARABLE to mesh/grid.",
+                "note": "Domain-native vector result projected to grid for CLI artifact compatibility.",
             }
-        report["overlays"] = write_overlays(maps, report.get("seed", "?"),
-                                            report.get("rng", "?"),
-                                            extra=climate_layers_list)
-        report["overlays"]["currentsLines"] = currents_block.get("overlay")
+        try:
+            report["overlays"] = write_overlays(maps, report.get("seed", "?"),
+                                                report.get("rng", "?"),
+                                                extra=climate_layers_list)
+            report["overlays"]["currentsLines"] = currents_block.get("overlay")
+        except Exception as _ov_err:
+            report["overlays"] = {"error": str(_ov_err), "layers": []}
+            report["overlaysError"] = str(_ov_err)
         # GEN-0 / C0: стартовое состояние мира (t=0) + бюджетный отчёт.
         # Строим state ДО экспорта срезов: geo/water-поля planet.field/1 читают
         # реальные значения из t0_state через FieldContext.state (W2-GEN).
@@ -1374,18 +1343,10 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
                     "plates": list(params.plate_texture),
                 },
                 "params": params.to_dict(),
-                # Поля конвейера климата (CLIMATE-07): по ним архивное превью
-                # строит WeatherModel без пересчёта мира (сетка 1°, float32).
+                # VEC-V4c-b1: climate fields cached from vector CLI projection for export/preview.
                 "climate": cache_pipeline_fields(climate, seed, algorithm),
-                # Полный результат конвейера для --export-only/--from-cache (MVP).
-                # T12: в polygon-режиме это скомпилированные срезы сетки
-                # источника (mesh_map_report -> report_view, nearest-center):
-                # совместимы с field_export/state_export и cache_store;
-                # сырой mesh-выход — в `climate_mesh` (полные поля по ячейкам).
+                # Полный результат конвейера для --export-only/--from-cache.
                 "climate_full": climate_outputs,
-                **({"climate_mesh": climate}
-                   if isinstance(climate_outputs, dict)
-                   and climate_outputs is not climate else {}),
             }, handle, protocol=4)
         _stage_ok("artifacts", seconds=round(time.monotonic() - t_art, 3), artifacts=[
             "maps/climate/temperature-annual.json",
@@ -1475,13 +1436,8 @@ def export_only(out_dir: Path, *, source_dir: Path, export_fields: str,
     params = src["params"]
     seed = src["seed"]
     rng_algorithm = src["rng_algorithm"]
-    if (isinstance(climate, dict) and climate.get("mesh_mode") == "polygon"
-            and not climate.get("mesh_map")):
-        # T12: экспорт из mesh-кэша — нативный компилятор выходов.
-        # Новый кэш хранит скомпилированный report_view в `climate_full`
-        # (mesh_map=True) и сырой mesh-выход в `climate_mesh`; старый кэш
-        # (climate_full == сырой mesh) компилируется на месте.
-        climate = mesh_map_report(climate, params)["report_view"]
+    # VEC-V4c-b1: reference mesh/grid orchestration removed. Legacy polygon mesh
+    # caches are no longer compilable here; export expects vector/grid-shaped cache.
 
     # Минимальный report: фиксируем источник и экспорт. Полный climate report
     # не пересчитывается (export-only). создаём до build_t0_state.
@@ -1679,27 +1635,19 @@ def main(argv: list[str] | None = None) -> int:
                         help="формат экспортного файла поля: json (default) или yaml")
     parser.add_argument("--moisture-prepass", choices=["full", "fast", "skip"], default=os.environ.get("PLANETGEN_MOISTURE_PREPASS", "full"),
                         help="prepass облачности: full (2 прогона moisture, идентично) | fast/skip (1 прогон, быстрее, НЕ идентично)")
-    parser.add_argument("--climate-engine", choices=["auto", "vector", "mesh", "grid"], default=None,
-                        help="Climate engine: vector (V4b-3b DEFAULT, domain/relief-anchored vector pipeline) | mesh (reference/debug polygon mesh) | grid (reference/debug raster grid) | auto (alias of vector). Without --climate-engine default is vector (ownership switch D1/V4).")
-    parser.add_argument("--climate-mesh", choices=["polygon", "grid"], default=None,
-                        help="Reference/debug subset for legacy mesh/grid engine: polygon|grid. DEPRECATED as ownership selector; prefer --climate-engine. If passed without --climate-engine, treated as explicit reference mode for backward compat (warning printed).")
+    parser.add_argument("--climate-engine", choices=["auto", "vector"], default=None,
+                        help="Climate engine: vector (default). Reference mesh/grid engines were retired in V4c-b1; explicit mesh/grid is rejected.")
     parser.add_argument("--currents-seed-step", type=_positive_finite_float, default=None,
                         metavar="DEG",
-                        help="шаг сетки затравок линий течений, градусы (широта и долгота); default 25°; конечное число > 0")
-    parser.add_argument("--mesh-freq", type=int, default=None,
-                        help="частота икосаэдрической геосетки polygon-режима (default: авто по шагу растра)")
-    parser.add_argument("--mesh-refine-levels", type=int, default=None,
-                        help="уровни красно-зелёного сгущения Mesh (default: 2 при freq>=32, 0 для малого freq)")
-    parser.add_argument("--mesh-refine-threshold", type=float, default=None,
-                        help="порог сгущения Mesh (default 0.85)")
+                        help="шаг сетки затравок линий течений, градусы (широта и долгота); default 25 deg; конечное число > 0")
     parser.add_argument("--mesh-steps", type=int, default=None,
-                        help="переопределить число шагов всех итеративных стадий polygon-режима (для тестов/e2e)")
+                        help="переопределить число шагов итеративных стадий vector climate pipeline (для тестов/e2e)")
     parser.add_argument("--mesh-steps-moisture", type=int, default=None,
-                        help="число шагов MOISTURE в polygon-режиме (default 4800)")
+                        help="число шагов MOISTURE в vector climate pipeline (default по pipeline)")
     parser.add_argument("--mesh-steps-ebalance", type=int, default=None,
-                        help="число шагов ENERGY_BALANCE в polygon-режиме (default 600)")
+                        help="число шагов ENERGY_BALANCE/energy в vector climate pipeline (default по pipeline)")
     parser.add_argument("--mesh-steps-ocean", type=int, default=None,
-                        help="число шагов OCEAN в polygon-режиме (default 300)")
+                        help="число шагов OCEAN в vector climate pipeline (default по pipeline)")
     parser.add_argument("--compute", choices=["auto", "cpu", "gpu"], default=os.environ.get("PLANETGEN_COMPUTE_BACKEND", "auto"),
                         help="режим вычислений: cpu (native CPU/python fallback), gpu (Vulkan, требует рабочий GPU backend), auto (по умолчанию)")
     parser.add_argument("--cpu", action="store_true", help="алиас --compute cpu")
@@ -1821,11 +1769,7 @@ def main(argv: list[str] | None = None) -> int:
                      rerun=args.rerun,
                      progress_file=args.progress_file,
                      checkpoint_file=args.checkpoint,
-                     mesh_mode=args.climate_mesh,
                      climate_engine=args.climate_engine,
-                     mesh_freq=args.mesh_freq,
-                     mesh_refine_levels=args.mesh_refine_levels,
-                     mesh_refine_threshold=args.mesh_refine_threshold,
                      mesh_steps_moisture=args.mesh_steps_moisture,
                      mesh_steps_ebalance=args.mesh_steps_ebalance,
                      mesh_steps_ocean=args.mesh_steps_ocean,

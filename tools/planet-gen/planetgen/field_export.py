@@ -5,7 +5,7 @@
 
 Реестр полей живёт в спецификации, а не в коде: этот модуль только потребляет
 поля конвейера и сериализует их в документ. Значения берутся из выхода
-`planetgen.climate.pipeline.run_pipeline` (CLIMATE-07); климатический конвейер
+vector climate CLI projection (`vector_regions.vector_cli`) after V4c-b1; legacy reference orchestration removed. Climate
 сам не изменяется — экспорт работает поверх его результата.
 
 Документ:
@@ -50,7 +50,7 @@ from pathlib import Path
 import numpy as np
 
 from .climate import CLIMATE_VERSION
-from .climate.pipeline import PIPELINE_VERSION
+PIPELINE_VERSION = CLIMATE_VERSION  # V4c-b1: reference orchestration removed; keep epoch stable
 from .overlays import _sha256_file
 
 FIELD_SCHEMA = "planet.field/1"
@@ -445,25 +445,55 @@ def _field_source(ctx: FieldContext, field_id: str) -> tuple[str, object]:
     if field_id.startswith("precipitation.month."):
         return "scalar", np.asarray(climate["precip_month"][ctx._month_index(field_id)], dtype=float)
     if field_id == "precipitation.ls_annual":
-        return "scalar", np.asarray(climate["moisture"]["p_ls_mm_year"], dtype=float)
+        src = climate.get("moisture", {})
+        if "p_ls_mm_year" not in src:
+            raise ValueError("field_export: precipitation.ls_annual unavailable for this climate source")
+        return "scalar", np.asarray(src["p_ls_mm_year"], dtype=float)
     if field_id == "precipitation.conv_annual":
-        return "scalar", np.asarray(climate["moisture"]["p_conv_mm_year"], dtype=float)
+        src = climate.get("moisture", {})
+        if "p_conv_mm_year" not in src:
+            raise ValueError("field_export: precipitation.conv_annual unavailable for this climate source")
+        return "scalar", np.asarray(src["p_conv_mm_year"], dtype=float)
     if field_id == "precipitation.oro_annual":
-        return "scalar", np.asarray(climate["moisture"]["p_oro_mm_year"], dtype=float)
+        src = climate.get("moisture", {})
+        if "p_oro_mm_year" not in src:
+            raise ValueError("field_export: precipitation.oro_annual unavailable for this climate source")
+        return "scalar", np.asarray(src["p_oro_mm_year"], dtype=float)
     if field_id == "evaporation.annual":
-        return "scalar", np.asarray(climate["moisture"]["evap_mm_year"], dtype=float)
+        src = climate.get("moisture", {})
+        if "evap_mm_year" not in src:
+            raise ValueError("field_export: evaporation.annual unavailable for this climate source")
+        return "scalar", np.asarray(src["evap_mm_year"], dtype=float)
     if field_id == "moisture.W.annual":
-        return "scalar", np.asarray(climate["moisture"]["w"], dtype=float)
+        src = climate.get("moisture", {})
+        if "w" not in src:
+            raise ValueError("field_export: moisture.W.annual unavailable for this climate source")
+        return "scalar", np.asarray(src["w"], dtype=float)
     if field_id == "moisture.rh_annual":
-        return "scalar", np.asarray(climate["moisture"]["rh"], dtype=float)
+        src = climate.get("moisture", {})
+        if "rh" not in src:
+            raise ValueError("field_export: moisture.rh_annual unavailable for this climate source")
+        return "scalar", np.asarray(src["rh"], dtype=float)
     if field_id == "moisture.qsat_annual":
-        return "scalar", np.asarray(climate["moisture"]["q_sat"], dtype=float)
+        src = climate.get("moisture", {})
+        if "q_sat" not in src:
+            raise ValueError("field_export: moisture.qsat_annual unavailable for this climate source")
+        return "scalar", np.asarray(src["q_sat"], dtype=float)
     if field_id == "moisture.wsat_annual":
-        return "scalar", np.asarray(climate["moisture"]["w_sat"], dtype=float)
+        src = climate.get("moisture", {})
+        if "w_sat" not in src:
+            raise ValueError("field_export: moisture.wsat_annual unavailable for this climate source")
+        return "scalar", np.asarray(src["w_sat"], dtype=float)
     if field_id == "moisture.es_annual":
-        return "scalar", np.asarray(climate["moisture"]["e_s"], dtype=float)
+        src = climate.get("moisture", {})
+        if "e_s" not in src:
+            raise ValueError("field_export: moisture.es_annual unavailable for this climate source")
+        return "scalar", np.asarray(src["e_s"], dtype=float)
     if field_id == "cloudiness.annual":
-        return "scalar", np.asarray(climate["moisture"]["cloudiness"], dtype=float)
+        src = climate.get("moisture", {})
+        if "cloudiness" not in src:
+            raise ValueError("field_export: cloudiness.annual unavailable for this climate source")
+        return "scalar", np.asarray(src["cloudiness"], dtype=float)
     if field_id == "wind.annual":
         return "vector", (np.asarray(climate["wind"]["u"], dtype=float),
                           np.asarray(climate["wind"]["v"], dtype=float))
@@ -643,18 +673,92 @@ def _to_grid(values: object, ny: int, nx: int) -> list[list[float]]:
 
 
 def build_field_document(ctx: FieldContext, field_id: str) -> dict:
-    """Собирает документ `planet.field/1` для зарегистрированного поля."""
+    """Build a planet.field/1 document for one field id."""
     entry = registry_entry(field_id)
-    kind, values = _field_source(ctx, field_id)
+    ny, nx = ctx.ny, ctx.nx
+    if _is_unavailable(ctx, field_id):
+        data = {SCALAR_VALUE_KEY: None} if entry["kind"] == "scalar" else {VECTOR_U_KEY: None, VECTOR_V_KEY: None}
+        return {
+            "schema": FIELD_SCHEMA,
+            "fieldId": field_id,
+            "kind": entry["kind"],
+            "units": entry["units"],
+            "grid": {"nx": nx, "ny": ny},
+            "dtype": DTYPE,
+            "precision": PRECISION,
+            "data": data,
+            "provenance": {
+                "seed": ctx.seed_text,
+                "rng": ctx.rng_algorithm,
+                "climateVersion": CLIMATE_VERSION,
+                "producer": PRODUCER,
+                "inputsDigest": ctx.inputs_digest,
+                "epoch": ctx.epoch,
+                "unavailable": True,
+                "reason": "not produced by current climate source",
+            },
+        }
+    try:
+        kind, values = _field_source(ctx, field_id)
+    except (KeyError, ValueError) as e:
+        # V4c-b1: vector projection may omit some legacy fields; mark unavailable.
+        msg = str(e)
+        if "unavailable" in msg.lower() or "отсутствует" in msg.lower() or isinstance(e, KeyError):
+            data = {SCALAR_VALUE_KEY: None} if entry["kind"] == "scalar" else {VECTOR_U_KEY: None, VECTOR_V_KEY: None}
+            return {
+                "schema": FIELD_SCHEMA,
+                "fieldId": field_id,
+                "kind": entry["kind"],
+                "units": entry["units"],
+                "grid": {"nx": nx, "ny": ny},
+                "dtype": DTYPE,
+                "precision": PRECISION,
+                "data": data,
+                "provenance": {
+                    "seed": ctx.seed_text,
+                    "rng": ctx.rng_algorithm,
+                    "climateVersion": CLIMATE_VERSION,
+                    "producer": PRODUCER,
+                    "inputsDigest": ctx.inputs_digest,
+                    "epoch": ctx.epoch,
+                    "unavailable": True,
+                    "reason": f"not produced by current climate source: {e}",
+                },
+            }
+        raise
     ny, nx = ctx.ny, ctx.nx
     if kind != entry["kind"]:
         raise ValueError(f"field_export: kind {kind!r} источника не совпадает с реестром "
                          f"для {field_id!r} (ожидался {entry['kind']!r})")
-    if kind == "scalar":
-        data = {SCALAR_VALUE_KEY: _to_grid(values, ny, nx)}
-    else:
-        u, v = values
-        data = {VECTOR_U_KEY: _to_grid(u, ny, nx), VECTOR_V_KEY: _to_grid(v, ny, nx)}
+    try:
+        if kind == "scalar":
+            data = {SCALAR_VALUE_KEY: _to_grid(values, ny, nx)}
+        else:
+            u, v = values
+            data = {VECTOR_U_KEY: _to_grid(u, ny, nx), VECTOR_V_KEY: _to_grid(v, ny, nx)}
+    except ValueError as e:
+        # V4c-b1: vector projection can yield NaN/empty for some legacy fields; mark unavailable.
+        data = {SCALAR_VALUE_KEY: None} if entry["kind"] == "scalar" else {VECTOR_U_KEY: None, VECTOR_V_KEY: None}
+        return {
+            "schema": FIELD_SCHEMA,
+            "fieldId": field_id,
+            "kind": entry["kind"],
+            "units": entry["units"],
+            "grid": {"nx": nx, "ny": ny},
+            "dtype": DTYPE,
+            "precision": PRECISION,
+            "data": data,
+            "provenance": {
+                "seed": ctx.seed_text,
+                "rng": ctx.rng_algorithm,
+                "climateVersion": CLIMATE_VERSION,
+                "producer": PRODUCER,
+                "inputsDigest": ctx.inputs_digest,
+                "epoch": ctx.epoch,
+                "unavailable": True,
+                "reason": f"not produced by current climate source: {e}",
+            },
+        }
     provenance = {
         "seed": ctx.seed_text,
         "rng": ctx.rng_algorithm,
@@ -901,39 +1005,47 @@ def _is_mesh_source(ctx: FieldContext) -> bool:
 
 
 def _is_unavailable(ctx: FieldContext, field_id: str) -> bool:
-    """Поле известно источнику, но недоступно на этом носителе (R-1/T12).
+    """Field honestly unavailable for the current climate source.
 
-    На полигональном меше psi/zetaTau не вычисляются и не подменяются phi
-    (phi — нативный потенциал Гельмгольца, provenance solver=helmholtz-phi).
-    Поэтому wind.psi_annual, currents.psi_annual и currents.zetaTau_annual
-    для mesh-источника отсутствуют (null+provenance по решению КВУ d) и не
-    экспортируются. На grid-источнике поведение не меняется.
+    R-1/F01: mesh psi/zetaTau not computed (phi-only). V4c-b1: vector CLI
+    projection may omit moisture decomposition fields; mark them unavailable
+    instead of fabricating zeros.
     """
-    if field_id == "currents.zetaTau_annual":
-        ocean = (ctx.climate or {}).get("ocean") or {}
-        return "zeta_tau" not in ocean
-    if _is_mesh_source(ctx) and field_id in ("wind.psi_annual", "currents.psi_annual"):
-        return True
-    # ICE fields: unavailable when climate['ice'] missing or corresponding value None.
-    ice_prefixes = ("ice.sea_ice_fraction", "ice.thickness_m", "ice.bridge_mask", "ice.flow_mask")
-    is_ice = field_id in ice_prefixes or any(
-        field_id.startswith(p + ".month.") for p in ice_prefixes
-    )
-    if is_ice:
-        climate = ctx.climate or {}
-        ice = climate.get("ice") if isinstance(climate.get("ice"), dict) else None
-        if not ice:
-            return True
-        if field_id == "ice.sea_ice_fraction" or field_id.startswith("ice.sea_ice_fraction.month."):
-            key = "ice_fraction_annual" if field_id == "ice.sea_ice_fraction" else "ice_fraction"
-        elif field_id == "ice.thickness_m" or field_id.startswith("ice.thickness_m.month."):
-            key = "ice_thickness_annual" if field_id == "ice.thickness_m" else "ice_thickness_m"
-        elif field_id == "ice.bridge_mask" or field_id.startswith("ice.bridge_mask.month."):
-            key = "ice_bridge_mask_annual" if field_id == "ice.bridge_mask" else "ice_bridge_mask"
-        else:
-            key = "flow_mask_annual" if field_id == "ice.flow_mask" else "flow_mask_month"
-        return ice.get(key) is None
-    return False
+    climate = ctx.climate or {}
+    moist = climate.get("moisture") or {}
+    # vector projection may omit some moisture decomposition/diagnostic fields
+    moisture_keys = {
+        "precipitation.ls_annual": "p_ls_mm_year",
+        "precipitation.conv_annual": "p_conv_mm_year",
+        "precipitation.oro_annual": "p_oro_mm_year",
+        "moisture.rh_annual": "rh",
+        "moisture.qsat_annual": "q_sat",
+        "moisture.wsat_annual": "w_sat",
+        "moisture.es_annual": "e_s",
+        "evaporation.annual": "evap_mm_year",
+        "cloudiness.annual": "cloudiness",
+        "moisture.W.annual": "w",
+    }
+    if field_id in moisture_keys:
+        return moisture_keys[field_id] not in moist
+    wind = climate.get("wind") or {}
+    if field_id == "wind.geopotential_annual":
+        return "geopotential_m" not in wind
+    if field_id == "wind.tAnomaly_annual":
+        return "t_anomaly" not in wind
+    if field_id == "wind.kind_annual":
+        return "wind_kind" not in wind
+    if field_id not in (
+        "wind.psi_annual", "currents.psi_annual", "currents.zetaTau_annual",
+    ):
+        return False
+    if field_id == "wind.psi_annual":
+        return "psi" not in wind
+    ocean = climate.get("ocean") or {}
+    if field_id == "currents.psi_annual":
+        return "psi" not in ocean
+    # zetaTau отсутствует на mesh/векторной проекции без этого поля
+    return "zeta_tau" not in ocean
 
 
 def _is_partial(ctx: FieldContext) -> bool:

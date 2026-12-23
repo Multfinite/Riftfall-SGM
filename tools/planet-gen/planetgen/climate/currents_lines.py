@@ -4,7 +4,7 @@
 `ocean.current_kind` (uint8, стадия OCEAN §7.7.7). Поля — регулярные срезы
 `(ny, nx)` центров ячеек: строка 0 — север (`lat = 90° − (j+0.5)·180°/ny`),
 столбец 0 — запад (`lon = −180° + (i+0.5)·360°/nx`), долгота замкнута.
-В polygon-режиме срезы приходят из `mesh_map_report.report_view`
+В polygon-режиме срезы приходят из `report_view (legacy name, retired)`
 (nearest-center на сетке источника), в grid — нативные поля конвейера.
 
 Алгоритм (чистая детерминированная функция, без времени процесса и RNG):
@@ -496,7 +496,7 @@ def write_currents_lines(maps, params, climate: dict, *,
                          **kwargs) -> tuple[dict, dict | None]:
     """Пишет `maps/currents-lines.geojson` из годовых полей `climate`.
 
-    `climate` — выход конвейера (grid) или `mesh_map_report.report_view`
+    `climate` — выход конвейера (grid) или `report_view (legacy name, retired)`
     (polygon): используются срезы `ocean.u`, `ocean.v`, `ocean.current_kind`
     `(ny, nx)`. Возвращает `(block, layer)`: `block` — для
     `report["currentsLines"]`; `layer` — запись `currents.lines` для

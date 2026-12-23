@@ -663,7 +663,7 @@ def seasonal_energy_balance_cells(t_annual, flux_month, alpha_month, is_water,
     - `belts` — число широтных поясов для D-переноса, целое >= 2
       (`DEFAULT_BELTS = 36`); если пояса пусты, число уменьшается до
       наибольшего допустимого из `(36, 24, 18, 12, 6, 4)` (как
-      `_effective_belts` в mesh_pipeline), иначе `ValueError`;
+      `_effective_belts` в legacy mesh pipeline), иначе `ValueError`;
     - `areas` — площади ячеек, м², `(N,)`, для взвешивания поясных средних
       (None — равные веса);
     - `radius` — радиус планеты, м, для метрики меридионального переноса.

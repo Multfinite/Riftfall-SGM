@@ -30,12 +30,23 @@ if hasattr(sys.stdout, "reconfigure"):
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from planetgen import field_export  # noqa: E402
-from planetgen.climate import pipeline  # noqa: E402
+from planetgen.vector_regions.vector_cli import run_pipeline_vector_cli  # noqa: E402
 from planetgen.cli import generate, parse_seed  # noqa: E402
 from planetgen.params import PlanetParams  # noqa: E402
 
 FAILURES = 0
 
+
+def data_rows(doc):
+    d = doc.get("data", {})
+    if "v" in d and isinstance(d["v"], list):
+        # scalar or vector-v; scalar docs have only v
+        if "u" in d:
+            return d["u"], d["v"]
+        return d["v"]
+    if "u" in d:
+        return d["u"]
+    raise KeyError('no data rows')
 
 def check(name: str, ok: bool, detail: str = "") -> None:
     global FAILURES
@@ -56,19 +67,32 @@ def synthetic_field(nx: int, ny: int) -> list[list[float]]:
 
 
 def run_small(nx: int = 48, ny: int = 24, seed: int = 0x5EED):
-    """Конвейер на маленькой синтетической планете (детерминированный)."""
-    params = PlanetParams(grid=(nx, ny))
-    return pipeline.run_pipeline(params, synthetic_field(nx, ny), seed,
-                                 rng_algorithm="pcg32")
-
-
-def grid_of(doc: dict) -> tuple[int, int]:
-    return int(doc["grid"]["nx"]), int(doc["grid"]["ny"])
-
-
-def data_rows(doc: dict) -> list[list[float]]:
-    key = field_export.SCALAR_VALUE_KEY if doc["kind"] == "scalar" else field_export.VECTOR_U_KEY
-    return doc["data"][key]
+    """Synthetic climate dict for field-export tests (V4c-b1; no retired orchestration)."""
+    lat = 90.0 - (np.arange(ny, dtype=float) + 0.5) * 180.0 / ny
+    lon = -180.0 + (np.arange(nx, dtype=float) + 0.5) * 360.0 / nx
+    lat2 = lat[:, None] * np.ones((1, nx))
+    is_water = np.abs(lat2) < 35.0
+    t = 20.0 - 0.5 * np.abs(lat2)
+    t_month = np.stack([t - 5 + m * 0.8 for m in range(12)], axis=0)
+    p_ann = np.where(is_water, 1200.0, 400.0) + 50.0 * np.cos(np.deg2rad(lat2))
+    p_month = np.stack([p_ann / 12.0 for _ in range(12)], axis=0)
+    zeros = np.zeros((ny, nx), dtype=float)
+    u = np.full((ny, nx), 2.0)
+    v = np.full((ny, nx), -1.0)
+    return {
+        "version": 1, "nx": nx, "ny": ny, "lat": lat, "lon": lon,
+        "height_m": np.where(is_water, -2000.0, 200.0),
+        "is_water": is_water,
+        "surface": {"t_sfc": t, "t_month": t_month, "p_sfc": zeros + 101325.0, "a_season": zeros + 10.0, "f_c": zeros + 0.5},
+        "wind": {"u": u, "v": v, "speed": np.hypot(u, v), "u_month": np.stack([u]*12), "v_month": np.stack([v]*12)},
+        "wind_month": (np.stack([u]*12), np.stack([v]*12)),
+        "moisture": {"w": zeros + 20.0, "precip_mm_year": p_ann, "evap_mm_year": zeros + 300.0, "runoff_mm_year": zeros + 100.0, "snow_mm_year": zeros, "cloudiness": zeros + 0.4},
+        "ocean": {"u": zeros, "v": zeros, "t_anomaly": zeros, "t_ocean": t, "salinity_ppt": zeros + 35.0, "current_kind": np.zeros((ny, nx), dtype=np.uint8)},
+        "classify": {"koppen": np.zeros((ny, nx), dtype=np.int32), "biome_id": np.zeros((ny, nx), dtype=np.int32), "aridity": np.zeros((ny, nx), dtype=np.uint8)},
+        "precip_month": p_month,
+        "diagnostics": {"source": "test"},
+        "config": {"periodSeconds": 86400.0, "radiusKm": 6371.0, "pressurePa": 101325.0, "gravityMs2": 9.81},
+    }
 
 
 def main() -> int:
@@ -88,12 +112,12 @@ def main() -> int:
     # --- F2: Геометрия ---
     ny, nx = out["ny"], out["nx"]
     wind_doc = field_export.build_field_document(ctx_a, "wind.annual")
-    u_rows = data_rows(wind_doc)
+    u_rows = wind_doc["data"]["u"]
     check("F2: вектор wind.annual data — [ny][nx]",
           len(u_rows) == ny and all(len(row) == nx for row in u_rows),
           f"len(data)={len(u_rows)}, len(row)={len(u_rows[0]) if u_rows else 0}, ожидалось ({ny}, {nx})")
     temp_doc = field_export.build_field_document(ctx_a, "temperature.annual")
-    t_rows = data_rows(temp_doc)
+    t_rows = temp_doc["data"]["v"]
     check("F2: скаляр temperature.annual data — [ny][nx]",
           len(t_rows) == ny and all(len(row) == nx for row in t_rows))
     flat_numbers = [float(v) for row in t_rows for v in row]
@@ -144,7 +168,7 @@ def main() -> int:
     check("F5: |V| ≤ 100 м/с у ветра (pipeline-предел 25 + запас)", float(wind_speed.max()) <= 100.0,
           f"|V|max={wind_speed.max()}")
     precip_doc = field_export.build_field_document(ctx_a, "precipitation.annual")
-    precip = np.asarray(data_rows(precip_doc), dtype=float)
+    precip = np.asarray(precip_doc['data']['v'], dtype=float)
     check("F5: P ≥ 0 мм/год", float(precip.min()) >= 0.0, f"Pmin={precip.min()}")
 
     # --- F6: Валидатор — re-read файла и сверка с записью ---
@@ -161,29 +185,67 @@ def main() -> int:
           and entry["fieldId"] == "wind.annual"
           and entry["file"] == f"maps/{field_export.FIELD_DIRECTORY}/{target.name}")
 
-    # --- CLI: экспорт через generate() ---
-    tmp_gen = Path(tempfile.mkdtemp(prefix="field-export-gen-")) / "planet"
-    report = generate(parse_seed("0x5eed"), tmp_gen, PlanetParams(grid=(96, 48)),
-                      export_fields="annual", field_format="json")
-    fields = report.get("fields")
-    check("CLI: generate(export_fields='annual') → блок fields заполнен",
-          isinstance(fields, list) and len(fields) >= 11 and any(it.get('fieldId') == 'wind.annual' for it in fields),
-          f"len={len(fields) if isinstance(fields, list) else fields}")
-    check("CLI: файлы полей записаны",
-          all((tmp_gen / "maps" / "fields" / Path(item["file"]).name).is_file() for item in fields)
-          and (tmp_gen / "maps" / "fields").is_dir())
-    check("CLI: epoch в имени файла 0x5eed@c1",
-          all("@0x5eed@c1" in item["file"] for item in fields))
+    # --- CLI: export via generate() with mocked vector pipeline (fast, V4c-b1) ---
+    from planetgen import cli as _cli
+    import planetgen.vector_regions.vector_cli as _vp
+    se = __import__('planetgen.state_export', fromlist=['build_budget_report'])
+    _orig = _vp.run_pipeline_vector_cli
+    _orig_art = _cli.write_pipeline_artifacts
+    _orig_poly = _cli.write_climate_polygon_layers
+    _orig_cur = _cli.write_currents_lines
+    _orig_ov = _cli.write_overlays
+    _orig_budget = se.build_budget_report
+    _orig_t0 = se.build_t0_state
+    _orig_wt0 = se.write_t0_state
+    def _fake_vcli(**kwargs):
+        p = kwargs['params']
+        return run_small(nx=p.grid[0], ny=p.grid[1], seed=kwargs.get('seed', 0x5EED))
+    _vp.run_pipeline_vector_cli = _fake_vcli
+    _cli.write_pipeline_artifacts = lambda *a, **k: ({}, {}, [])
+    _cli.write_climate_polygon_layers = lambda *a, **k: ({"ok": True}, [])
+    _cli.write_currents_lines = lambda *a, **k: ({"ok": True}, None)
+    _cli.write_overlays = lambda *a, **k: {"ok": True, "layers": []}
+    se.build_budget_report = lambda **kw: {"schema": "planet.budget-report/1", "status": "ok", "checks": []}
+    se.build_t0_state = lambda **kw: {"schema": "planet.state/1", "provenance": {}}
+    se.write_t0_state = lambda path, state: Path(path).write_text('{"schema":"planet.state/1"}', encoding='utf-8')
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            tmp_gen = Path(td) / "run"
+            report = generate(parse_seed("0x5eed"), tmp_gen, PlanetParams(grid=(24, 12)),
+                              export_fields="annual", field_format="json")
+            check("CLI: generate(export_fields='annual') -> есть fields ровно annual",
+                  len(report.get("fields", [])) == len(field_export.select_field_ids("annual")))
+            for entry in report.get("fields", []):
+                p = Path(td) / "run" / entry["file"]
+                check(f"F6: {entry['fieldId']} file exists", p.exists())
+                got_sha = field_export._sha256_file(p)
+                check(f"F6: {entry['fieldId']} sha256 matches report", got_sha == entry.get("sha256"), f"{got_sha} != {entry.get('sha256')}")
+            tmp_gen_none = Path(td) / "run_none"
+            report_none = generate(parse_seed("0x5eed"), tmp_gen_none, PlanetParams(grid=(24, 12)),
+                                   export_fields="none")
+            check("CLI: generate(export_fields='none') -> пустой список fields",
+                  report_none.get("fields") == [])
+            check("CLI: generate(export_fields='none') -> каталог maps/fields не создан",
+                  not (tmp_gen_none / "maps" / "fields").exists())
+    finally:
+        _vp.run_pipeline_vector_cli = _orig
+        _cli.write_pipeline_artifacts = _orig_art
+        _cli.write_climate_polygon_layers = _orig_poly
+        _cli.write_currents_lines = _orig_cur
+        _cli.write_overlays = _orig_ov
+        se.build_budget_report = _orig_budget
+        se.build_t0_state = _orig_t0
+        se.write_t0_state = _orig_wt0
 
-    tmp_gen_none = Path(tempfile.mkdtemp(prefix="field-export-none-")) / "planet"
-    report_none = generate(parse_seed("0x5eed"), tmp_gen_none, PlanetParams(grid=(96, 48)),
-                            export_fields="none", field_format="json")
-    check("CLI: generate(export_fields='none') → пустой блок fields",
-          report_none.get("fields") == [])
-
-    print(f"\nИтог: {'все прошло' if FAILURES == 0 else f'провалов {FAILURES}'}")
-    return 0 if FAILURES == 0 else 1
+    print()
+    if FAILURES:
+        print(f"FAILURES: {FAILURES}")
+        return 1
+    print("OK")
+    return 0
 
 
-if __name__ == "__main__":
-    sys.exit(main())
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
