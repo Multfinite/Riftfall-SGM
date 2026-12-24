@@ -115,6 +115,12 @@ if(RIFTFALL_BUILD_STAGE1)
     target_link_libraries(riftfall_sgm_projection_tests PRIVATE riftfall_sgm_lib ${SGM_DOCTEST_TARGET})
     add_test(NAME riftfall_sgm_projection_tests COMMAND riftfall_sgm_projection_tests)
 
+    # Remainder: the noise core is std-only header-only, but this doctest target
+    # stays inside RIFTFALL_BUILD_STAGE1 and links riftfall_sgm_core ->
+    # riftfall::contracts (FetchContent/network), so it cannot be built offline
+    # without stage1/contracts. Keep existing targets intact; extracting an
+    # offline std-only noise test target (doctest_hdr only) is planned for
+    # M1-D2 in the clone build dir build-msvc (MSVC 14.51 + doctest/deps).
     add_executable(riftfall_sgm_noise_tests tests/test_sgm_noise_core.cpp)
     target_link_libraries(riftfall_sgm_noise_tests PRIVATE riftfall_sgm_core ${SGM_DOCTEST_TARGET})
     add_test(NAME riftfall_sgm_noise_tests COMMAND riftfall_sgm_noise_tests)

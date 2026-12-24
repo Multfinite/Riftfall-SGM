@@ -4,6 +4,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace riftfall::sgm::noise {
@@ -29,6 +30,8 @@ struct NoiseParams {
 // the core interface is std-only and accepts test fakes.
 struct OrientationProvider {
     virtual ~OrientationProvider() = default;
+    // `source` names the orientation source (e.g. layer/field/plate id) for
+    // anisotropic plugins; the core passes it through without interpreting it.
     virtual double orientationAt(const NoiseCoord& p, std::string_view source) const = 0;
 };
 
@@ -55,10 +58,17 @@ public:
                            const OrientationProvider& orientation) const = 0;
 };
 
+// Lifetime/concurrency contract (std-only M1 core):
+// - Registration is single-threaded static startup, before runtime find().
+//   No mutex is provided; concurrent register/find is not supported (M2+).
+// - find() returns a non-owning pointer into the registry's vector. Any pointer
+//   is valid only until the next registerPlugin(), which may reallocate; do not
+//   cache it across registrations. Register all plugins at startup.
 class NoisePluginRegistry {
 public:
     static NoisePluginRegistry& instance();
 
+    // Startup-only: may reallocate plugins_, invalidating earlier find() pointers.
     NoiseResult registerPlugin(std::unique_ptr<NoisePlugin> plugin) {
         if (!plugin) return NoiseResult::failure("null noise plugin");
         const std::string_view id = plugin->id();

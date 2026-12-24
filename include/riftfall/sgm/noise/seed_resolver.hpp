@@ -10,6 +10,9 @@ namespace riftfall::sgm::noise {
 
 // Sentinel: a mask that yields this means "no mask value" -> pass-through
 // of the generator seed (spec: default seed_mask).
+// Invariant: NO_SEED_MASK is reserved and mask providers must never return it
+// as a real plate/chunk/field/region id or hash. An explicit optional/bool
+// "has mask" channel is deferred (ABI unchanged in M1).
 constexpr std::uint64_t NO_SEED_MASK = 0xFFFFFFFFFFFFFFFFull;
 
 enum class SeedSourceKind : std::uint8_t { PassThrough, Constant, Mask };
@@ -34,6 +37,7 @@ struct SeedSource {
 // sentinel; the flecs/field-backed implementation is wired by the runtime
 // adapter (slice 2+). Plate ids / chunk hashes / field quantisation live
 // behind this interface so the resolver stays std-only and testable.
+// Implementations must not return NO_SEED_MASK for a real id/hash.
 struct MaskContext {
     virtual ~MaskContext() = default;
     virtual std::uint64_t plateIdAt(const NoiseCoord&) const { return NO_SEED_MASK; }
@@ -69,7 +73,10 @@ public:
     }
 
 private:
-    std::uint64_t combine(std::uint64_t a, std::uint64_t b, const std::string& op) const {
+    // Pure unsigned arithmetic on string_view: formally non-throwing.
+    // Unknown op defaults to xor; validating `op` is the responsibility of the
+    // future YAML NoiseStackCompiler/adapter (M1-C), not of runtime resolve().
+    std::uint64_t combine(std::uint64_t a, std::uint64_t b, std::string_view op) const noexcept {
         if (op == "add") return a + b;
         if (op == "mul") return a * b;
         return a ^ b;  // xor default

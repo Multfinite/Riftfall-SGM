@@ -5,7 +5,9 @@
 #include "riftfall/sgm/noise/noise_plugin.hpp"
 #include "riftfall/sgm/noise/seed_resolver.hpp"
 
+#include <cstdint>
 #include <memory>
+#include <string>
 #include <string_view>
 
 using namespace riftfall::sgm::noise;
@@ -32,11 +34,33 @@ public:
     std::string_view id() const noexcept override { return "ut_unique_plugin"; }
 };
 
+class EmptyIdPlugin : public TestPlugin {
+public:
+    std::string_view id() const noexcept override { return ""; }
+};
+
+class FixRegPluginA : public TestPlugin {
+public:
+    std::string_view id() const noexcept override { return "ut_fix_reg_a"; }
+};
+
+class FixRegPluginB : public TestPlugin {
+public:
+    std::string_view id() const noexcept override { return "ut_fix_reg_b"; }
+};
+
 struct FakeMaskContext : MaskContext {
     std::uint64_t plateIdAt(const NoiseCoord&) const override { return 7; }
+    std::uint64_t plateMotionHashAt(const NoiseCoord&) const override {
+        return 0x1122334455667788ULL;
+    }
     std::uint64_t chunkCoordHashAt(const NoiseCoord&) const override {
         return 0xABCDEF0123456789ULL;
     }
+    std::uint64_t fieldHashAt(std::string_view field, const NoiseCoord&) const override {
+        return field == "temperature" ? 0x0102030405060708ULL : NO_SEED_MASK;
+    }
+    std::uint64_t regionIdAt(const NoiseCoord&) const override { return 42; }
 };
 
 } // namespace
@@ -106,4 +130,96 @@ TEST_CASE("seed resolver pass-through / constant / mask / sentinel") {
     NoiseParams params;
     CHECK(plugin.evaluate(params, p, 1, ori) == 0.0f);
     CHECK(plugin.allowedStages() == NoiseStage::Both);
+}
+
+// Tolerant of the process-wide singleton registry: these cases only use unique
+// plugin ids and never assume the registry is empty.
+TEST_CASE("plugin registry rejects null, empty id and duplicate id") {
+    auto& reg = NoisePluginRegistry::instance();
+
+    CHECK_FALSE(reg.registerPlugin(nullptr).ok);
+    CHECK_FALSE(reg.registerPlugin(std::make_unique<EmptyIdPlugin>()).ok);
+
+    const auto first = reg.registerPlugin(std::make_unique<FixRegPluginA>());
+    REQUIRE(first.ok);
+    CHECK(reg.find("ut_fix_reg_a") != nullptr);
+
+    const auto dup = reg.registerPlugin(std::make_unique<FixRegPluginA>());
+    CHECK_FALSE(dup.ok);
+    CHECK(dup.error.find("duplicate") != std::string::npos);
+
+    CHECK(reg.find("ut_fix_reg_b") == nullptr);
+    CHECK(reg.registerPlugin(std::make_unique<FixRegPluginB>()).ok);
+    CHECK(reg.find("ut_fix_reg_b") != nullptr);
+}
+
+TEST_CASE("seed resolver add/mul/xor combine and unknown op fallback") {
+    FakeMaskContext ctx;
+    NoiseCoord p{1.0, 2.0, 3.0};
+    const std::uint64_t gen = 0x1234ULL;
+    const std::uint64_t mask = 7ULL ^ 0x00FFULL;  // plateId(7) XOR salt
+    SeedResolver res(gen, &ctx);
+
+    SeedSource src;
+    src.kind = SeedSourceKind::Mask;
+    src.mask.type = SeedMaskType::PlateId;
+    src.mask.salt = 0x00FFULL;
+
+    src.mask.op = "xor";
+    CHECK(res.resolve(src, p) == (gen ^ mask));
+    src.mask.op = "add";
+    CHECK(res.resolve(src, p) == (gen + mask));
+    src.mask.op = "mul";
+    CHECK(res.resolve(src, p) == (gen * mask));
+    // Unknown op silently defaults to xor; validation belongs to YAML compilation.
+    src.mask.op = "unknown_op";
+    CHECK(res.resolve(src, p) == (gen ^ mask));
+}
+
+TEST_CASE("seed resolver PlateMotion/Field/Region masks and sentinel") {
+    FakeMaskContext ctx;
+    NoiseCoord p{0.5, -0.25, 0.0};
+    SeedResolver res(0xABCDULL, &ctx);
+
+    SeedSource src;
+    src.kind = SeedSourceKind::Mask;
+
+    src.mask.type = SeedMaskType::PlateMotion;
+    src.mask.salt = 0x10ULL;
+    CHECK(res.resolve(src, p) == (0xABCDULL ^ (0x1122334455667788ULL ^ 0x10ULL)));
+
+    src.mask.type = SeedMaskType::Field;
+    src.mask.field = "temperature";
+    src.mask.salt = 0x20ULL;
+    CHECK(res.resolve(src, p) == (0xABCDULL ^ (0x0102030405060708ULL ^ 0x20ULL)));
+
+    src.mask.field = "missing_field";  // NO_SEED_MASK -> pass-through
+    CHECK(res.resolve(src, p) == 0xABCDULL);
+
+    src.mask.field.clear();
+    src.mask.salt = 0;
+    src.mask.type = SeedMaskType::Region;
+    CHECK(res.resolve(src, p) == (0xABCDULL ^ 42ULL));
+}
+
+TEST_CASE("seed resolver null MaskContext pass-through") {
+    NoiseCoord p{0.0, 0.0, 0.0};
+    SeedResolver res(0x5EEDULL, nullptr);
+    const SeedMaskType types[] = {
+        SeedMaskType::Default, SeedMaskType::PlateId,   SeedMaskType::PlateMotion,
+        SeedMaskType::ChunkCoord, SeedMaskType::Field,  SeedMaskType::Region
+    };
+    for (SeedMaskType type : types) {
+        SeedSource src;
+        src.kind = SeedSourceKind::Mask;
+        src.mask.type = type;
+        src.mask.op = "add";
+        src.mask.salt = 0x99ULL;
+        CHECK(res.resolve(src, p) == 0x5EEDULL);
+    }
+
+    SeedSource constant;
+    constant.kind = SeedSourceKind::Constant;
+    constant.constant = 0xFFULL;
+    CHECK(res.resolve(constant, p) == (0x5EEDULL ^ 0xFFULL));
 }
