@@ -20,19 +20,22 @@ from ..climate.artifacts import WIND_ARROWS_FILE, WIND_FIELD_FILE, WIND_STAGE
 from ..climate.currents_lines import (
     CURRENTS_FILE,
     CURRENTS_LAYER_ID,
-    CURRENTS_STAGE,
     KIND_COLD,
     KIND_COLOR,
-    KIND_LABEL,
     KIND_NAME,
     KIND_NEUTRAL,
     KIND_WARM,
     SPEED_NONE_MS,
+    SEED_STEP_DEG,
+    MAX_STEPS_PER_DIR,
+    SEED_LAT_MAX,
+    LAT_LIMIT_DEG,
+    MIN_LINE_LENGTH_DEG,
     _kind_counts,
     _round_coord,
     currents_layer_entry,
+    validate_seed_step_deg,
 )
-from ..climate.polygons import _feature as _poly_feature
 from ..overlays import _sha256_file, build_manifest, validate_manifest, write_graticule_files
 from ..vector_regions import vector_export as _vexport
 
@@ -294,7 +297,8 @@ def write_vector_wind(maps: Path, graph, vector_result: dict) -> tuple[dict | No
     return block, layers
 
 
-def _classify_current_kind(u: float, v: float, lat: float, is_water: bool, speed: float) -> int:
+def _classify_current_kind_vector(u: float, v: float, lat: float, is_water: bool, speed: float) -> int:
+    """Vector-native kinematic fallback classification (no temperature anomaly)."""
     if (not is_water) or speed < SPEED_NONE_MS:
         return 0
     # Deterministic heuristic from velocity/latitude (vector-native, no grid kind field).
@@ -305,7 +309,7 @@ def _classify_current_kind(u: float, v: float, lat: float, is_water: bool, speed
     return KIND_WARM if southward else (KIND_COLD if northward else KIND_NEUTRAL)
 
 
-def write_vector_currents_lines(maps: Path, graph, vector_result: dict) -> tuple[dict, dict]:
+def write_vector_currents_lines(maps: Path, graph, vector_result: dict, currents_seed_step: float | None = None) -> tuple[dict, dict]:
     """Write currents-lines.geojson as vector-domain line segments (no grid projection)."""
     maps = Path(maps)
     fields = _as_mapping(vector_result.get("fields"))
@@ -318,7 +322,7 @@ def write_vector_currents_lines(maps: Path, graph, vector_result: dict) -> tuple
             continue
         uu = float(u[i]); vv = float(v[i]); lat = float(d.centroid_lat); lon = float(d.centroid_lon)
         speed = float(math.hypot(uu, vv))
-        kind_code = _classify_current_kind(uu, vv, lat, True, speed)
+        kind_code = _classify_current_kind_vector(uu, vv, lat, True, speed)
         if kind_code not in KIND_NAME:
             continue
         # Small line in direction of flow; length scaled by speed, capped for readability.
@@ -360,6 +364,13 @@ def write_vector_currents_lines(maps: Path, graph, vector_result: dict) -> tuple
         "engine": "vector",
         "params": {
             "source": "vector-domain-centroids",
+            "stepDeg": SEED_STEP_DEG,
+            "maxStepsPerDirection": MAX_STEPS_PER_DIR,
+            "seedSpacingDeg": [currents_seed_step, currents_seed_step] if currents_seed_step is not None else [SEED_STEP_DEG, SEED_STEP_DEG],
+            "seedStepDeg": currents_seed_step if currents_seed_step is not None else SEED_STEP_DEG,
+            "seedLatMaxDeg": SEED_LAT_MAX,
+            "latLimitDeg": LAT_LIMIT_DEG,
+            "minLengthDeg": MIN_LINE_LENGTH_DEG,
             "minSpeedMS": SPEED_NONE_MS,
             "colorByKind": {
                 "1": {"kind": KIND_NAME[KIND_WARM], "color": KIND_COLOR[KIND_WARM]},
@@ -389,11 +400,7 @@ def write_vector_overlays(maps: Path, *, seed, rng: str, layers: list[dict]) -> 
 
 def _nearest_domain_for_grid(graph, lats, lons):
     """Nearest domain index per grid point (small canonical grids only)."""
-    dlat = np.radians(np.asarray(lats)[:, None]) - np.radians(np.asarray([d.centroid_lat for d in graph.domains])[None, :])
-    dlon = np.radians(np.asarray(lons)[:, None]) - np.radians(np.asarray([d.centroid_lon for d in graph.domains])[None, :])
-    dlon = (dlon + np.pi) % (2 * np.pi) - np.pi
-    # compute per point by broadcasting in chunks to limit memory
-    # return indices shape (len(lats), len(lons))
+
     lat_r = np.radians(np.asarray(lats))
     lon_r = np.radians(np.asarray(lons))
     dclat = np.radians(np.asarray([d.centroid_lat for d in graph.domains]))
@@ -403,7 +410,7 @@ def _nearest_domain_for_grid(graph, lats, lons):
         dlat = la - dclat
         coslat = math.cos(float(lats[iy]) * math.pi / 180.0)
         dlon = ((lon_r - dclon[:, None] + np.pi) % (2*np.pi) - np.pi)
-        # but shapes mismatch; easier loop over lons via vectorized over domains
+
         dlon2 = ((lon_r - dclon.reshape(-1,1) + np.pi) % (2*np.pi) - np.pi)
         dist2 = (dlat.reshape(-1,1) ** 2) + (coslat * dlon2) ** 2
         idx[iy, :] = np.argmin(dist2, axis=0)
@@ -472,7 +479,7 @@ def _write_layers_json(maps: Path, manifest: dict) -> dict:
     return {"file": "maps/layers.json", "bytes": nbytes, "layers": len(layers)}
 
 
-def write_vector_pipeline_artifacts(maps: Path, *, vector_result: dict, seed, rng: str) -> dict:
+def write_vector_pipeline_artifacts(maps: Path, *, vector_result: dict, seed, rng: str, currents_seed_step: float | None = None) -> dict:
     """Vector-native maps/overlay writer. No grid projection / no legacy writers."""
     maps = Path(maps)
     graph = vector_result.get("graph")
@@ -481,7 +488,7 @@ def write_vector_pipeline_artifacts(maps: Path, *, vector_result: dict, seed, rn
 
     climate_layers, climate_blocks = write_vector_climate_polygons(maps, graph, vector_result)
     wind_block, wind_layers = write_vector_wind(maps, graph, vector_result)
-    currents_block, currents_layer = write_vector_currents_lines(maps, graph, vector_result)
+    currents_block, currents_layer = write_vector_currents_lines(maps, graph, vector_result, currents_seed_step=currents_seed_step)
     temp_json = write_vector_temperature_annual_json(maps, graph, vector_result)
 
     extra = []

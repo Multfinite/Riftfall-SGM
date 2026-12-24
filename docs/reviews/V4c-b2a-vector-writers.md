@@ -107,3 +107,40 @@ Environment: `W:\Python\Python311\python.exe`, `PYTHONIOENCODING=utf-8`, cwd `to
 
 - **b2b (mod/plan contract, no Java here):** confirm neighbor `plan_export.py` field names/types for `surface_class/koppen/biome_id/sea_ice_fraction` and chunk plan schema; decide whether visualization consumers need fixed 72x37 wind grid or accept vector-domain wind points.
 - **b2c:** retire `climate/artifacts.py` / `climate/currents_lines.py` legacy writers after independent review + consumer acceptance; migrate/remove legacy-only tests as needed; resolve V4c-b2 deferred nits (`cache_store.py` docstring, `vector_cli.py` vestigial `mesh_mode`).
+
+## V4c-b2a-R1 review (независимая проверка 444fc3f)
+
+Verdict: **fail** (блокер; доп. замечания ниже).
+
+Required line для pass (не применяется при fail):
+`V4c-b2a vector-native writers ACCEPTED (b2b plan/mod field alignment + b2c legacy writer retirement remain).`
+
+### Блокер
+
+1. `tools/planet-gen/planetgen/cli.py:1233` — `UnboundLocalError: currents_block` в векторной ветке `generate()`. `currents_block` назначается только в legacy else (cli.py:1175-1177); векторная ветка (cli.py:1154-1163) его не задаёт, но строка 1233 выполняется после обеих веток. Любой vector generate (default engine, `climate["vector"]["graph"]` непуст) падает до `report["climate"]`, `report["climatePipeline"]`, orbit/ice, state, budgets, fields. Воспроизведение: `cd tools/planet-gen && python tests/test_currents_lines.py` → rc=1, traceback: `tests/test_currents_lines.py:596` (`test_cli_polygon_and_export`) → `cli.py:1233` UnboundLocalError. Исправление: в векторной ветке `currents_block = _v_art.get("currentsLines")` (блок содержит `"overlay": "currents.lines"`).
+
+2. `tools/planet-gen/planetgen/cli.py:1160` — `report["climatePolygons"]` в векторной ветке имеет форму `{"engine": "vector", "layers": [...]}`, а контракт (docs/contracts/climate-map-format.md §6) требует словарь `{"<файл>": {...}}` (legacy else, cli.py:1172-1173, задаёт блок отчёта от `write_climate_polygon_layers`). Контракт-расхождение.
+
+3. `tools/planet-gen/planetgen/vector_regions/vector_writers.py:297` — локальная `_classify_current_kind` (u,v,lat) не совпадает с каноническим `planetgen.climate.ocean.classify_current_kind` (пороги t_anomaly ±0.5K, скорость/|water|); kind в currents-lines.geojson векторного пути может быть ошибочным. Исправление: использовать `climate["ocean"].current_kind` / канонический classifier.
+
+### Дефекты / миноры
+
+4. `tools/planet-gen/planetgen/vector_regions/vector_writers.py:23,26,35` — неиспользуемые импорты: `CURRENTS_STAGE`, `KIND_LABEL`, `_poly_feature` (после `from ..climate.polygons import _feature as _poly_feature`).
+
+5. `tools/planet-gen/planetgen/vector_regions/vector_writers.py:390` — `_nearest_domain_for_grid` содержит мёртвый первый блок вычислений (перезаписывается ниже).
+
+6. `tools/planet-gen/planetgen/vector_regions/vector_writers.py:242` — `wind-field.json` имеет схему `planet.wind/1`, но `grid` заменён на `{"type": "vector-domains", "count": N}`; `tools/planet-gen/planetgen/wind.py:3-4,28-32` документирует фиксированную сетку 72x37. In-repo читателей фиксированной сетки нет (проверено: field_viewer, graph_viz, capvector, world-sim).
+
+7. Ошибки в отчёте исполнителя: (a) `plan_export.py` находится в этом репо (`tools/world-sim/worldsim/plan_export.py`), не в соседнем; (b) «Fixed seed_step_deg=currents_seed_step_deg -> currents_seed_step» — `currents_seed_step_deg` не существовало, вызов уже использовал `currents_seed_step` (cli.py:1176,1564); (c) тестовая таблица не содержит `tests/test_vector_writers.py`.
+
+### Проверенные факты (без нарушений)
+
+- Условие векторной ветки cli.py:1154 (`climate_engine == "vector"` и `climate["vector"]["graph"]`) согласуется с выводом vector_cli (`climate_engine="vector"`, `vector`=vector_result с `graph`).
+- Векторная ветка не вызывает grid writers (`write_pipeline_artifacts`, `write_climate_polygon_layers`, `write_currents_lines`, `write_currents_overlay`); импорты из `climate.artifacts` (`WIND_ARROWS_FILE`, `WIND_FIELD_FILE`, `WIND_STAGE`) и `climate.currents_lines` (`CURRENTS_FILE`, `CURRENTS_LAYER_ID`, `KIND_*`, `SPEED_NONE_MS`, `_kind_counts`, `_round_coord`, `currents_layer_entry`) — константы и хелперы, не grid-запись (кроме перечисленных неиспользуемых импортов п.4).
+- export-only путь не тронут; `write_currents_overlay` по-прежнему допускает пустые features только для `currents.lines`.
+- `tests/test_vector_writers.py`: чистый запуск из `tools/planet-gen` без PYTHONPATH rc=0 (`OK`); sys.path bootstrap корректен.
+- `tests/test_cli_vector_engine.py` rc=0, но его мок даёт climate без `vector.graph` → векторная ветка не покрыта.
+- `tests/test_field_export.py`, `tests/test_field_export_ice.py` rc=0 (прошли).
+- `tests/test_currents_lines.py`: после fec6802 rc=0; после 444fc3f rc=1 из-за блокера 1 (`test_cli_polygon_and_export`, tests/test_currents_lines.py:596).
+- `climate/temperature-annual.json` (vector): 72x37, sampling помечен (`nearest-domain-centroid-to-canonical-grid (contract-compat)`).
+- `currents.lines` слой в vector-оверлеях объявлен (даже при пустом FeatureCollection); пустая FeatureCollection допустима только для `currents.lines` (фильтр в vector_writers.py:381 соответствует V4c-b1-F1).

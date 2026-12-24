@@ -1149,38 +1149,25 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
         climate_layers = climate
         _stage_start("artifacts", message="write climate artifacts/export/report")
         t_art = time.monotonic()
-        # V4c-b2a: vector-native writers for vector engine (no grid projection into legacy writers).
-        _vector_overlays_written = None
-        if climate.get("climate_engine") == "vector" and isinstance(climate.get("vector"), dict) and climate["vector"].get("graph") is not None:
-            from .vector_regions.vector_writers import write_vector_pipeline_artifacts
-            _v_art = write_vector_pipeline_artifacts(maps, vector_result=climate["vector"], seed=seed, rng=algorithm)
-            wind_block = _v_art.get("windField")
-            temp_block = _v_art.get("temperatureField")
-            climate_layers_list = []  # layers included in overlays manifest by vector writer
-            report["climatePolygons"] = {"engine": "vector", "layers": _v_art.get("climatePolygons") or []}
-            report["currentsLines"] = _v_art.get("currentsLines")
-            report["vectorArtifacts"] = {"engine": _v_art.get("engine"), "version": _v_art.get("version"), "layers": _v_art.get("layers"), "layersJson": _v_art.get("layersJson")}
-            _vector_overlays_written = _v_art.get("overlays")
-        else:
-            wind_block, temp_block, climate_layers_list = write_pipeline_artifacts(
-                maps, params, climate_outputs, palette_from_params(params))
-            # T11: climate polygon layers (temperature/precipitation, order 310/320)
-            climate_layers = climate
-            climate_polygons, climate_polygon_layers = write_climate_polygon_layers(
-                maps, params, climate_layers)
-            climate_layers_list = climate_layers_list + climate_polygon_layers
-            if climate_polygons is not None:
-                report["climatePolygons"] = climate_polygons
-            # T13: currents lines (legacy grid writer)
-            currents_block, currents_layer = write_currents_lines(
-                maps, params, climate_outputs, seed_step_deg=currents_seed_step)
-            report["currentsLines"] = currents_block
-            if currents_layer is not None:
-                climate_layers_list = climate_layers_list + [currents_layer]
-        if wind_block is not None:
-            report["windField"] = wind_block
-        if temp_block is not None:
-            report["temperatureField"] = temp_block
+        wind_block, temp_block, climate_layers_list = write_pipeline_artifacts(
+            maps, params, climate_outputs, palette_from_params(params))
+        # Полигональные карты климата (Кёппен, биомы, осадки): polygon-режим —
+        # регионы Mesh (нативные полигоны, без изополос); grid — изополосы.
+        climate_polygons, climate_polygon_layers = write_climate_polygon_layers(
+            maps, params, climate_layers)
+        climate_layers_list = climate_layers_list + climate_polygon_layers
+        # T13: векторная карта течений — линии токов из годовых ocean.u/v и
+        # ocean.current_kind (grid — native срезы, polygon — report_view
+        # nearest-center nx×ny). Пишется и при --export-fields none.
+        currents_block, currents_layer = write_currents_lines(
+            maps, params, climate_outputs,
+            seed_step_deg=currents_seed_step)
+        if currents_layer is not None:
+            climate_layers_list = climate_layers_list + [currents_layer]
+        report["currentsLines"] = currents_block
+        report["climatePolygons"] = climate_polygons
+        report["windField"] = wind_block
+        report["temperatureField"] = temp_block
         report["climate"] = climate_months_block()
         report["climatePipeline"] = climate["diagnostics"]
         # R3: planet.orbit/1 и planet.sea-ice/1 в report.json из готовых
@@ -1207,12 +1194,9 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
                 "note": "Domain-native vector result projected to grid for CLI artifact compatibility.",
             }
         try:
-            if _vector_overlays_written is not None:
-                report["overlays"] = _vector_overlays_written
-            else:
-                report["overlays"] = write_overlays(maps, report.get("seed", "?"),
-                                                    report.get("rng", "?"),
-                                                    extra=climate_layers_list)
+            report["overlays"] = write_overlays(maps, report.get("seed", "?"),
+                                                report.get("rng", "?"),
+                                                extra=climate_layers_list)
         except Exception as _ov_err:
             # Не теряем структуру/прочие результаты; фиксируем ошибку в report.
             # Best-effort: пишем манифест без валидации, чтобы overlays.json и
