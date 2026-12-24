@@ -316,6 +316,8 @@ def split_arc_antimeridian(points: Sequence[Point], *,
         raw = bx - ax
 
         if abs(raw) <= 180.0:
+            # REMAINDER (PARK A3/A7): шаг raw=±180 через полюс здесь не рвётся;
+            # точная полярная крышка/шов — A3_TOPOLOGY_REMAINDER["polar-cap-closure"].
             cur.append((bx, by))
             continue
 
@@ -492,7 +494,12 @@ def seam_points_match(a: Point, b: Point, eps: float = _TOPO_EPS) -> bool:
 
 
 def _count_seam_links(parts: Sequence[Sequence[Point]], eps: float = _TOPO_EPS) -> int:
-    """Число шовных стыков между РАЗНЫМИ частями: конец X -> начало Y на ±180."""
+    """Число направленных шовных стыков между РАЗНЫМИ частями: конец X -> начало Y на ±180.
+
+    Дедуп идёт по НАПРАВЛЕННОЙ паре ``(xi, yi)``, а не по ``canonical_pair``:
+    в цикле из двух частей два разных перехода через шов (на разных широтах)
+    дают связи ``0 -> 1`` и ``1 -> 0`` — это два отдельных стыка, а не один.
+    """
     starts = [(idx, part[0]) for idx, part in enumerate(parts) if len(part) >= 1]
     ends = [(idx, part[-1]) for idx, part in enumerate(parts) if len(part) >= 1]
     links = 0
@@ -502,7 +509,7 @@ def _count_seam_links(parts: Sequence[Sequence[Point]], eps: float = _TOPO_EPS) 
             if xi == yi:
                 continue  # замыкание одной части (кольцо) — не межчастевый шов
             if seam_points_match(end_pt, start_pt, eps):
-                pair_idx = canonical_pair(xi, yi)
+                pair_idx = (xi, yi)
                 if pair_idx not in seen_pairs:
                     seen_pairs.add(pair_idx)
                     links += 1
@@ -1419,7 +1426,12 @@ def _clip_loop(pts, planes, clip):
 
 
 def _cell_of(i, sites_units, weights):
-    """Ячейка площадки i: (ring, arcs, whole). ring пуст при доминировании."""
+    """Ячейка площадки i: (ring, arcs, whole). ring пуст при доминировании.
+
+    Экспериментальный путь ``weighted_spherical_cells``: в живую генерацию не
+    wired (plates.py использует planar ``build_vector_coverage``); поведение
+    сохранено без изменений.
+    """
     si = sites_units[i]
     cons = []
     for j in range(len(sites_units)):
@@ -1587,6 +1599,11 @@ def build_vector_coverage(seeds_units, weights, width=360.0, height=180.0,
       weights — веса площадок в метрике ``dot(seed, r) + w``.
       width/height — размер карты в градусах (по умолчанию 360×180).
       plate_count — число плит (если None, берётся len(seeds_units)).
+      points_range, cap_radius_deg, polar_plates, cap_min_plates, cap_crust —
+        зарезервированные инертные параметры публичной сигнатуры: в этом
+        planar-пути не используются (полярные шапки и малые плиты готовятся
+        выше по потоку в plates.py до передачи seeds_units сюда). Сигнатура
+        сохранена для совместимости вызывающего кода.
 
     Возвращает: list of list of pieces, каждая piece — список (x_map, y_map)
     в map-координатах [0,width]×[0,height], совместимо с ``Plate.outline``.

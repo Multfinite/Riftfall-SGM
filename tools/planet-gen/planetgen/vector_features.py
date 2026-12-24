@@ -24,6 +24,7 @@ docs/plans/vector-first-transition-plan.md, фазы V1–V6):
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -538,34 +539,117 @@ def derive_boundaries_from_outlines(outlines: dict, classify, *,
     return result
 
 
+def _is_lonlat_point(item) -> bool:
+    return (isinstance(item, (list, tuple)) and len(item) >= 2
+            and isinstance(item[0], (int, float)) and isinstance(item[1], (int, float)))
+
+
+def _shared_edge_parts(pts) -> list[list[list[float]]]:
+    """Геометрия общего ребра -> части lon/lat без прыжков через шов ±180.
+
+    Принимает одну полилинию ``[(lon, lat), ...]`` (включая planar-ребро из
+    двух точек), список частей или GeoJSON LineString/MultiLineString.
+    """
+    if isinstance(pts, dict):
+        coords = pts.get("coordinates") or []
+        if pts.get("type") == "LineString":
+            raw_parts = [coords]
+        elif pts.get("type") == "MultiLineString":
+            raw_parts = coords
+        else:
+            return []
+    elif not pts:
+        return []
+    elif _is_lonlat_point(pts[0]):
+        raw_parts = [pts]
+    else:
+        raw_parts = pts
+
+    parts: list[list[list[float]]] = []
+    for raw in raw_parts:
+        part = []
+        for p in raw or []:
+            if p is None or len(p) < 2:
+                continue
+            part.append([float(p[0]), float(p[1])])
+        if len(part) >= 2:
+            parts.extend(split_line_antimeridian(part))
+    return parts
+
+
+def _polyline_midpoint(part: list[list[float]]) -> tuple[float, float, float]:
+    """Representative point: length-weighted midpoint по ВСЕЙ полилинии + её длина.
+
+    Длина сегмента считается в локальной метрике lon/lat с короткой разностью
+    долгот (wrap), чтобы не искажать представительную точку на шве.
+    """
+    segs = []
+    total = 0.0
+    for a, b in zip(part, part[1:]):
+        dlon = float(b[0]) - float(a[0])
+        while dlon > 180.0:
+            dlon -= 360.0
+        while dlon < -180.0:
+            dlon += 360.0
+        cl = math.cos(math.radians(max(-89.0, min(89.0, 0.5 * (a[1] + b[1])))))
+        d = math.hypot(dlon * max(cl, 1e-6), float(b[1]) - float(a[1]))
+        segs.append((a, b, dlon, d))
+        total += d
+    if total <= 0.0:
+        return float(part[0][0]), float(part[0][1]), 0.0
+    acc = 0.0
+    for a, b, dlon, d in segs:
+        if acc + d >= 0.5 * total:
+            t = (0.5 * total - acc) / d if d > 0.0 else 0.0
+            lon = float(a[0]) + t * dlon
+            while lon > 180.0:
+                lon -= 360.0
+            while lon < -180.0:
+                lon += 360.0
+            return lon, float(a[1]) + t * (float(b[1]) - float(a[1])), total
+        acc += d
+    return float(part[-1][0]), float(part[-1][1]), total
+
+
 def typed_lines_from_shared_edges(edges, classify) -> dict[str, dict]:
     """Чистый vector-to-vector вывод типизированных границ и фаултов.
 
     Вход — общие рёбра векторного покрытия ``vector_voronoi``:
-    ``(plate_a, plate_b, [(lon, lat), (lon, lat)])``. Это векторная топология
-    с точным соседством, БЕЗ растра, label-сетки, ny/nx и центрлайнов.
+    ``(plate_a, plate_b, pts)``, где ``pts`` — две точки planar-ребра либо
+    полная multi-point дуга / список частей (включая seam-разрыв). Это векторная
+    топология с точным соседством, БЕЗ растра, label-сетки, ny/nx и центрлайнов.
 
     ``classify(pid_a, pid_b, lon, lat) -> litoform | None`` — типизация дуги
-    вдоль её середины относительным Эйлеровым движением плит (в боевом пути —
-    замыкание ``state_export.classify_boundary`` на PlateMotion/_boundary_kind):
-    ridge/rift/subduction/suture; transform/fracture — векторные фаулты.
+    вдоль её representative-точки относительным Эйлеровым движением плит (в
+    боевом пути — замыкание ``state_export.classify_boundary`` на
+    PlateMotion/_boundary_kind): ridge/rift/subduction/suture;
+    transform/fracture — векторные фаулты. Representative-точка — length-weighted
+    midpoint по всей (самой длинной при multi-part) части: для planar-ребра из
+    двух точек совпадает с прежним простым midpoint.
 
-    Возвращает ``{litoform: LineString|MultiLineString}`` в lon/lat. Рёбра
-    покрытия уже разорваны на стыках, поэтому дополнительный antimeridian-split
-    для плоского бокса не нужен; для сферической развёртки применяется
-    ``split_line_antimeridian`` при интеграции.
+    Возвращает ``{litoform: LineString|MultiLineString}`` в lon/lat с ПОЛНОЙ
+    геометрией дуги (все точки всех частей); выходной контракт не меняется.
+    REMAINDER: для seam MultiLineString глобальная шов-осознанная точка и
+    типизация по каждому сегменту не вычисляются — используется midpoint
+    самой длинной части, части не склеиваются координатно через ±180.
     """
     groups: dict[str, list] = {}
     for edge in edges or []:
         try:
             i, j, pts = edge
-            a, b = pts[0], pts[1]
         except (TypeError, ValueError, IndexError):
             continue
-        if not a or not b or len(a) < 2 or len(b) < 2:
+        parts = _shared_edge_parts(pts)
+        if not parts:
             continue
-        mid_lon = 0.5 * (float(a[0]) + float(b[0]))
-        mid_lat = 0.5 * (float(a[1]) + float(b[1]))
+        # Representative point самой длинной части (детерминированный выбор при
+        # равной длине — первая часть); не усредняем через разрыв ±180.
+        mid_lon, mid_lat = parts[0][0][0], parts[0][0][1]
+        best_len = -1.0
+        for part in parts:
+            p_lon, p_lat, length = _polyline_midpoint(part)
+            if length > best_len:
+                best_len, mid_lon, mid_lat = length, p_lon, p_lat
         lito = None
         try:
             lito = classify(int(i), int(j), mid_lon, mid_lat)
@@ -573,8 +657,7 @@ def typed_lines_from_shared_edges(edges, classify) -> dict[str, dict]:
             lito = None
         if not lito:
             continue
-        groups.setdefault(str(lito), []).append(
-            [[float(a[0]), float(a[1])], [float(b[0]), float(b[1])]])
+        groups.setdefault(str(lito), []).extend(parts)
     result: dict[str, dict] = {}
     for lito, segs in groups.items():
         if not segs:
