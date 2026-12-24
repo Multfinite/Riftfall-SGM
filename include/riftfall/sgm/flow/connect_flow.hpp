@@ -19,10 +19,11 @@
 // 1. Nodes = TIN vertices (FlowNode.id == index, pos/elevation copied,
 //    accumulation = 1.0, base kind = TinVertex.kind). Any node with
 //    elevation <= seaLevel becomes NodeKind::Ocean (overrides the TIN kind);
-//    a node whose TIN kind is already Ocean is also terminal Ocean. Ocean
-//    nodes NEVER get outgoing edges (neither surface nor subterranean).
-//    Input validation mirrors W8: non-finite seaLevel/elevation, empty TIN,
-//    TIN with no Ocean node (seaLevel below all elevations) -> failure.
+//    a node whose TIN kind is already Ocean is ALSO terminal Ocean (even if
+//    its elevation > seaLevel). Ocean nodes NEVER get outgoing edges (neither
+//    surface nor subterranean). Input validation mirrors W8: non-finite
+//    seaLevel/elevation, empty TIN, TIN with no Ocean node (neither
+//    elevation <= seaLevel nor TIN kind Ocean) -> failure.
 //
 // 2. Surface edges (unchanged W8 rule, spec Stage 3 step 2): for EVERY
 //    non-Ocean vertex v with u = Tin::steepestDescent(v), u != v: surface edge
@@ -39,8 +40,9 @@
 //    the entity on first resolve (Q3). from -> to;
 //    kind = FlowEdgeKind::Subterranean; length = conn.length(e) (wrap-aware,
 //    the endpoints need not be TIN-adjacent); slope = 0 until rebuildSlopes();
-//    connect_id = static_cast<uint64_t>(e.id()) (Q2; flecs entity ids are
-//    non-zero); medium_type = 1 for Subterranean, 2 for Portal; breached =
+//    connect_id = static_cast<uint64_t>(e.id()) (Q2; flecs entity id, non-zero;
+//    stability caveats and SHM/W11 notes in connect_graph.hpp [G] 9);
+//    medium_type = 1 for Subterranean, 2 for Portal; breached =
 //    false. A Subterranean/Portal CONNECTS entity is the only source of
 //    FlowEdgeKind::Subterranean edges.
 //    Failure cases (no invented sinks / no silent drops):
@@ -102,16 +104,25 @@
 //    Final checks: oceanHasNoOutgoing(), allNonOceanRouted(),
 //    allSubterraneanHaveConnect(), allReachOcean() (B2) - failure otherwise.
 //
-// 8. B4 / accumulate caveat [G]. FlowGraph::accumulate (W8, spec Stage 4
-//    literal) resets accumulation to 1.0 and adds the FULL accumulation along
-//    EVERY outgoing edge. Hence sum of Ocean accumulations == |V| holds iff
-//    every non-Ocean node has out-degree <= 1 (functional routing: the mixed
-//    chain Surface -> Ponor -> Subterranean -> Spring -> Surface -> Ocean and
-//    any CONNECTS layout without branching nodes). A branching node (a cave
-//    entrance on a slope keeps its surface edge and gains a Subterranean
-//    edge, or several caves leave one vertex) duplicates upstream mass per
-//    branch, so the Ocean sum exceeds |V|. massConserved() checks the B4
-//    identity and allNonOceanSingleOut() reports the precondition.
+// 8. B4 / accumulate caveat + SPEC-QUALIFICATION [G]. FlowGraph::accumulate
+//    (W8, spec Stage 4 literal; NOT modified by W9) resets accumulation to
+//    1.0 and adds the FULL accumulation along EVERY outgoing edge. B4
+//    (sum of Ocean accumulations == |V|, Appendix B) is a spec invariant that
+//    holds for FUNCTIONAL routing, i.e. every non-Ocean node has out-degree
+//    <= 1 (the mixed chain Surface -> Ponor -> Subterranean -> Spring ->
+//    Surface -> Ocean and any CONNECTS layout without branching nodes). A
+//    BRANCHING node (out-degree > 1: a cave entrance on a slope keeps its
+//    surface edge and gains a Subterranean edge, or several caves leave one
+//    vertex) duplicates upstream mass per branch, so the Ocean sum exceeds
+//    |V|. This is a SPEC CONFLICT between Stage 4 literal accumulate and
+//    Appendix B4: W9 keeps the Stage 4 literal behaviour (tests honestly
+//    observe 9/8 and 11/8) and escalates to the owner/PVU for qualification
+//    (errata) - either B4 is scoped to functional routing (out-degree <= 1)
+//    or accumulate splits mass across branches in a later wave.
+//    massConserved() and allNonOceanSingleOut() are DIAGNOSTIC helpers (not
+//    build gates); branchingNodes() lists the nodes with out-degree > 1 for
+//    W11/W12 diagnostics. All three count g.edges directly and do not depend
+//    on the adjacency cache (g.outEdges).
 //
 // 9. Edge emission order (deterministic): surface edges ascending by from id,
 //    then Subterranean edges ascending by connect entity id. TIN elevations
@@ -159,11 +170,28 @@ inline bool allSurfaceEdgesArePlain(const tin::FlowGraph& g) {
     return true;
 }
 
+// [G] 8 diagnostic: nodes with out-degree > 1 (branching), ascending node id.
+// Counts g.edges directly so it does not depend on the g.outEdges cache.
+inline std::vector<std::uint32_t> branchingNodes(const tin::FlowGraph& g) {
+    const std::size_t n = g.nodes.size();
+    std::vector<std::uint8_t> outCount(n, 0);
+    for (const tin::FlowEdge& e : g.edges) {
+        if (e.from >= n || e.to >= n) continue;
+        if (outCount[e.from] < 2) ++outCount[e.from];
+    }
+    std::vector<std::uint32_t> out;
+    for (std::size_t i = 0; i < n; ++i) {
+        if (outCount[i] > 1) out.push_back(static_cast<std::uint32_t>(i));
+    }
+    return out;
+}
+
 // B4 precondition [G] 8: every non-Ocean node has at most one outgoing edge.
+// Reads g.edges directly (via branchingNodes), not the adjacency cache, so
+// hand-built graphs do not need rebuildAdjacency() first.
 inline bool allNonOceanSingleOut(const tin::FlowGraph& g) {
-    for (std::size_t i = 0; i < g.nodes.size(); ++i) {
-        if (g.nodes[i].kind == core::NodeKind::Ocean) continue;
-        if (g.outEdgesOf(static_cast<std::uint32_t>(i)).size() > 1) return false;
+    for (std::uint32_t v : branchingNodes(g)) {
+        if (g.nodes[v].kind != core::NodeKind::Ocean) return false;
     }
     return true;
 }
@@ -231,13 +259,16 @@ inline core::Result<tin::FlowGraph> buildFlowGraph(const tin::Tin& tin, ConnectG
         node.kind = v.kind;
         if (node.elevation <= seaLevel) {
             node.kind = core::NodeKind::Ocean;
-            ++oceanCount;
+        }
+        if (node.kind == core::NodeKind::Ocean) {
+            ++oceanCount;  // elevation <= seaLevel OR TIN kind == Ocean ([G] 1)
         }
         g.nodes.push_back(node);
     }
     if (oceanCount == 0) {
         return core::Result<FlowGraph>::failure(
-            "flow_connect.build: no Ocean node (seaLevel below all elevations)");
+            "flow_connect.build: no Ocean node (no elevation <= seaLevel and no TIN "
+            "Ocean vertex)");
     }
 
     // [G] 3: revalidate every CONNECTS entity against the TIN.

@@ -341,7 +341,6 @@ TEST_CASE("ConnectGraph: addEdge stores kind and endpoints on flecs entities") {
     const auto ex = conn.addSubterranean(0, 2, 1);
     REQUIRE(ex.ok());
     CHECK(ex.value().get<flow::ConnectFlow>()->direction == 1);
-    CHECK(ex.value().get<flow::ConnectFlow>()->direction == 1);
 }
 
 TEST_CASE("ConnectGraph: addEdge rejects invalid input and creates no entities") {
@@ -786,6 +785,7 @@ TEST_CASE("FlowConnect: Subterranean chain Surface->Ponor->Sub->Spring->Surface-
     CHECK(flow::allSubterraneanHaveConnect(g));
     CHECK(flow::allSurfaceEdgesArePlain(g));
     CHECK(flow::allNonOceanSingleOut(g));
+    CHECK(flow::branchingNodes(g).empty());
     requireTopoValid(g);
 
     // Exact deterministic topological order.
@@ -1110,6 +1110,7 @@ TEST_CASE("FlowConnect: Spring sink is breached; branching cave source duplicate
     // Branching: vertex 3 now has surface out AND Subterranean out.
     CHECK(g.outEdgesOf(3).size() == 2u);
     CHECK_FALSE(flow::allNonOceanSingleOut(g));
+    CHECK(flow::branchingNodes(g) == std::vector<std::uint32_t>{3u});
     g.accumulate();
     // [G] 8: W8 accumulate duplicates upstream mass across branches -> B4 off.
     CHECK_FALSE(flow::massConserved(g));
@@ -1426,7 +1427,11 @@ TEST_CASE("FlowConnect: determinism across builds and separate ConnectGraphs") {
     REQUIRE(r2.ok());
     CHECK(graphSignature(r2.value()) == sig1);
 
-    // Fresh ConnectGraph in a fresh flecs world, same creation order.
+    // Fresh ConnectGraph in a fresh flecs world, same creation order and the
+    // same API call sequence (addEdge-first; no prior query/entity calls).
+    // e2.id() == conn1.subterraneanEdges()[0].id() below holds ONLY under
+    // this precondition: connect_id is a flecs entity id and is NOT stable
+    // across different call orders or flecs versions (connect_graph.hpp [G] 9).
     flow::ConnectGraph conn2(tin);
     const auto e2 = conn2.addSubterranean(4, 6, 1);
     REQUIRE(e2.ok());
@@ -1542,6 +1547,42 @@ TEST_CASE("FlowConnect: B2/B3/B4 helper edge cases on hand-built graphs") {
     // Two Ocean nodes each get base 1 + 0's 1 = 2 -> sum 4 (0's unit twice).
     CHECK(flow::oceanAccumulationSum(g) == doctest::Approx(4.0));
     CHECK_FALSE(flow::massConserved(g));
+
+    // allNonOceanSingleOut()/branchingNodes() read g.edges directly, so a
+    // hand-built graph does NOT need rebuildAdjacency() (g.outEdges empty).
+    FlowGraph h;
+    h.nodes.resize(3);
+    h.nodes[0].id = 0;
+    h.nodes[0].kind = NodeKind::Regular;
+    h.nodes[1].id = 1;
+    h.nodes[1].kind = NodeKind::Ocean;
+    h.nodes[2].id = 2;
+    h.nodes[2].kind = NodeKind::Ocean;
+    FlowEdge h1 = plain;
+    h1.from = 0;
+    h1.to = 1;
+    FlowEdge h2 = plain;
+    h2.from = 0;
+    h2.to = 2;
+    h.edges = {h1};
+    CHECK(h.outEdges.empty());  // cache deliberately stale
+    CHECK(flow::allNonOceanSingleOut(h));
+    CHECK(flow::branchingNodes(h).empty());
+    h.edges = {h1, h2};  // out-degree 2 at node 0, cache still NOT rebuilt
+    CHECK(h.outEdges.empty());
+    CHECK_FALSE(flow::allNonOceanSingleOut(h));
+    CHECK(flow::branchingNodes(h) == std::vector<std::uint32_t>{0u});
+    // Ocean branching does not violate the non-Ocean single-out precondition.
+    FlowEdge o1 = plain;
+    o1.from = 1;
+    o1.to = 0;
+    FlowEdge o2 = plain;
+    o2.from = 1;
+    o2.to = 2;
+    h.edges = {o1, o2};
+    CHECK(h.outEdges.empty());
+    CHECK(flow::branchingNodes(h) == std::vector<std::uint32_t>{1u});
+    CHECK(flow::allNonOceanSingleOut(h));
 }
 
 TEST_CASE("FlowConnect: branching via multiple Subterranean out-edges") {
@@ -1572,6 +1613,7 @@ TEST_CASE("FlowConnect: branching via multiple Subterranean out-edges") {
     CHECK(g.oceanHasNoOutgoing());
     CHECK(flow::allSubterraneanHaveConnect(g));
     CHECK_FALSE(flow::allNonOceanSingleOut(g));
+    CHECK(flow::branchingNodes(g) == std::vector<std::uint32_t>{4u});
     requireTopoValid(g);
 
     g.accumulate();
@@ -1684,4 +1726,169 @@ TEST_CASE("FlowConnect: synthetic bowl TIN with CONNECTS (Ponor -> Spring, B1-B5
     CHECK(flow::oceanAccumulationSum(g) == doctest::Approx(static_cast<double>(n)).epsilon(1e-3));
     CHECK(g.nodes[S].accumulation > 1.0f);
     CHECK(g.nodes[T].accumulation > g.nodes[S].accumulation);
+}
+
+// ---------------------------------------------------------------------------
+// Rev R7 findings (F2b/F3/F4)
+// ---------------------------------------------------------------------------
+
+TEST_CASE("ConnectGraph: fresh-world identical call sequence gives identical connect_id") {
+    const auto rt = buildLadder();
+    REQUIRE(rt.ok());
+    const Tin& tin = rt.value();
+
+    // Precondition [G] 9: both graphs are fresh worlds (no queries or entity
+    // creation before the first addEdge) and use the exact same sequence of
+    // flecs API calls. Only then are flecs entity ids (connect_id) equal
+    // across worlds; they are NOT stable across different call orders.
+    flow::ConnectGraph a(tin);
+    const auto a1 = a.addSubterranean(4, 6, 1);
+    const auto a2 = a.addPortal(1, 2);
+    const auto a3 = a.addLand(0, 1);
+    REQUIRE(a1.ok());
+    REQUIRE(a2.ok());
+    REQUIRE(a3.ok());
+
+    flow::ConnectGraph b(tin);
+    const auto b1 = b.addSubterranean(4, 6, 1);
+    const auto b2 = b.addPortal(1, 2);
+    const auto b3 = b.addLand(0, 1);
+    REQUIRE(b1.ok());
+    REQUIRE(b2.ok());
+    REQUIRE(b3.ok());
+
+    CHECK(a1.value().id() != 0u);
+    CHECK(a1.value().id() == b1.value().id());
+    CHECK(a2.value().id() == b2.value().id());
+    CHECK(a3.value().id() == b3.value().id());
+
+    const auto ra = flow::buildFlowGraph(tin, a, 0.0f);
+    const auto rb = flow::buildFlowGraph(tin, b, 0.0f);
+    REQUIRE(ra.ok());
+    REQUIRE(rb.ok());
+    CHECK(graphSignature(ra.value()) == graphSignature(rb.value()));
+}
+
+TEST_CASE("ConnectGraph: self-assignment, copy/move assignment and moved-from safety") {
+    const auto rt = buildLadder();
+    REQUIRE(rt.ok());
+    const Tin& tin = rt.value();
+
+    flow::ConnectGraph conn(tin);
+    const auto e = conn.addSubterranean(4, 6, 1);
+    REQUIRE(e.ok());
+    const std::uint64_t id = static_cast<std::uint64_t>(e.value().id());
+    CHECK(id != 0u);
+
+    // Self-copy-assignment is a no-op; data stays intact.
+    flow::ConnectGraph& selfRef = conn;
+    conn = selfRef;
+    CHECK(conn.world().c_ptr() != nullptr);
+    CHECK(conn.entityCount() == 1u);
+    REQUIRE(conn.allEdges().size() == 1u);
+    CHECK(conn.allEdges()[0].id() == id);
+    CHECK(conn.kind(e.value()) == std::optional{flow::ConnectKind::Subterranean});
+    CHECK(conn.endpoints(e.value()) == std::pair<std::uint32_t, std::uint32_t>{4u, 6u});
+
+    // Self-move-assignment is a no-op; data stays intact.
+    flow::ConnectGraph& selfMoveRef = conn;
+    conn = std::move(selfMoveRef);
+    CHECK(conn.world().c_ptr() != nullptr);
+    CHECK(conn.entityCount() == 1u);
+    REQUIRE(conn.allEdges().size() == 1u);
+    CHECK(conn.allEdges()[0].id() == id);
+    CHECK(conn.flowDirection(e.value()) == 1);
+
+    // Copy assignment of a live graph shares the underlying flecs world.
+    flow::ConnectGraph other(tin);
+    other = conn;
+    CHECK(other.world().c_ptr() == conn.world().c_ptr());
+    CHECK(other.entityCount() == 1u);
+    CHECK(other.kind(e.value()) == std::optional{flow::ConnectKind::Subterranean});
+    const auto added = other.addRoad(2, 3);
+    REQUIRE(added.ok());
+    CHECK(conn.entityCount() == 2u);  // visible through the shared world
+
+    // Move-from leaves a valid-but-empty source: safe queries, addEdge fails.
+    flow::ConnectGraph moved = std::move(conn);
+    CHECK(conn.world().c_ptr() == nullptr);
+    CHECK(moved.world().c_ptr() != nullptr);
+    CHECK(moved.entityCount() == 2u);
+    CHECK(&conn.tin() == &tin);
+    CHECK(conn.entityCount() == 0u);
+    CHECK(conn.allEdges().empty());
+    CHECK(conn.subterraneanEdges().empty());
+    CHECK_FALSE(conn.kind(e.value()).has_value());
+    CHECK(conn.endpoints(e.value()) == std::pair<std::uint32_t, std::uint32_t>{0u, 0u});
+    CHECK(conn.length(e.value()) == 0.0f);
+    CHECK(conn.flowDirection(e.value()) == 0);
+    const auto setFrom = conn.setFlowDirection(e.value(), 1);
+    CHECK_FALSE(setFrom.ok());
+    CHECK(setFrom.error().find("moved-from") != std::string::npos);
+    const auto addFrom = conn.addSubterranean(4, 6, 1);
+    CHECK_FALSE(addFrom.ok());
+    CHECK(addFrom.error().find("moved-from") != std::string::npos);
+    CHECK(conn.entityCount() == 0u);
+
+    // Copying a moved-from graph yields another empty (null-world) graph.
+    flow::ConnectGraph emptyCopy(conn);
+    CHECK(emptyCopy.world().c_ptr() == nullptr);
+    CHECK(emptyCopy.entityCount() == 0u);
+    CHECK(emptyCopy.allEdges().empty());
+    CHECK_FALSE(emptyCopy.addLand(0, 1).ok());
+
+    // Copy-assigning a moved-from graph makes the target empty as well.
+    flow::ConnectGraph target(tin);
+    REQUIRE(target.addRoad(0, 1).ok());
+    CHECK(target.entityCount() == 1u);
+    target = conn;
+    CHECK(target.world().c_ptr() == nullptr);
+    CHECK(target.entityCount() == 0u);
+
+    // Self-move on a moved-from graph is a no-op; destructors run safely at
+    // scope exit for all of conn/emptyCopy/target (null worlds).
+    flow::ConnectGraph& emptyRef = conn;
+    conn = std::move(emptyRef);
+    CHECK(conn.world().c_ptr() == nullptr);
+    CHECK(conn.entityCount() == 0u);
+}
+
+TEST_CASE("FlowConnect: TIN kind Ocean above seaLevel is a valid Ocean terminal") {
+    // All elevations > seaLevel (0.0); vertex 7 is declared Ocean by TIN kind
+    // with elevation 2.0 (above sea level). [G] 1: TIN Ocean is terminal
+    // Ocean regardless of elevation.
+    const float heights[8] = {5.0f, 3.0f, 4.0f, 1.5f, 0.5f, 4.0f, 1.0f, 2.0f};
+    const auto rt = buildLadderImpl(heights, 7u, NodeKind::Ocean);
+    REQUIRE(rt.ok());
+    const Tin& tin = rt.value();
+    CHECK(tin.vertices[7].kind == NodeKind::Ocean);
+    CHECK(tin.vertices[7].baseElevation > 0.0f);
+    for (const TinVertex& v : tin.vertices) {
+        CHECK(v.baseElevation > 0.0f);
+    }
+
+    flow::ConnectGraph conn(tin);
+    const auto rg = flow::buildFlowGraph(tin, conn, 0.0f);
+    REQUIRE(rg.ok());
+    FlowGraph g = rg.value();
+    CHECK(g.nodes[7].kind == NodeKind::Ocean);
+    CHECK(g.nodes[7].elevation == doctest::Approx(2.0f));
+    CHECK(g.outEdgesOf(7).empty());
+    CHECK(g.oceanHasNoOutgoing());         // B1 route-level / no Ocean outgoing
+    CHECK(g.allNonOceanRouted());
+    CHECK(g.allReachOcean());              // B2: everything drains to TIN Ocean 7
+    CHECK(flow::allNonOceanSingleOut(g));
+    CHECK(flow::branchingNodes(g).empty());
+    requireTopoValid(g);
+    g.accumulate();
+    CHECK(flow::massConserved(g));         // B4: sum == |V| = 8
+    CHECK(flow::oceanAccumulationSum(g) == doctest::Approx(8.0).epsilon(1e-5));
+
+    // Negative: all elevations > seaLevel and NO TIN Ocean vertex -> failure.
+    const auto rtDry = buildLadderImpl(heights, kNoVertex, NodeKind::Regular);
+    REQUIRE(rtDry.ok());
+    flow::ConnectGraph dryConn(rtDry.value());
+    const auto rDry = flow::buildFlowGraph(rtDry.value(), dryConn, 0.0f);
+    CHECK_FALSE(rDry.ok());
+    CHECK(rDry.error().find("no Ocean node") != std::string::npos);
 }

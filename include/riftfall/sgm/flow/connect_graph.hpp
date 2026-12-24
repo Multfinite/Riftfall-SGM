@@ -3,8 +3,11 @@
 // CONNECTS graph over flecs v4.0.4 (spec v2.0 §2 "flecs v4: CONNECTS-рёбра —
 // сущности/компоненты flecs", §4.1, §5 Stage 0/3; W9 M4-prep).
 //
-// HEADER-ONLY. This header (and flow/connect_flow.hpp) is the ONLY production
-// place that includes "flecs.h": noise/** and tin/** stay std-only (N03).
+// HEADER-ONLY. In the vector-first generator scope (sgm/tin, noise, plate,
+// flow) flecs is included only in flow/connect_graph.hpp (and
+// tests/test_flow_connects.cpp); noise/** and tin/** stay std-only (N03).
+// The pre-existing stage1 include/riftfall/sgm/topology.hpp:5 also includes
+// <flecs.h> (not part of the vector-first generator scope).
 //
 // Model: every CONNECTS edge is a flecs entity carrying two components:
 //   ConnectEdge { kind, a, b }   - kind + TIN vertex endpoints (a, b are TIN
@@ -61,9 +64,19 @@
 //    amalgamation): ConnectGraph owns a flecs::world by value. In v4.0.4
 //    flecs::world is copyable as a ref-counted handle: copying a world (or a
 //    ConnectGraph) SHARES the same underlying C world - entities created
-//    through either copy are visible in both; move transfers the handle and
-//    leaves the source empty. Default copy/move of ConnectGraph are kept.
-//    The Tin pointer is non-owning: the Tin must outlive the ConnectGraph.
+//    through either copy are visible in both. Copy assignment of a live graph
+//    therefore shares the world; self-copy-assignment is guarded as a no-op
+//    (flecs::world::operator= releases before claiming, so c = c would
+//    otherwise destroy/re-claim the world and abort). Move transfers the
+//    handle to the target; self-move-assignment is guarded as a no-op (raw
+//    flecs::world self-move-assignment would destroy the world). A MOVED-FROM
+//    ConnectGraph has a null world handle and stays DESTRUCTIBLE and
+//    "valid-but-empty": entityCount() == 0, allEdges()/subterraneanEdges()
+//    == {}, kind() == nullopt, endpoints() == {0, 0}, length() == 0,
+//    flowDirection() == 0, setFlowDirection() fails, addEdge() fails with a
+//    "moved-from" message; copying a moved-from graph yields another empty
+//    (null-world) graph with the same non-owning Tin pointer. The Tin pointer
+//    is non-owning: the Tin must outlive the ConnectGraph.
 //
 // 7. Determinism: allEdges()/subterraneanEdges() sort entities ascending by
 //    flecs entity id, so iteration order does not depend on flecs storage
@@ -72,6 +85,27 @@
 // 8. length(e) = CylCoord::distanceTo (wrap-aware cylindrical metric) between
 //    the two endpoint positions; it is NOT restricted to TIN edges. Returns
 //    0.0f for a non-edge/out-of-range entity.
+//
+// 9. connect_id (= the flecs entity id of the CONNECTS entity, uint64,
+//    non-zero; generation bits live in the upper 32 bits, low 32 bits are the
+//    entity index) stability. The value is deterministic ONLY for an identical
+//    sequence of entity/component creation and API calls on the SAME flecs
+//    version. It is NOT guaranteed stable across different call orders or
+//    flecs versions: in flecs v4.0.4 calling allEdges()/entityCount()/
+//    world().entity() before the first addEdge() auto-registers the
+//    ConnectEdge/ConnectFlow components and shifts later entity ids (probe on
+//    v4.0.4: addEdge-first id=557 vs early-query id=560). entity.id() != 0
+//    always holds for live entities. SHM/W11 note: spec SHM
+//    FLOW_EDGE.connectEdgeId is u32 while owner override Q2 keeps connect_id
+//    u64 in FlowEdge. W11 decides: preferably store the u64 connect_id in SHM
+//    per Q2 (generation bits are valid entity identity), or map it to a
+//    compact stable ordinal at SHM export. No ordinal is introduced in W9.
+//
+// 10. Entity arguments (kind/endpoints/length/flowDirection/setFlowDirection)
+//    are expected to be flecs entities belonging to THIS ConnectGraph's world
+//    (or stale entities created in it). flecs entity accessors operate
+//    through the entity's own world pointer, so passing an entity from a
+//    foreign flecs::world is UB / not checked here.
 
 #include <algorithm>
 #include <cmath>
@@ -161,15 +195,37 @@ public:
     // this graph. See header [G] 6.
     explicit ConnectGraph(const tin::Tin& tin) : tin_(&tin) {}
 
-    ConnectGraph(const ConnectGraph&) = default;
-    ConnectGraph& operator=(const ConnectGraph&) = default;
-    ConnectGraph(ConnectGraph&&) noexcept = default;
-    ConnectGraph& operator=(ConnectGraph&&) noexcept = default;
+    // Copy shares the underlying flecs world; copying a moved-from graph
+    // yields another empty (null-world) graph. See header [G] 6.
+    ConnectGraph(const ConnectGraph& other)
+        : tin_(other.tin_), world_(other.world_.c_ptr()) {}
+    ConnectGraph& operator=(const ConnectGraph& other) {
+        if (this == &other) return *this;  // self-copy-assignment no-op
+        tin_ = other.tin_;
+        if (other.world_.c_ptr() == nullptr) {
+            world_.release();  // become empty (null handle), [G] 6
+        } else {
+            world_ = other.world_;  // release old, share ref-counted world
+        }
+        return *this;
+    }
+    ConnectGraph(ConnectGraph&& other) noexcept
+        : tin_(other.tin_), world_(std::move(other.world_)) {}
+    ConnectGraph& operator=(ConnectGraph&& other) noexcept {
+        if (this == &other) return *this;  // self-move-assignment no-op
+        tin_ = other.tin_;
+        world_ = std::move(other.world_);  // releases old, takes handle, nulls other
+        return *this;
+    }
 
     // Create a CONNECTS edge entity. See header [G] 4.
     core::Result<flecs::entity> addEdge(
         ConnectKind kind, std::uint32_t a, std::uint32_t b,
         std::optional<std::int8_t> explicit_direction = std::nullopt) {
+        if (!hasWorld()) {
+            return core::Result<flecs::entity>::failure(
+                "connect_graph.addEdge: moved-from graph (no world)");
+        }
         if (tin_ == nullptr) {
             return core::Result<flecs::entity>::failure(
                 "connect_graph.addEdge: no tin attached");
@@ -239,6 +295,7 @@ public:
     // Every CONNECTS entity, sorted ascending by flecs entity id. See [G] 7.
     std::vector<flecs::entity> allEdges() const {
         std::vector<flecs::entity> out;
+        if (!hasWorld()) return out;  // moved-from: valid-but-empty [G] 6
         out.reserve(entityCount());
         world_.each<ConnectEdge>([&out](flecs::entity e, const ConnectEdge&) {
             out.push_back(e);
@@ -267,7 +324,7 @@ public:
 
     // Kind of a CONNECTS entity; nullopt for a non-edge/stale entity.
     std::optional<ConnectKind> kind(flecs::entity e) const {
-        if (!isEdgeEntity(e)) return std::nullopt;
+        if (!hasWorld() || !isEdgeEntity(e)) return std::nullopt;
         const ConnectEdge* ce = e.get<ConnectEdge>();
         if (ce == nullptr) return std::nullopt;
         const ConnectKind k = static_cast<ConnectKind>(ce->kind);
@@ -277,7 +334,7 @@ public:
 
     // (a, b) TIN vertex endpoints; {0, 0} for a non-edge/stale entity.
     std::pair<std::uint32_t, std::uint32_t> endpoints(flecs::entity e) const {
-        if (!isEdgeEntity(e)) return {0u, 0u};
+        if (!hasWorld() || !isEdgeEntity(e)) return {0u, 0u};
         const ConnectEdge* ce = e.get<ConnectEdge>();
         if (ce == nullptr) return {0u, 0u};
         return {ce->a, ce->b};
@@ -285,7 +342,7 @@ public:
 
     // Wrap-aware cylindrical distance between endpoint positions. See [G] 8.
     float length(flecs::entity e) const {
-        if (tin_ == nullptr || !isEdgeEntity(e)) return 0.0f;
+        if (!hasWorld() || tin_ == nullptr || !isEdgeEntity(e)) return 0.0f;
         const ConnectEdge* ce = e.get<ConnectEdge>();
         if (ce == nullptr) return 0.0f;
         if (static_cast<std::size_t>(ce->a) >= tin_->vertices.size() ||
@@ -300,7 +357,9 @@ public:
     // heights and PINS the result into ConnectFlow on first resolve. See [G] 3.
     // Logically mutating: pins the derived direction on the entity (Q3).
     std::int8_t flowDirection(flecs::entity e) {
-        if (!e.is_alive() || !e.has<ConnectEdge>() || !e.has<ConnectFlow>()) return 0;
+        if (!hasWorld() || !e.is_alive() || !e.has<ConnectEdge>() || !e.has<ConnectFlow>()) {
+            return 0;
+        }
         ConnectFlow* cf = e.get_mut<ConnectFlow>();
         const ConnectEdge* ce = e.get<ConnectEdge>();
         if (cf == nullptr || ce == nullptr || tin_ == nullptr) return 0;
@@ -325,6 +384,10 @@ public:
             return core::Result<void>::failure(
                 "connect_graph.setFlowDirection: direction must be -1, 0 or +1");
         }
+        if (!hasWorld()) {
+            return core::Result<void>::failure(
+                "connect_graph.setFlowDirection: moved-from graph (no world)");
+        }
         if (!e.is_alive() || !e.has<ConnectEdge>() || !e.has<ConnectFlow>()) {
             return core::Result<void>::failure(
                 "connect_graph.setFlowDirection: not a live CONNECTS edge entity");
@@ -340,6 +403,7 @@ public:
 
     // Number of CONNECTS entities (entities carrying ConnectEdge).
     std::size_t entityCount() const {
+        if (!hasWorld()) return 0;  // moved-from [G] 6
         return static_cast<std::size_t>(world_.count<ConnectEdge>());
     }
 
@@ -348,8 +412,10 @@ public:
     const flecs::world& world() const noexcept { return world_; }
 
 private:
+    bool hasWorld() const noexcept { return world_.c_ptr() != nullptr; }
+
     bool isEdgeEntity(flecs::entity e) const {
-        return e.is_alive() && e.has<ConnectEdge>();
+        return hasWorld() && e.is_alive() && e.has<ConnectEdge>();
     }
 
     const tin::Tin* tin_ = nullptr;  // non-owning, must outlive the graph ([G] 6)
