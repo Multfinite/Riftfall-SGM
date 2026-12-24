@@ -16,7 +16,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from .plates import (
-    Plate, _map_of, _unit_of,
+    Plate, _map_cell_ring, _map_of, _unit_of,
 )
 
 STEP_SCHEMA = "riftfall.tectonics-step/1"
@@ -63,6 +63,10 @@ def advance_plates(plates: list[Plate], dt_my: float, *,
     # Векторный rescue (упрощённый build_plates): задавленная после поворота
     # плита получает минимальный вес, при котором её seed принадлежит ей;
     # роста до номинальной шапки здесь нет (только непустота ячейки).
+    # REMAINDER (PARK/deep production [А b0140b4]): полный паритет с
+    # build_plates (ветка `small`, spherical_ring_area_fraction и доводка до
+    # 0.25 * номинальной шапки, plates.py) в эволюции не портирован; это не
+    # регрессия, а задокументированное расхождение rescue на шагах t>0.
     for _ in range(10):
         empty = [i for i in range(count) if not cells_vv.get(i)]
         if not empty:
@@ -82,8 +86,9 @@ def advance_plates(plates: list[Plate], dt_my: float, *,
         if not poly:
             cells.append([])
             continue
-        # Без modulo: lon=180 -> x=360, иначе кольцо рвётся на шве.
-        map_poly = [(lon + 180.0, 90.0 - lat) for lon, lat in poly]
+        # Та же нормализация, что в build_plates: замкнутое кольцо без modulo
+        # (lon=180 -> x=360) и по часовой стрелке.
+        map_poly = _map_cell_ring(poly)
         cells.append([map_poly] if len(map_poly) >= 3 else [])
     outlines = build_vector_coverage(seeds, weights, width=width, height=height,
                                     plate_count=count)
@@ -142,9 +147,11 @@ def classify_boundaries_vector(plates: list[Plate], *, width: float = 360.0,
         mid = tuple(x + y for x, y in zip(ua, ub))
         norm = math.sqrt(sum(v * v for v in mid)) or 1.0
         mid = tuple(v / norm for v in mid)
-        half = length / 2.0
-        rec["lon"] += math.degrees(math.atan2(mid[1], mid[0])) * half
-        rec["lat"] += math.degrees(math.asin(max(-1.0, min(1.0, mid[2])))) * half
+        # Вес середины дуги = её угловая длина: ниже делим на сумму полных
+        # длин (rec["lengthDeg"]), поэтому half-length здесь сдвинул бы
+        # центроид ровно вдвое ближе к (0, 0) и исказил нормаль/скорость.
+        rec["lon"] += math.degrees(math.atan2(mid[1], mid[0])) * length
+        rec["lat"] += math.degrees(math.asin(max(-1.0, min(1.0, mid[2])))) * length
 
     # Индексы рёбер 0-based; plate_id = index + 1, поэтому ищем по позиции.
     by_id = {index: p for index, p in enumerate(plates)}
@@ -382,6 +389,13 @@ def to_snapshot(plates: list[Plate], t_my: float, grid, boundaries=None, *,
 
 
 def from_snapshot(doc: dict) -> tuple[list[Plate], float]:
+    """Восстановить кинематику плит и момент t_my из снимка шага.
+
+    Контракт `riftfall.tectonics-step/1` хранит только seed/полюс/omega/вес
+    плит; `cells`, `outline` и `area_value` намеренно остаются значениями по
+    умолчанию и пересчитываются векторно при следующем `advance_plates` /
+    `classify_boundaries_vector` из сохранённых зёрен и весов.
+    """
     if doc.get("schema") != STEP_SCHEMA:
         raise ValueError(f"unsupported snapshot schema: {doc.get('schema')!r}")
     plates = [
@@ -547,14 +561,71 @@ def export_plate_history(directory, frames: list[dict], *, world_id: str = "eart
             "mode": manifest["mode"], "tSpanMy": frames[-1]["t_my"] - frames[0]["t_my"] if frames else 0}
 
 
+def boundary_centroid_regression() -> list[dict]:
+    """Регрессия High: центроид границы взвешен ПОЛНОЙ длиной каждой дуги.
+
+    Три площадки на осях (1,0,0), (0,1,0), (0,0,1) при равных весах дают
+    аналитическую границу (0,1) по меридиану lon=0 с серединой (45, 0).
+    До исправления вес `length/2` при делении на сумму полных длин давал
+    (22.5, 0) — центроид вдвое ближе к началу координат.
+    """
+    from .vector_voronoi import power_weights_from_sphere, vector_voronoi
+
+    width, height = 360.0, 180.0
+    seeds = ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
+    plates = [
+        Plate(plate_id=i + 1, seed_point=_map_of(s, width, height),
+              crust="continental", pole_lat=90.0, pole_lon=0.0,
+              omega_deg_my=0.2 * (i + 1), weight=0.0, radius_deg=10.0)
+        for i, s in enumerate(seeds)
+    ]
+    recs = classify_boundaries_vector(plates, width=width, height=height, grid=(90, 45))
+    sites = [((x / width) * 360.0 - 180.0, 90.0 - (y / height) * 180.0)
+             for x, y in (p.seed_point for p in plates)]
+    _cells, edges = vector_voronoi(
+        sites, weights=power_weights_from_sphere([p.weight for p in plates]))
+    expected: dict[tuple[int, int], dict] = {}
+    for (i, j, pts) in edges:
+        a, b = pts[0], pts[1]
+        ua = _unit_of(a[0] + 180.0, 90.0 - a[1], width, height)
+        ub = _unit_of(b[0] + 180.0, 90.0 - b[1], width, height)
+        length = math.degrees(math.acos(max(-1.0, min(1.0, sum(x * y for x, y in zip(ua, ub))))))
+        mid = tuple(x + y for x, y in zip(ua, ub))
+        norm = math.sqrt(sum(v * v for v in mid)) or 1.0
+        mid = tuple(v / norm for v in mid)
+        rec = expected.setdefault((min(i, j), max(i, j)), {"lengthDeg": 0.0, "lon": 0.0, "lat": 0.0})
+        rec["lengthDeg"] += length
+        rec["lon"] += math.degrees(math.atan2(mid[1], mid[0])) * length
+        rec["lat"] += math.degrees(math.asin(max(-1.0, min(1.0, mid[2])))) * length
+    assert len(recs) == len(expected) == 3, (len(recs), len(expected))
+    for rec in recs:
+        exp = expected[(rec["plateA"], rec["plateB"])]
+        assert abs(rec["lon"] - exp["lon"] / exp["lengthDeg"]) < 1e-3, rec
+        assert abs(rec["lat"] - exp["lat"] / exp["lengthDeg"]) < 1e-3, rec
+        assert abs(rec["lengthDeg"] - exp["lengthDeg"]) < 1e-3, rec
+    pair01 = next(r for r in recs if (r["plateA"], r["plateB"]) == (0, 1))
+    assert abs(pair01["lon"] - 45.0) < 1e-3 and abs(pair01["lat"]) < 1e-3, pair01
+    return recs
+
+
 def main(argv=None) -> int:
     """CLI-снимок уже сохранённой траектории: проверка и сводка без пересчёта."""
     import argparse
     from .params import PlanetParams
 
     ap = argparse.ArgumentParser(description="Inspect saved tectonic trajectory")
-    ap.add_argument("--dir", required=True)
+    ap.add_argument("--dir")
+    ap.add_argument("--self-test", action="store_true",
+                    help="проверить взвешивание центроида границ по полной длине дуги")
     args = ap.parse_args(argv)
+    if args.self_test:
+        recs = boundary_centroid_regression()
+        print(json.dumps({"status": "ok", "pairs": len(recs),
+                          "pair01": {"lon": recs[0]["lon"], "lat": recs[0]["lat"]}},
+                         ensure_ascii=False))
+        return 0
+    if not args.dir:
+        ap.error("--dir required unless --self-test is given")
     loaded = latest_snapshot(args.dir)
     if loaded is None:
         print(json.dumps({"status": "empty", "dir": args.dir}))

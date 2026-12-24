@@ -82,6 +82,28 @@ def _angle(a, b) -> float:
     return math.acos(max(-1.0, min(1.0, dot)))
 
 
+def _map_cell_ring(poly):
+    """Кольцо ячейки в координатах карты: замкнутое, по часовой стрелке.
+
+    Единственная нормализация для `build_plates` и `advance_plates`: без modulo
+    (вершина lon=180 даёт x=360, а не 0, иначе кольцо рвётся на шве) и с
+    отрицательной ориентированной площадью, чтобы заливка nonzero не зависела
+    от порядка вершин клиппера.
+    """
+    ring = list(poly)
+    if ring and ring[0] != ring[-1]:
+        ring.append(ring[0])
+    map_poly = [(lon + 180.0, 90.0 - lat) for lon, lat in ring]
+    signed = 0.0
+    for k in range(len(map_poly) - 1):
+        x1, y1 = map_poly[k]
+        x2, y2 = map_poly[k + 1]
+        signed += x1 * y2 - x2 * y1
+    if signed > 0:
+        map_poly = list(reversed(map_poly))
+    return map_poly
+
+
 def build_plates(
     seed: int, width: float, height: float, count: int | tuple[int, int],
     algorithm: str = DEFAULT_ALGORITHM,
@@ -243,22 +265,7 @@ def build_plates(
         if not poly:
             cells.append([])
             continue
-        ring = list(poly)
-        if ring and ring[0] != ring[-1]:
-            ring.append(ring[0])
-        # Без modulo: вершина lon=180 должна давать x=360, а не 0 (иначе
-        # кольцо рвётся на шве и ячейки «перекрываются» в тесте покрытия).
-        map_poly = [(lon + 180.0, 90.0 - lat) for lon, lat in ring]
-        # Ориентация: все кольца по часовой (отрицательная площадь), чтобы
-        # заливка nonzero не зависела от порядка вершин клиппера.
-        signed = 0.0
-        for k in range(len(map_poly) - 1):
-            x1, y1 = map_poly[k]
-            x2, y2 = map_poly[k + 1]
-            signed += x1 * y2 - x2 * y1
-        if signed > 0:
-            map_poly = list(reversed(map_poly))
-        cells.append([map_poly])
+        cells.append([_map_cell_ring(poly)])
 
     outlines = build_vector_coverage(seeds_units, weights, width=width, height=height,
                                     plate_count=plate_count)
