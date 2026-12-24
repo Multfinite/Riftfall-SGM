@@ -49,6 +49,33 @@ public:
     std::string_view id() const noexcept override { return "ut_fix_reg_b"; }
 };
 
+// Plugins registered via REGISTER_NOISE_PLUGIN at static startup (below).
+class MacroRegisteredPlugin : public TestPlugin {
+public:
+    std::string_view id() const noexcept override { return "ut_macro_registered_plugin"; }
+};
+
+class MacroDuplicatePlugin : public TestPlugin {
+public:
+    std::string_view id() const noexcept override { return "ut_macro_duplicate_plugin"; }
+};
+
+class ValidatedFailPlugin : public TestPlugin {
+public:
+    std::string_view id() const noexcept override { return "ut_validated_fail_plugin"; }
+    NoiseResult validate(const NoiseParams&) const override {
+        return NoiseResult::failure("plugin.ut_validated_fail_plugin: invalid params");
+    }
+};
+
+class ValidatedOkPlugin : public TestPlugin {
+public:
+    std::string_view id() const noexcept override { return "ut_validated_ok_plugin"; }
+    NoiseResult validate(const NoiseParams&) const override {
+        return NoiseResult::success();
+    }
+};
+
 struct FakeMaskContext : MaskContext {
     std::uint64_t plateIdAt(const NoiseCoord&) const override { return 7; }
     std::uint64_t plateMotionHashAt(const NoiseCoord&) const override {
@@ -64,6 +91,15 @@ struct FakeMaskContext : MaskContext {
 };
 
 } // namespace
+
+// Static startup registration; Meyers singleton + anonymous namespace make this
+// safe across TUs. ut_macro_duplicate_plugin is deliberately registered twice
+// to verify that a duplicate id is ignored without throw/UB.
+REGISTER_NOISE_PLUGIN(MacroRegisteredPlugin)
+REGISTER_NOISE_PLUGIN(MacroDuplicatePlugin)
+REGISTER_NOISE_PLUGIN(MacroDuplicatePlugin)
+REGISTER_NOISE_PLUGIN(ValidatedFailPlugin)
+REGISTER_NOISE_PLUGIN(ValidatedOkPlugin)
 
 TEST_CASE("fnv1a64 known vectors and determinism") {
     CHECK(fnv1a64("") == 0xcbf29ce484222325ULL);
@@ -222,4 +258,49 @@ TEST_CASE("seed resolver null MaskContext pass-through") {
     constant.kind = SeedSourceKind::Constant;
     constant.constant = 0xFFULL;
     CHECK(res.resolve(constant, p) == (0x5EEDULL ^ 0xFFULL));
+}
+
+TEST_CASE("REGISTER_NOISE_PLUGIN static registration and duplicate tolerance") {
+    auto& reg = NoisePluginRegistry::instance();
+
+    const auto* registered = reg.find("ut_macro_registered_plugin");
+    REQUIRE(registered != nullptr);
+    CHECK(registered->allowedStages() == NoiseStage::Both);
+
+    // Two macro invocations with the same id at startup: first wins, second is
+    // ignored; no crash, no duplicate entry.
+    const auto* dupRegistered = reg.find("ut_macro_duplicate_plugin");
+    REQUIRE(dupRegistered != nullptr);
+    int dupCount = 0;
+    for (const auto& id : reg.list())
+        if (id == "ut_macro_duplicate_plugin") ++dupCount;
+    CHECK(dupCount == 1);
+
+    // Direct duplicate submission returns a clean failure; registry stays usable.
+    const auto dup = reg.registerPlugin(std::make_unique<MacroRegisteredPlugin>());
+    CHECK_FALSE(dup.ok);
+    CHECK(dup.error.find("duplicate") != std::string::npos);
+    CHECK(reg.find("ut_macro_registered_plugin") != nullptr);
+}
+
+TEST_CASE("NoisePlugin validate default success and virtual overrides") {
+    const NoiseParams params;
+    const TestPlugin defaultPlugin;
+    const NoiseResult ok = defaultPlugin.validate(params);
+    CHECK(ok.ok);
+    CHECK(ok.error.empty());
+
+    // Virtual dispatch through the registry-owned base pointer.
+    auto& reg = NoisePluginRegistry::instance();
+    const auto* failing = reg.find("ut_validated_fail_plugin");
+    REQUIRE(failing != nullptr);
+    const NoiseResult bad = failing->validate(params);
+    CHECK_FALSE(bad.ok);
+    CHECK(bad.error.find("ut_validated_fail_plugin") != std::string::npos);
+
+    const auto* passing = reg.find("ut_validated_ok_plugin");
+    REQUIRE(passing != nullptr);
+    const NoiseResult overriddenOk = passing->validate(params);
+    CHECK(overriddenOk.ok);
+    CHECK(overriddenOk.error.empty());
 }
