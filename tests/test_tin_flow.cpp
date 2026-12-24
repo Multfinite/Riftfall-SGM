@@ -192,6 +192,39 @@ TEST_CASE("Tin: build rejects degenerate and ambiguous faces") {
     CHECK(r.error().find("spans") != std::string::npos);
 }
 
+TEST_CASE("Tin: build rejects faces whose full longitude span wraps >= pi") {
+    // Counterexample: pairwise shortest arcs are all < pi (2.5, 2.5, 1.283),
+    // yet the face loops around the cylinder with full span 5 rad > pi.
+    // All six face orderings cover the three possible anchor bases and both
+    // windings.
+    const std::uint32_t orders[6][3] = {{0, 1, 2}, {1, 2, 0}, {2, 0, 1},
+                                        {0, 2, 1}, {2, 1, 0}, {1, 0, 2}};
+    for (const auto& ord : orders) {
+        const auto r = Tin::build(
+            {mkVertex(0.0, 0.0, 1.0f), mkVertex(2.5, 0.0, 2.0f),
+             mkVertex(-2.5, 1.0, 3.0f)},
+            {{ord[0], ord[1], ord[2]}});
+        CHECK_FALSE(r.ok());
+        CHECK(r.error().find("spans") != std::string::npos);
+    }
+
+    // Valid face across the seam: unwrapped span ~0.283 rad < pi.
+    const auto ok1 = Tin::build(
+        {mkVertex(0.1, 0.0, 1.0f), mkVertex(6.2, 0.0, 2.0f),
+         mkVertex(0.2, 1.0, 3.0f)},
+        {{0, 1, 2}});
+    REQUIRE(ok1.ok());
+    CHECK(ok1.value().faces.size() == 1u);
+    CHECK(ok1.value().edgeCount() == 3u);
+
+    // Same valid seam face with a rotated (different anchor) winding.
+    const auto ok2 = Tin::build(
+        {mkVertex(0.1, 0.0, 1.0f), mkVertex(6.2, 0.0, 2.0f),
+         mkVertex(0.2, 1.0, 3.0f)},
+        {{1, 2, 0}});
+    CHECK(ok2.ok());
+}
+
 TEST_CASE("Tin: build normalizes ids and wraps coordinates (B5)") {
     auto r = Tin::build({mkVertex(-0.5, 2.0, 1.0f), mkVertex(kTwoPi + 0.3, -2.0, 2.0f)},
                         {});
@@ -875,6 +908,54 @@ TEST_CASE("FlowGraph: rebuildSlopes signed slope and zero-length guard") {
     for (const FlowEdge& e : g.edges) CHECK(std::isfinite(e.slope));
 }
 
+TEST_CASE("FlowGraph: rebuildSlopes guards non-finite length and slope") {
+    FlowGraph g;
+    g.nodes.resize(4);
+    for (std::uint32_t i = 0; i < 4; ++i) {
+        g.nodes[i].id = i;
+        g.nodes[i].elevation = 10.0f - static_cast<float>(i);  // 10, 9, 8, 7
+    }
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const float inf = std::numeric_limits<float>::infinity();
+    auto mkEdge = [](std::uint32_t a, std::uint32_t b, float len) {
+        FlowEdge e;
+        e.from = a;
+        e.to = b;
+        e.length = len;
+        e.slope = 123.0f;  // sentinel: must be overwritten
+        return e;
+    };
+    g.edges = {
+        mkEdge(0, 1, nan),    // non-finite length -> 0
+        mkEdge(0, 1, inf),    // infinite length -> 0
+        mkEdge(0, 1, -inf),   // negative infinite -> 0
+        mkEdge(0, 1, 1e-9f),  // length <= 1e-9 eps -> 0
+        mkEdge(0, 1, -2.0f),  // negative length -> 0
+        mkEdge(0, 1, 1.0f),   // normal: (10 - 9) / 1 = 1
+        mkEdge(0, 9, 3.0f),   // out-of-range endpoint -> 0
+    };
+    g.rebuildSlopes();
+    for (const FlowEdge& e : g.edges) CHECK(std::isfinite(e.slope));
+    CHECK(g.edges[0].slope == 0.0f);
+    CHECK(g.edges[1].slope == 0.0f);
+    CHECK(g.edges[2].slope == 0.0f);
+    CHECK(g.edges[3].slope == 0.0f);
+    CHECK(g.edges[4].slope == 0.0f);
+    CHECK(g.edges[5].slope == doctest::Approx(1.0f).epsilon(1e-6));
+    CHECK(g.edges[6].slope == 0.0f);
+
+    // Non-finite elevation difference yields non-finite slope -> 0.
+    g.nodes[2].elevation = inf;
+    g.edges = {mkEdge(2, 3, 1.0f)};  // (inf - 7) / 1 = inf
+    g.rebuildSlopes();
+    CHECK(g.edges[0].slope == 0.0f);
+
+    g.nodes[3].elevation = inf;
+    g.edges = {mkEdge(2, 3, 1.0f)};  // (inf - inf) = nan
+    g.rebuildSlopes();
+    CHECK(g.edges[0].slope == 0.0f);
+}
+
 TEST_CASE("FlowGraph: topoSort order, determinism and all nodes covered") {
     FlowGraph g;
     g.nodes.resize(4);
@@ -980,6 +1061,70 @@ TEST_CASE("FlowGraph: Ponor sink is not breached and is exempt from route B1") {
     CHECK(g.allNonOceanRouted());
     CHECK_FALSE(g.allReachOcean());  // Ponor outlet is W9 subterranean
     for (const FlowEdge& e : g.edges) CHECK_FALSE(e.breached);
+}
+
+TEST_CASE("FlowGraph: Ponor is excluded from breaching paths") {
+    // Hexagon in cyclic order 0..5, triangulated as a fan from vertex 5:
+    //   chain  0(sink,10) - 1(20) - 2(Ponor,5) - 3(20) - 4(Ocean,0)
+    //   bypass 0 - 5(helper,30) - 4
+    // The low-bottleneck minimax path to Ocean runs through the Ponor
+    // (bottleneck 20); with the Ponor excluded the only valid sea path is the
+    // bypass (bottleneck 30).
+    const auto rt = Tin::build(
+        {mkVertex(0.0, 0.0, 10.0f), mkVertex(1.0, 0.0, 20.0f),
+         mkVertex(2.0, 0.2, 5.0f, NodeKind::Ponor), mkVertex(2.0, 1.0, 20.0f),
+         mkVertex(1.0, 1.2, 0.0f), mkVertex(0.0, 1.0, 30.0f)},
+        {{5, 0, 1}, {5, 1, 2}, {5, 2, 3}, {5, 3, 4}});
+    REQUIRE(rt.ok());
+    const Tin& tin = rt.value();
+    CHECK(tin.steepestDescent(0) == 0u);
+    CHECK(tin.steepestDescent(1) == 2u);
+    CHECK(tin.steepestDescent(2) == 2u);
+    CHECK(tin.steepestDescent(3) == 4u);
+    CHECK(tin.steepestDescent(5) == 4u);
+
+    const auto rg = buildFlowGraph(tin, 0.0f);
+    REQUIRE(rg.ok());
+    const FlowGraph& g = rg.value();
+    CHECK(g.nodes[2].kind == NodeKind::Ponor);
+    CHECK(g.nodes[4].kind == NodeKind::Ocean);
+    // Ponor never gets an outgoing (breached or normal) edge.
+    CHECK(g.outEdgesOf(2).empty());
+    for (const FlowEdge& e : g.edges) CHECK(e.from != 2u);
+    // Sink 0 reaches Ocean via the helper bypass 0 -> 5 -> 4.
+    REQUIRE(g.outEdgesOf(0).size() == 1u);
+    CHECK(g.edges[g.outEdgesOf(0)[0]].to == 5u);
+    REQUIRE(g.outEdgesOf(5).size() == 1u);
+    CHECK(g.edges[g.outEdgesOf(5)[0]].to == 4u);
+    bool breached0 = false;
+    for (const FlowEdge& e : g.edges) {
+        if (e.from == 0u) breached0 = e.breached;
+    }
+    CHECK(breached0);
+    CHECK(g.allNonOceanRouted());
+    const auto reach = g.reachableToOcean();
+    CHECK(reach[0] == 1);
+    CHECK(reach[5] == 1);
+    CHECK(reach[3] == 1);
+    CHECK(reach[4] == 1);
+    requireTopoValid(g);
+}
+
+TEST_CASE("FlowGraph: disconnected component without Ocean fails honestly") {
+    // Triangle A (0,1,2) above sea with sink 0; triangle B (3,4,5) holds the
+    // only Ocean vertex 3. Components are disconnected in TIN adjacency.
+    const auto rt = Tin::build(
+        {mkVertex(0.0, 0.0, 10.0f), mkVertex(1.0, 0.0, 20.0f),
+         mkVertex(0.0, 1.0, 30.0f), mkVertex(3.0, 0.0, 0.0f),
+         mkVertex(4.0, 0.0, 5.0f), mkVertex(3.0, 1.0, 10.0f)},
+        {{0, 1, 2}, {3, 4, 5}});
+    REQUIRE(rt.ok());
+    const Tin& tin = rt.value();
+    CHECK(tin.neighbors(0).size() == 2u);
+    CHECK(tin.steepestDescent(0) == 0u);
+    const auto rg = buildFlowGraph(tin, 0.0f);
+    CHECK_FALSE(rg.ok());
+    CHECK(rg.error().find("cannot reach Ocean") != std::string::npos);
 }
 
 TEST_CASE("FlowGraph: sea-level edge equality is Ocean") {

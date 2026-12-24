@@ -84,7 +84,10 @@ core::Result<Tin> buildSyntheticCylinderTin(std::uint32_t latBands,
     }
 
     std::vector<TinFace> faces;
-    faces.reserve(static_cast<std::size_t>(2 * (latBands - 1) * lonBands));
+    const std::uint64_t faceCount =
+        2ULL * (static_cast<std::uint64_t>(latBands) - 1ULL) *
+        static_cast<std::uint64_t>(lonBands);
+    faces.reserve(static_cast<std::size_t>(faceCount));
     for (std::uint32_t j = 0; j + 1 < latBands; ++j) {
         for (std::uint32_t i = 0; i < lonBands; ++i) {
             const std::uint32_t iNext = (i + 1) % lonBands;

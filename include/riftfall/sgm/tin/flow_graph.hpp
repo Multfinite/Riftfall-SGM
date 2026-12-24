@@ -41,6 +41,16 @@
 //    Sinks are processed in ascending id until none remain. Every node on a
 //    breach path reaches Ocean, so replacing its flow-next cannot create a
 //    cycle; the built graph is additionally checked with topoSort().
+//    PONOR EXCLUSION (Stage 3 "Ponor is not breaching"): a Ponor node is never
+//    an intermediate or target of the minimax sea path (skipped during
+//    relaxation) and reorient never assigns a flow-next to it. Rationale: a
+//    Ponor is already a sink transition (W9 subterranean outlet); in the W8
+//    surface-only graph it has no route to Ocean, so breaching through it
+//    would both invent a surface breached edge out of a Ponor and route a
+//    sink into a dead end. A depression whose only TIN-adjacency route to
+//    Ocean passes through a Ponor has no valid sea path and fails honestly
+//    under [G]4 (unreachable Ocean); an alternate TIN path that avoids the
+//    Ponor is still found. W9 subterranean edges will give Ponor its outlet.
 //
 // 4. No ocean / unreachable ocean. If seaLevel or any elevation is non-finite
 //    -> failure. If no vertex has elevation <= seaLevel ("seaLevel below all
@@ -322,6 +332,8 @@ inline std::optional<std::vector<std::uint32_t>> minimaxPathToOcean(
         }
         for (std::uint32_t nb : tin.neighbors(u)) {
             if (done[nb]) continue;
+            // [G]3: Ponor is never an intermediate or target of a breach path.
+            if (nodes[nb].kind == core::NodeKind::Ponor) continue;
             const double cand = std::max(d, static_cast<double>(nodes[nb].elevation));
             if (cand < dist[nb]) {
                 dist[nb] = cand;
@@ -414,12 +426,16 @@ inline core::Result<FlowGraph> buildFlowGraph(const Tin& tin, float seaLevel) {
             }
             const std::vector<std::uint32_t>& p = path.value();
             // Orient the path toward Ocean. The last vertex is an Ocean node
-            // (never assigned an outgoing edge).
+            // (never assigned an outgoing edge); Ponor is never reoriented
+            // either ([G]3; it is already excluded from the search).
             for (std::size_t pi = 0; pi + 1 < p.size(); ++pi) {
                 const std::uint32_t a = p[pi];
                 const std::uint32_t b = p[pi + 1];
-                if (a < n && b < n && g.nodes[a].kind != core::NodeKind::Ocean) {
-                    next[a] = b;
+                if (a < n && b < n) {
+                    const core::NodeKind ka = g.nodes[a].kind;
+                    if (ka != core::NodeKind::Ocean && ka != core::NodeKind::Ponor) {
+                        next[a] = b;
+                    }
                 }
             }
             ++idx;  // sink itself is now routed

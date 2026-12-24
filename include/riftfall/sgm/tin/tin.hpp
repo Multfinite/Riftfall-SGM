@@ -19,8 +19,11 @@
 //    lat clamped to [-pi/2, pi/2]. Non-finite coordinates/heights are a
 //    validation failure. Edges/faces store only indices; face validity is
 //    checked with seam-unwrapped planar coordinates (shortest arc relative to
-//    the first vertex). Faces that span >= pi in longitude are rejected as
-//    ambiguous on the cylinder.
+//    the first vertex). A face is rejected as ambiguous on the cylinder when
+//    its FULL longitude span (unwrapped relative to the first vertex, i.e.
+//    max(0,dlonB,dlonC) - min(0,dlonB,dlonC)) is >= pi, or when any pairwise
+//    shortest arc is >= pi. The full-span criterion catches faces that wrap
+//    around the cylinder even though every pairwise shortest arc is < pi.
 //
 // 3. Degenerate faces/edges. A face must have three pairwise distinct indices,
 //    finite coordinates, non-zero twice-area (|area| > 1e-14 in lon/lat
@@ -192,8 +195,13 @@ public:
             const double dlonC = detail::wrapDiffSigned(c.lon - a.lon);
             const double dlonBC = detail::wrapDiffSigned(c.lon - b.lon);
             const double kPiTol = core::kPi - 1e-9;
+            // Full face longitude span after unwrapping around vertex a.
+            // Pairwise shortest arcs alone miss faces that loop around the
+            // cylinder (e.g. lon {0, 2.5, -2.5}, all pairs < pi, span 5 rad).
+            const double minDlon = std::min(0.0, std::min(dlonB, dlonC));
+            const double maxDlon = std::max(0.0, std::max(dlonB, dlonC));
             if (std::abs(dlonB) >= kPiTol || std::abs(dlonC) >= kPiTol ||
-                std::abs(dlonBC) >= kPiTol) {
+                std::abs(dlonBC) >= kPiTol || (maxDlon - minDlon) >= kPiTol) {
                 return core::Result<Tin>::failure("tin.build: face " + std::to_string(fi) +
                                                   " spans >= pi longitude (ambiguous on cylinder)");
             }
