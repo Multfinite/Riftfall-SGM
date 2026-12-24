@@ -19,6 +19,27 @@
 // The NoisePlugin ABI (id/parse_params/validate/evaluate/default_params/
 // allowed_stages) is stable so the kernel can be replaced without touching
 // core or tests.
+//
+// Seam periodicity [G, W19] (spec §2 cylinder): the oriented Gabor-like kernel
+// is evaluated on a cylindrical chord embedding of the longitude so it is
+// 2*pi-periodic and continuous across the lon seam (lon = 0/2pi). The window
+// is centered at the seam (lon=0, lat=0) in the tangent basis of the cylinder:
+//   t_lon = sin(lon)        (tangent coordinate along lon, ~ lon near lon=0)
+//   t_lat = lat             (axial coordinate)
+//   n     = 1 - cos(lon)    (inward chord distance, ~ lon^2/2 near lon=0,
+//                            n = 2 at the antipode lon=pi)
+//   u =  t_lon*cos(theta) + t_lat*sin(theta)
+//   v = -t_lon*sin(theta) + t_lat*cos(theta)
+//   cross = v * anisotropy
+//   envelope = exp(-(u^2 + cross^2 + n^2) / (2*sigma^2))
+//   carrier  = cos(2*pi*frequency*u + phase + seed_phase)
+//   value    = envelope * carrier
+// Near the seam (lon ~ 0) t_lon ~ lon and n^2 ~ lon^4/4, so this matches the
+// original planar oriented Gabor (u = lon*cos+lat*sin) to first order, while
+// n^2 suppresses the wrap-around ghost at the antipode. Orientation, phase,
+// sigma and anisotropy semantics are unchanged; orientation resolution (source
+// provider / fallback / deterministic seed angle) is unchanged. The auxiliary
+// coordinate z is ignored, as before. Output: finite float in [-1, 1].
 
 #include "riftfall/sgm/noise/noise_hash.hpp"
 #include "riftfall/sgm/noise/noise_plugin.hpp"
@@ -179,12 +200,18 @@ public:
 
         const double ca = std::cos(theta);
         const double sa = std::sin(theta);
-        const double u = p.lon * ca + p.lat * sa;
-        const double v = -p.lon * sa + p.lat * ca;
+        // Cylindrical chord embedding (W19): periodic in lon. Near the seam
+        // t_lon ~ lon, so the oriented window matches the planar Gabor to
+        // first order; n^2 suppresses the wrap-around ghost at lon = pi.
+        const double t_lon = std::sin(p.lon);
+        const double t_lat = p.lat;
+        const double n_chord = 1.0 - std::cos(p.lon);
+        const double u = t_lon * ca + t_lat * sa;
+        const double v = -t_lon * sa + t_lat * ca;
         // anisotropy > 1 stretches the envelope along the orientation axis.
         const double cross = v * anisotropy;
-        const double envelope =
-            std::exp(-(u * u + cross * cross) / (2.0 * sigma * sigma));
+        const double envelope = std::exp(
+            -(u * u + cross * cross + n_chord * n_chord) / (2.0 * sigma * sigma));
         constexpr double kTwoPi = 6.28318530717958647692;
         const double carrier =
             std::cos(kTwoPi * frequency * u + phase + detail::gaborSeedPhase(seed));

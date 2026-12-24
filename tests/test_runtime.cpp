@@ -730,6 +730,67 @@ TEST_CASE("rbf: cylindrical metric — lat difference counts, z ignored") {
           b2.value().evaluate(CylCoord{2.0, 0.0, 0.0}));
 }
 
+TEST_CASE("rbf: overflow-safe weights — eps=1e-150 + extreme deltaZ finite/~deltaZ (W19 F12)") {
+    runtime::RbfOptions opt;
+    opt.epsilon = 1e-150;  // documented lower bound: raw w = 1/(d^2+eps^2) ~ 1e300
+
+    // Single sample: with raw weights w*deltaZ overflows double to +inf for
+    // deltaZ >= ~1e8 (inf/inf -> NaN -> old code returned 0.0f instead of
+    // deltaZ). The scaled accumulation must return deltaZ (finite, nonzero).
+    for (float deltaZ : {1.0e30f, 3.0e38f}) {
+        std::vector<ErosionPointRecord> pts;
+        pts.push_back(ErosionPointRecord{0.0, 0.0, deltaZ});
+        auto built = runtime::SparseRBF::build(pts, opt);
+        REQUIRE(built.ok());
+        const float atSample = built.value().evaluate(CylCoord{0.0, 0.0, 0.0});
+        const float far = built.value().evaluate(CylCoord{3.0, 1.0, 0.0});
+        CHECK(std::isfinite(atSample));
+        CHECK(std::isfinite(far));
+        CHECK(atSample == doctest::Approx(static_cast<double>(deltaZ)).epsilon(1e-5));
+        CHECK(far == doctest::Approx(static_cast<double>(deltaZ)).epsilon(1e-5));
+    }
+
+    // Two extreme samples: near a sample the result is ~that sample's deltaZ;
+    // at the equal-distance midpoint the weights cancel exactly -> 0.
+    {
+        std::vector<ErosionPointRecord> pts;
+        pts.push_back(ErosionPointRecord{0.0, 0.0, 1.0e30f});
+        pts.push_back(ErosionPointRecord{0.5, 0.0, -1.0e30f});
+        auto built = runtime::SparseRBF::build(pts, opt);
+        REQUIRE(built.ok());
+        const runtime::SparseRBF& rbf = built.value();
+        const float nearA = rbf.evaluate(CylCoord{0.0, 0.0, 0.0});
+        const float nearB = rbf.evaluate(CylCoord{0.5, 0.0, 0.0});
+        const float mid = rbf.evaluate(CylCoord{0.25, 0.0, 0.0});
+        CHECK(std::isfinite(nearA));
+        CHECK(std::isfinite(nearB));
+        CHECK(std::isfinite(mid));
+        CHECK(nearA == doctest::Approx(1.0e30).epsilon(1e-5));
+        CHECK(nearB == doctest::Approx(-1.0e30).epsilon(1e-5));
+        CHECK(mid == 0.0f);
+        // Deterministic across repeated evaluations (canonical order).
+        CHECK(rbf.evaluate(CylCoord{0.25, 0.0, 0.0}) == mid);
+    }
+
+    // Ordinary epsilon still matches the plain IDW formula (no regression).
+    {
+        runtime::RbfOptions normal;
+        normal.epsilon = 1e-3;
+        std::vector<ErosionPointRecord> pts;
+        pts.push_back(ErosionPointRecord{1.0, 0.0, 4.0f});
+        pts.push_back(ErosionPointRecord{3.0, 0.0, -4.0f});
+        auto built = runtime::SparseRBF::build(pts, normal);
+        REQUIRE(built.ok());
+        const double d0 = 0.5;
+        const double d1 = 1.5;
+        const double w0 = 1.0 / (d0 * d0 + 1e-6);
+        const double w1 = 1.0 / (d1 * d1 + 1e-6);
+        const double expected = (w0 * 4.0 + w1 * -4.0) / (w0 + w1);
+        const float got = built.value().evaluate(CylCoord{1.5, 0.0, 0.0});
+        CHECK(got == doctest::Approx(expected).epsilon(1e-6));
+    }
+}
+
 // ===========================================================================
 // Fixture sanity (W4 compile + W6 eval + W10 plates + W8 TIN + W9 flow + W11)
 // ===========================================================================
@@ -1007,6 +1068,58 @@ TEST_CASE("error: RBF options invalid and evaluator create failure (empty params
         CHECK(contains(created.error(), "evaluator"));
         CHECK(contains(created.error(), "params"));
         CHECK(probe.calls == 0);
+    }
+}
+
+// ===========================================================================
+// W19 F13: validate_plan in RuntimeChunkGen::create (fail before heavy work)
+// ===========================================================================
+
+TEST_CASE("validate_plan: malformed plan fails create before RBF/evaluator/TIN work (W19 F13)") {
+    const Scene s = makeScene();
+    const VectorArena arena = makeArena(s, TinStorage::Sparse);
+
+    // (a) duplicate layer id -> rule 11; arena gates pass (hash/seed/map_id
+    // untouched), RBF/evaluator/TIN are never reached, rebuilder calls == 0.
+    {
+        noise::CompiledPlan plan = compileScenePlan(s, s.runtimeFreq);
+        REQUIRE(plan.layers.size() >= 2);
+        plan.layers[1].id = plan.layers[0].id;
+        RebuildProbe probe;
+        auto created = runtime::RuntimeChunkGen::create(
+            arena, std::move(plan), makeEvalOptions(s.curl, &s.orient), {},
+            makeRebuildPolicy(probe));
+        REQUIRE_FALSE(created.ok());
+        CHECK(contains(created.error(), "noise_evaluator/validate_plan"));
+        CHECK(contains(created.error(), "rule 11"));
+        CHECK(contains(created.error(), "duplicate layer id"));
+        CHECK(probe.calls == 0);
+    }
+
+    // (b) first layer apply.mode != Set -> rule 2; no rebuild.
+    {
+        noise::CompiledPlan plan = compileScenePlan(s, s.runtimeFreq);
+        REQUIRE(!plan.layers.empty());
+        plan.layers[0].apply.mode = noise::ApplyMode::Add;
+        RebuildProbe probe;
+        auto created = runtime::RuntimeChunkGen::create(
+            arena, std::move(plan), makeEvalOptions(s.curl, &s.orient), {},
+            makeRebuildPolicy(probe));
+        REQUIRE_FALSE(created.ok());
+        CHECK(contains(created.error(), "noise_evaluator/validate_plan"));
+        CHECK(contains(created.error(), "rule 2"));
+        CHECK(probe.calls == 0);
+    }
+
+    // (c) valid compiled plan still passes create() (no regression).
+    {
+        noise::CompiledPlan plan = compileScenePlan(s, s.runtimeFreq);
+        RebuildProbe probe;
+        auto created = runtime::RuntimeChunkGen::create(
+            arena, std::move(plan), makeEvalOptions(s.curl, &s.orient), {},
+            makeRebuildPolicy(probe));
+        REQUIRE(created.ok());
+        CHECK(probe.calls == 1);
     }
 }
 
@@ -1961,6 +2074,36 @@ TEST_CASE("tectonics: gates fail before rebuilder work with a tectonic base ptr"
         CHECK(contains(created.error(), "generator_seed"));
         CHECK(probe.calls == 0);
     }
+}
+
+TEST_CASE("tectonics: sparse rebuilder base mismatch (h_tect closure) fails create (W19 F13)") {
+    const Scene s = makeScene();
+    const VectorArena arena = makeArena(s, TinStorage::Sparse);
+    const plate_ns::PlateTectonics tect = makeTectonics(6, 42);
+    noise::CompiledPlan plan = compileScenePlan(s, s.runtimeFreq);
+    // Scene's sparse records were baked from evaluate_bake alone; a rebuilder
+    // that adds h_tect produces a DIFFERENT base elevation than the records,
+    // so the sparse overlay consistency check rejects create(). This is the
+    // failure mode guarded by chunk_gen [G] 12: when tectonics is attached,
+    // the rebuilder must close over the SAME h_tect base as the bake
+    // (test_full_pipeline makeSparsePolicy does that).
+    runtime::TinRebuildPolicy policy;
+    int calls = 0;
+    policy.rebuilder = [&](const noise::NoiseStackEvaluator& ev,
+                           std::uint64_t) -> core::Result<tin_ns::Tin> {
+        ++calls;
+        return tin_ns::buildSyntheticCylinderTin(
+            kLatBands, kLonBands, [&](const CylCoord& q) {
+                return static_cast<double>(tect.hTect(q)) +
+                       static_cast<double>(ev.evaluate_bake(q));
+            });
+    };
+    auto created = runtime::RuntimeChunkGen::create(
+        arena, std::move(plan), makeEvalOptions(s.curl, &s.orient), {}, policy,
+        &tect);
+    REQUIRE_FALSE(created.ok());
+    CHECK(calls == 1);
+    CHECK(contains(created.error(), "elevation does not match"));
 }
 
 // ===========================================================================

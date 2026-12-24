@@ -1,10 +1,11 @@
 # Riftfall SGM — noise stack fixture: europa map extending base (spec v2.0 §6.4).
 #
-# Canonical fixture for the C++ noise stack (W4/W5/W6). Data for now: the
-# std-only build has no YAML library yet (C1/B1 adapter lands later);
-# tests/test_noise_stack_fixtures.cpp builds an exact C++ MapConfig equivalent
-# of this file and resolves `extends: ../base/noise_stack.yaml` to the C++ base
-# fixture equivalent (tests/fixtures/noise/base_noise_stack.yaml).
+# Canonical fixture for the C++ noise stack (W4/W5/W6). Reference data for the
+# C1/B1 std-only YAML loader (W17); yaml-cpp is still absent. Read from disk by
+# tests/test_yaml_loader.cpp and tests/test_full_pipeline.cpp (yaml_hash parity
+# confirmed). tests/test_noise_stack_fixtures.cpp builds an exact C++ MapConfig
+# equivalent of this file and resolves `extends: ../base/noise_stack.yaml` to
+# the C++ base fixture equivalent (tests/fixtures/noise/base_noise_stack.yaml).
 #
 # ERRATA (recorded, intentionally differs from the §6.4 spec example):
 # - The §6.4 spec example defines `europa_ice` as `gabor` (BakeOnly per §6.2)

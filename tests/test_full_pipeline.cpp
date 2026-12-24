@@ -443,6 +443,23 @@ RunResult runFullPipeline(std::uint64_t genSeed) {
     REQUIRE(tecRes.ok());
     R.tect = std::move(tecRes.value());
 
+    // --- Stage 0 plate-boundary warp hook (W19 F3) -------------------------
+    // Wire the curl domain-warp plugin into PlateTectonics::setWarp so the
+    // production path actually uses the warp (before W19 the hook was left at
+    // identity in full_pipeline). Same curl plugin/params/seed as the W6
+    // domain warp; displacement amplitude = CurlParams::amplitude (50.0 from
+    // the fixture). makeCurlPlateWarp copies CurlParams by value, so the warp
+    // stored in R.tect survives RunResult moves.
+    {
+        const noise::NoisePlugin* curlPlugin =
+            noise::NoisePluginRegistry::instance().find("curl");
+        REQUIRE(curlPlugin != nullptr);
+        if (curlPlugin != nullptr) {
+            R.tect.setWarp(pl::makeCurlPlateWarp(
+                *curlPlugin, R.curl, R.curl.amplitude, genSeed));
+        }
+    }
+
     pl::PlateNoiseContext ctx(R.tect);
     const noise::EvaluatorOptions eo = evalOptionsFor(ctx, R.curl);
     auto evRes = noise::NoiseStackEvaluator::create(std::move(compiled.value()),
@@ -1050,6 +1067,133 @@ TEST_CASE("M2: tectonics 6 plates + curl warp + h1 finite/deterministic/parts") 
             if (std::fabs(h1.sampleBake(p) - h3.sampleBake(p)) > 1e-6) ++diff;
         }
         CHECK(diff > 0);
+    }
+}
+
+// ===========================================================================
+// W19 F3 — Stage 0 plate-boundary curl warp hook
+// ===========================================================================
+
+TEST_CASE("F3: curl plate warp hook is wired, applied to plateAt/hTect, deterministic (W19)") {
+    plate_ns::PlateTectonicsConfig pc;
+    pc.plateCount = 6;
+    pc.generatorSeed = kGenSeed;
+    pc.boundarySamples = 9;
+    auto baseRes = plate_ns::PlateTectonics::build(pc);
+    auto warpRes = plate_ns::PlateTectonics::build(pc);
+    auto detRes = plate_ns::PlateTectonics::build(pc);
+    REQUIRE(baseRes.ok());
+    REQUIRE(warpRes.ok());
+    REQUIRE(detRes.ok());
+    const plate_ns::PlateTectonics baseTect = baseRes.value();
+    plate_ns::PlateTectonics warpedTect = warpRes.value();
+    plate_ns::PlateTectonics detTect = detRes.value();
+
+    auto ecfg = noise::loadMapConfigFile(europaFixturePath());
+    REQUIRE(ecfg.ok());
+    auto merged = noise::NoiseStackCompiler::merge(ecfg.value(), europaOptions());
+    REQUIRE(merged.ok());
+    const noise::CurlParams curl = curlParamsFromMerged(merged.value());
+    const noise::NoisePlugin* curlPlugin =
+        noise::NoisePluginRegistry::instance().find("curl");
+    REQUIRE(curlPlugin != nullptr);
+    if (curlPlugin == nullptr) return;
+
+    const auto warpFn = pl::makeCurlPlateWarp(*curlPlugin, curl, curl.amplitude, kGenSeed);
+
+    // amplitude 0 => identity warp (warpPoint wraps itself, plate/hTect same).
+    warpedTect.setWarp(pl::makeCurlPlateWarp(*curlPlugin, curl, 0.0, kGenSeed));
+    for (int i = 0; i < 12; ++i) {
+        const CylCoord p{core::kTwoPi * (static_cast<double>(i) + 0.37) / 12.0,
+                         -0.7 + 0.12 * static_cast<double>(i), 0.0};
+        const CylCoord w = warpedTect.warpPoint(p);
+        CylCoord c = p;
+        c.wrap();
+        CHECK(approxEq(w.lon, c.lon, 1e-12));
+        CHECK(approxEq(w.lat, c.lat, 1e-12));
+        CHECK(warpedTect.plateAt(p) == baseTect.plateAt(p));
+        CHECK(approxEq(warpedTect.hTect(p), baseTect.hTect(p), 1e-6));
+    }
+
+    // Real warp (amplitude = 50 from the fixture): applied to plateAt/hTect.
+    warpedTect.setWarp(warpFn);
+    int moved = 0;
+    int plateDiff = 0;
+    int hDiff = 0;
+    for (int a = 0; a < 17; ++a) {
+        for (int b = 0; b < 9; ++b) {
+            const CylCoord p{core::kTwoPi * (static_cast<double>(a) + 0.37) / 17.0,
+                             -core::kHalfPi + core::kPi * (static_cast<double>(b) + 0.21) / 9.0,
+                             0.0};
+            const CylCoord w = warpedTect.warpPoint(p);
+            CHECK(inLon(w.lon));
+            CHECK(inLat(w.lat));
+            // Hook plumbing: warpPoint(p) == raw helper(p).
+            const CylCoord raw = warpFn(p);
+            CHECK(approxEq(w.lon, raw.lon, 1e-12));
+            CHECK(approxEq(w.lat, raw.lat, 1e-12));
+            const double dlon = wrapDiffSigned(w.lon - p.lon);
+            const double dlat = w.lat - p.lat;
+            // Displacement is clamped to +-0.5 rad per axis (same as W6).
+            CHECK(std::fabs(dlon) <= 0.5 + 1e-9);
+            CHECK(std::fabs(dlat) <= 0.5 + 1e-9);
+            if (std::fabs(dlon) > 1e-6 || std::fabs(dlat) > 1e-6) ++moved;
+            // Warped space evaluation: plateAt/hTect at p == identity tect at w.
+            CHECK(warpedTect.plateAt(p) == baseTect.plateAt(w));
+            CHECK(approxEq(warpedTect.hTect(p), baseTect.hTect(w), 1e-4));
+            if (warpedTect.plateAt(p) != baseTect.plateAt(p)) ++plateDiff;
+            if (std::fabs(static_cast<double>(warpedTect.hTect(p)) -
+                          static_cast<double>(baseTect.hTect(p))) > 1e-6) {
+                ++hDiff;
+            }
+        }
+    }
+    CHECK(moved > 0);
+    CHECK(plateDiff + hDiff > 0);
+
+    // h1 = hTect + noise_stack changes too (same evaluator on both tects).
+    {
+        pl::PlateNoiseContext ctxB(baseTect);
+        pl::PlateNoiseContext ctxW(warpedTect);
+        auto evB = noise::NoiseStackEvaluator::create(mustCompileEuropa(kGenSeed),
+                                                      evalOptionsFor(ctxB, curl));
+        auto evW = noise::NoiseStackEvaluator::create(mustCompileEuropa(kGenSeed),
+                                                      evalOptionsFor(ctxW, curl));
+        REQUIRE(evB.ok());
+        REQUIRE(evW.ok());
+        pl::H1Field hB(baseTect, evB.value());
+        pl::H1Field hW(warpedTect, evW.value());
+        int h1Diff = 0;
+        for (int i = 0; i < 24; ++i) {
+            const CylCoord p{core::kTwoPi * (static_cast<double>(i % 6) + 0.3) / 6.0,
+                             -1.1 + 2.2 * (static_cast<double>(i / 6) + 0.2) / 4.0, 0.0};
+            if (std::fabs(hW.sampleBake(p) - hB.sampleBake(p)) > 1e-6) ++h1Diff;
+        }
+        CHECK(h1Diff > 0);
+    }
+
+    // The warp itself is periodic/continuous across the lon seam.
+    for (double lat : {0.0, 0.4, -0.7}) {
+        const CylCoord w0 = warpFn(CylCoord{0.0, lat, 0.0});
+        const CylCoord w2 = warpFn(CylCoord{core::kTwoPi, lat, 0.0});
+        CHECK(std::fabs(wrapDiffSigned(w0.lon - w2.lon)) < 1e-9);
+        CHECK(approxEq(w0.lat, w2.lat, 1e-9));
+    }
+
+    // Determinism: independently built tect + warp gives identical results.
+    detTect.setWarp(pl::makeCurlPlateWarp(*curlPlugin, curl, curl.amplitude, kGenSeed));
+    for (int a = 0; a < 11; ++a) {
+        for (int b = 0; b < 7; ++b) {
+            const CylCoord p{core::kTwoPi * (static_cast<double>(a) + 0.19) / 11.0,
+                             -core::kHalfPi + core::kPi * (static_cast<double>(b) + 0.33) / 7.0,
+                             0.0};
+            CHECK(detTect.plateAt(p) == warpedTect.plateAt(p));
+            CHECK(detTect.hTect(p) == warpedTect.hTect(p));
+            const CylCoord wd = detTect.warpPoint(p);
+            const CylCoord ww = warpedTect.warpPoint(p);
+            CHECK(wd.lon == ww.lon);
+            CHECK(wd.lat == ww.lat);
+        }
     }
 }
 

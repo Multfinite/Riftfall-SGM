@@ -40,8 +40,9 @@ namespace {
 
 class FakeOrientation : public OrientationProvider {
 public:
+    double theta = 0.0;
     double orientationAt(const CylCoord&, std::string_view) const override {
-        return 0.0;
+        return theta;
     }
 };
 
@@ -789,4 +790,119 @@ TEST_CASE("curl evaluate: periodic in lon across the 2pi seam and continuous") {
         CHECK(std::fabs(static_cast<double>(nearRight) -
                         static_cast<double>(nearLeft)) < 1e-4);
     }
+}
+
+// ===========================================================================
+// W19 F1: seam periodization of the W3 plugins (cylindrical embedding)
+// ===========================================================================
+
+namespace {
+
+// Shared seam/continuity/determinism checks for the cylindrical-embedded
+// plugins: periodic across lon = 0 / 2*pi, continuous near the seam, finite
+// and in range, deterministic, seed/coord sensitive (z sensitivity optional:
+// gabor ignores the auxiliary z).
+template <typename ParamsT>
+void checkSeamPeriodic(const char* id, const ParamsT& params, float lo, float hi,
+                       bool zSensitive) {
+    const NoisePlugin* plugin = NoisePluginRegistry::instance().find(id);
+    REQUIRE(plugin != nullptr);
+    if (plugin == nullptr) return;
+    FakeOrientation ori;
+    const std::uint64_t seed = 0x5EEDULL;
+    const double twoPi = 2.0 * 3.14159265358979323846;
+    const double eps = 1e-6;
+
+    for (double lat : {0.0, 0.4, -0.7, 1.2}) {
+        for (double z : {0.0, 0.13}) {
+            INFO("plugin " << id << " lat " << lat << " z " << z);
+            const float at0 = plugin->evaluate(params, CylCoord{0.0, lat, z}, seed, ori);
+            const float at2pi =
+                plugin->evaluate(params, CylCoord{twoPi, lat, z}, seed, ori);
+            CHECK(std::isfinite(at0));
+            CHECK(std::isfinite(at2pi));
+            CHECK(at0 >= lo);
+            CHECK(at0 <= hi);
+            CHECK(at2pi >= lo);
+            CHECK(at2pi <= hi);
+            // 2*pi periodicity within float fp (sin(2*pi) ~ -2.4e-16).
+            CHECK(std::fabs(static_cast<double>(at0) - static_cast<double>(at2pi)) <
+                  1e-5);
+            // No jump approaching the seam from either side.
+            const float right =
+                plugin->evaluate(params, CylCoord{eps, lat, z}, seed, ori);
+            const float left =
+                plugin->evaluate(params, CylCoord{twoPi - eps, lat, z}, seed, ori);
+            CHECK(std::isfinite(right));
+            CHECK(std::isfinite(left));
+            CHECK(std::fabs(static_cast<double>(right) - static_cast<double>(at0)) <
+                  1e-3);
+            CHECK(std::fabs(static_cast<double>(left) - static_cast<double>(at2pi)) <
+                  1e-3);
+            CHECK(std::fabs(static_cast<double>(right) - static_cast<double>(left)) <
+                  1e-3);
+            // Determinism.
+            CHECK(plugin->evaluate(params, CylCoord{0.0, lat, z}, seed, ori) == at0);
+            CHECK(plugin->evaluate(params, CylCoord{twoPi, lat, z}, seed, ori) == at2pi);
+        }
+    }
+
+    // Seed and coordinate sensitivity (well-sampled interior point).
+    const CylCoord p{0.37, -0.21, 0.11};
+    const float a = plugin->evaluate(params, p, seed, ori);
+    CHECK(std::isfinite(a));
+    CHECK(a >= lo);
+    CHECK(a <= hi);
+    CHECK(plugin->evaluate(params, p, seed, ori) == a);
+    CHECK(plugin->evaluate(params, p, seed ^ 0x1234ULL, ori) != a);
+    CHECK(plugin->evaluate(params, CylCoord{0.81, -0.21, 0.11}, seed, ori) != a);
+    CHECK(plugin->evaluate(params, CylCoord{0.37, 0.25, 0.11}, seed, ori) != a);
+    if (zSensitive) {
+        CHECK(plugin->evaluate(params, CylCoord{0.37, -0.21, 1.75}, seed, ori) != a);
+    }
+}
+
+}  // namespace
+
+TEST_CASE("gabor evaluate: seam-periodic across lon 0/2pi and continuous (W19 F1)") {
+    checkSeamPeriodic("gabor", GaborParams{}, -1.0f, 1.0f, false);
+
+    // Anisotropy and orientation-provider sensitivity are preserved by the
+    // periodic chord embedding (same contract as the old planar kernel).
+    const auto* plugin = NoisePluginRegistry::instance().find("gabor");
+    REQUIRE(plugin != nullptr);
+    if (plugin == nullptr) return;
+    GaborParams gp;
+    gp.frequency = 0.02;
+    gp.anisotropy = 2.5;
+    FakeOrientation o0;
+    o0.theta = 0.0;
+    FakeOrientation o1;
+    o1.theta = 1.0;
+    const CylCoord p{0.4, 0.3, 0.0};
+    const float v0 = plugin->evaluate(gp, p, 0x5EEDULL, o0);
+    const float v1 = plugin->evaluate(gp, p, 0x5EEDULL, o1);
+    CHECK(std::isfinite(v0));
+    CHECK(std::isfinite(v1));
+    CHECK(std::fabs(static_cast<double>(v0) - static_cast<double>(v1)) > 1e-3);
+    GaborParams iso = gp;
+    iso.anisotropy = 1.0;
+    const float vIso = plugin->evaluate(iso, p, 0x5EEDULL, o0);
+    CHECK(std::fabs(static_cast<double>(v0) - static_cast<double>(vIso)) > 1e-3);
+}
+
+TEST_CASE("simplex evaluate: seam-periodic across lon 0/2pi and continuous (W19 F1)") {
+    checkSeamPeriodic("simplex", SimplexParams{}, -1.0f, 1.0f, true);
+}
+
+TEST_CASE("value evaluate: seam-periodic across lon 0/2pi and continuous (W19 F1)") {
+    checkSeamPeriodic("value", ValueParams{}, -1.0f, 1.0f, true);
+}
+
+TEST_CASE("perlin evaluate: seam-periodic across lon 0/2pi and continuous (W19 F1)") {
+    checkSeamPeriodic("perlin", PerlinParams{}, -1.0f, 1.0f, true);
+}
+
+TEST_CASE("ridged_simplex evaluate: seam-periodic across lon 0/2pi and continuous (W19 F1)") {
+    checkSeamPeriodic("ridged_simplex", RidgedSimplexParams{}, 0.0f, 1.0f, true);
 }

@@ -8,6 +8,15 @@
 //
 // Parameter schema (§6.3): frequency, octaves, lacunarity, gain.
 // parse_params is an honest "requires yaml-cpp adapter" stub until C1/B1.
+//
+// Seam periodicity [G, W19] (spec §2 cylinder): the FBM kernel is sampled on
+// the same cylindrical embedding as the `curl` plugin (Fix-R4):
+//   x = cos(lon) * f,  y = sin(lon) * f,  z_axial = (lat + z) * f
+// where f is the per-octave frequency (frequency * lacunarity^octave). The
+// lon coordinate wraps around a circle of radius f (local arc length scale
+// equals the old lon*f scale), lat is the axial coordinate and the auxiliary
+// height z is folded additively into it. The field is therefore 2*pi-periodic
+// and continuous across the lon seam; non-finite lon/lat/z -> 0.0f.
 
 #include "riftfall/sgm/noise/noise_hash.hpp"
 #include "riftfall/sgm/noise/noise_plugin.hpp"
@@ -178,14 +187,19 @@ public:
             (sp && std::isfinite(sp->gain) && sp->gain > 0.0 && sp->gain < 1.0)
                 ? sp->gain : 0.5;
 
+        if (!std::isfinite(p.lon) || !std::isfinite(p.lat) || !std::isfinite(p.z))
+            return 0.0f;
         double freq = frequency;
         double amp = 1.0;
         double sum = 0.0;
         double norm = 0.0;
         for (int o = 0; o < octaves; ++o) {
-            sum += amp * detail::simplexGradient3D(p.lon * freq, p.lat * freq,
-                                                   p.z * freq, seed,
-                                                   static_cast<std::uint32_t>(o));
+            // Cylindrical embedding (W19): periodic in lon, lat+z axial.
+            const double radial = freq;
+            sum += amp * detail::simplexGradient3D(
+                              std::cos(p.lon) * radial, std::sin(p.lon) * radial,
+                              (p.lat + p.z) * radial, seed,
+                              static_cast<std::uint32_t>(o));
             norm += amp;
             freq *= lacunarity;
             amp *= gain;

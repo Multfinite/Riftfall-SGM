@@ -21,6 +21,14 @@
 // lon/lat/z coordinates return exactly 0.0f. Out-of-range fields fall back to
 // the defaults above inside evaluate(), and octaves > 8 saturate at 8.
 //
+// Seam periodicity [G, W19] (spec §2 cylinder): the kernel is sampled on the
+// same cylindrical embedding as the `curl` plugin (Fix-R4):
+//   x = cos(lon) * f,  y = sin(lon) * f,  z_axial = (lat + z) * f
+// where f is the per-octave frequency (frequency * lacunarity^octave). Local
+// arc length scale on the lon circle equals the old lon*f scale; lat is axial
+// and the auxiliary height z is folded additively into it (curl convention).
+// The field is 2*pi-periodic and continuous across the lon seam.
+//
 // parse_params is an honest "requires yaml-cpp adapter (C1/B1)" stub until the
 // YAML adapter lands; yaml-cpp is not linked into the std-only noise core.
 
@@ -192,9 +200,12 @@ public:
         double sum = 0.0;
         double norm = 0.0;
         for (int o = 0; o < octaves; ++o) {
-            sum += amp * detail::valueNoise3D(p.lon * freq, p.lat * freq,
-                                              p.z * freq, seed,
-                                              static_cast<std::uint32_t>(o));
+            // Cylindrical embedding (W19): periodic in lon, lat+z axial.
+            const double radial = freq;
+            sum += amp * detail::valueNoise3D(
+                              std::cos(p.lon) * radial, std::sin(p.lon) * radial,
+                              (p.lat + p.z) * radial, seed,
+                              static_cast<std::uint32_t>(o));
             norm += amp;
             freq *= lacunarity;
             amp *= gain;

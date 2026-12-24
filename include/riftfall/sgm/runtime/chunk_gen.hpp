@@ -188,6 +188,42 @@
 //    The tectonic module (plate/plate_tectonics.hpp) is std-only, so the
 //    header stays std-only (N03: no flecs / yaml / SHM / .cpp). The pointer
 //    is NOT owned: the caller guarantees `tectonics` outlives the generator.
+//
+// 11. Plan validation (W19 F13) [G]: create() runs noise::validate_plan(plan)
+//    with a default ValidationContext BEFORE the SparseRBF build, the evaluator
+//    create and any TIN rebuild work (after the arena invariants and hash/
+//    map_id gates, so a tampered arena still reports the arena/gate failure
+//    first). This catches structural plan defects early — rule 2 (non-empty
+//    layers, first apply.mode Set, Set only first), rule 3 (Bake before
+//    Runtime), rule 4-plan (type_name non-empty / plugin resolved), rule 6
+//    (ChunkCoord => !Bake), rule 7 (Field => non-empty name; field_exists is
+//    empty in the default context, so existence is not verifiable here), rule
+//    8 (plugin non-null and allowed at stage), rule 11 (unique non-empty layer
+//    ids) — plus plugin.validate aggregation for parsed params. Rule 9
+//    (domain_warp contains_warp) is skipped by validate_plan when
+//    ctx.warp_plugin is empty and remains enforced by
+//    NoiseStackEvaluator::create() right after. Failure text is prefixed
+//    "noise_evaluator/validate_plan" (and carries the validator's
+//    "rule <N>:" tag).
+//
+// 12. Sparse + tectonics TinRebuilder contract (W19 F13) [G]: the
+//    TinRebuilder callback signature is fixed at
+//        Result<tin::Tin>(const NoiseStackEvaluator& bakeEval, uint64 seed)
+//    — it receives ONLY the evaluator and the generator seed. When create()
+//    is given a non-null `tectonics` pointer ([G] 10), the baked Sparse
+//    TIN_VERTEX records were produced from h1_bake = hTect(p) +
+//    evaluate_bake(p), so the callback MUST close over the SAME tectonic
+//    instance (same PlateTectonics warp/config/seed) and rebuild with the
+//    same h_tect + evaluator.evaluate_bake height function, e.g.
+//        [&tect, &ap](const NoiseStackEvaluator& ev, uint64_t) {
+//            return buildAdaptiveTin(ap, [&](const CylCoord& q) {
+//                return double(tect.hTect(q)) + double(ev.evaluate_bake(q)); });
+//        }
+//    (tests/test_full_pipeline.cpp makeSparsePolicy does exactly this). A
+//    rebuilder that ignores h_tect produces vertices whose positions/elevations
+//    do not match the baked sparse records, and create() then fails with the
+//    sparse overlay consistency error (position/elevation mismatch) — this is
+//    checked in tests/test_runtime.cpp (W19).
 
 #include <algorithm>
 #include <cmath>
@@ -206,6 +242,7 @@
 #include "riftfall/sgm/core/types.hpp"
 #include "riftfall/sgm/noise/noise_evaluator.hpp"
 #include "riftfall/sgm/noise/noise_stack_compiler.hpp"
+#include "riftfall/sgm/noise/noise_validator.hpp"
 #include "riftfall/sgm/plate/plate_tectonics.hpp"
 #include "riftfall/sgm/runtime/rbf.hpp"
 #include "riftfall/sgm/tin/tin.hpp"
@@ -417,6 +454,17 @@ public:
                 "' != arena NOISE_STACK_HASH.map_id '" + arenaMapId + "'");
         }
 
+        // 2d. Core plan validation [G] 11 (W19 F13): structural rules
+        // 2/3/4-plan/6/7/8/11 + plugin.validate aggregation, before any
+        // RBF/evaluator/TIN work. Rule 9 stays with the evaluator (default
+        // ValidationContext has no warp_plugin resolver).
+        auto planValid = noise::validate_plan(plan);
+        if (!planValid.ok()) {
+            return Res::failure(
+                "RuntimeChunkGen.create: noise_evaluator/validate_plan: " +
+                planValid.error());
+        }
+
         // Cache metadata at create() [G] 1: generate() must not dereference
         // arena.noiseHash again (arena is non-const for the caller).
         const std::uint64_t cachedYamlHash = arena.noiseHash.value().yaml_hash;
@@ -482,6 +530,10 @@ public:
                     "RuntimeChunkGen.create: sparse TIN has tin_vertex_total == 0; "
                     "cannot rebuild base TIN");
             }
+            // [G] 12: the rebuilder receives only (evaluator, seed); when a
+            // tectonic base is attached ([G] 10) the caller's callback must
+            // close over the same tectonic instance and use
+            // hTect + evaluate_bake (see header [G] 12).
             auto rebuilt = tinPolicy.rebuilder(evaluator, expectedGeneratorSeed);
             if (!rebuilt.ok()) {
                 return Res::failure("RuntimeChunkGen.create: TIN rebuild failed: " +

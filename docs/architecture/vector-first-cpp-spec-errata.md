@@ -1,12 +1,13 @@
-# Errata / decisions: vector-first C++ (full M1–M10: W0–W18, W7, Fix-R1…R15)
+# Errata / decisions: vector-first C++ (full M1–M10: W0–W18, W7, Fix-R1…R15, W19)
 
 **Статус:** сводный документ errata/decisions/open-questions для владельца, ПВУ и АВУ.
 **База:** `docs/architecture/vector-first-cpp-spec-v2.md` (spec v2.0, коммит `00d273d`) и
 owner decisions Q1–Q4; реализация — `include/riftfall/sgm/**`, тесты — `tests/test_*.cpp`,
-срезы W0–W18 (включая отдельный W7) и fix-срезы Fix-R1…R15 на ветке `agent/l1-l3-work`
-(HEAD `38a6a71`; поверх него в рабочем дереве — только этот doc-sync, не закоммичен на
+срезы W0–W18 (включая отдельный W7), fix-срезы Fix-R1…R15 и финальный fix-wave W19
+(по findings `aud-dept-full`) на ветке `agent/l1-l3-work` (HEAD `cd70c6b` = Doc Sync,
+W0–W18/Fix-R1…R15; поверх него в рабочем дереве — W19 in-place, не закоммичен на
 момент составления документа; Fix-R6 не существует — его замечания закрыты в P0 Cleanup).
-**Статус реализации:** full M1–M10 implemented (W0–W18, W7, Fix-R1…R15); P0-история
+**Статус реализации:** full M1–M10 implemented (W0–W18, W7, Fix-R1…R15, W19); P0-история
 сохранена в §5.
 
 Документ фиксирует:
@@ -191,22 +192,49 @@ owner decisions Q1–Q4; реализация — `include/riftfall/sgm/**`, т�
     Fix-R12 F1 `[G]`: `epsilon` ограничен диапазоном `[1e-150, 1e150]` (чтобы
     `eps^2` и `1/eps^2` были конечными нормальными double; `1e-200`/`1e200`
     отвергаются build); `supportRadius` не возводится в квадрат — допустим любой
-    конечный `>= 0` (0 = без ограничения). Выбор ядра/радиуса зафиксирован `[G]`
-    (Shepard IDW); см. §3 #4 — владелец может пересмотреть решение.
+    конечный `>= 0` (0 = без ограничения). W19 F12 `[G]` 7: веса нормируются на
+    `maxWeight` (`w_i/maxWeight ∈ (0,1]`) до суммирования, чтобы при
+    `eps = 1e-150` и экстремальном `deltaZ` (1e30..1e38) `w*deltaZ` не
+    переполнял double в `inf` (иначе `inf/inf = NaN -> 0.0f`); результат
+    нормированного IDW не меняется, обычные кейсы прежние. Выбор ядра/радиуса
+    зафиксирован `[G]` (Shepard IDW); см. §3 #4 — владелец может пересмотреть
+    решение.
 
-12. **Stage 0 warp границ — OPEN.** `PlateBoundary.polyline` хранится в
-    **unwarped** геометрии site'ов; `warp(p)` применяется только к query
-    (`warpPoint(p)`), Voronoi/`h_tect` считаются в warped-координатах. При
-    нетривиальном curl-warp сохранённые контуры границ (W11/SHM) и области
-    `plateAt` могут расходиться; вопрос «искривлять ли границы `warp(p)` при
-    записи в SHM» (spec §246/§248) оставлен открытым решением W11/W12/SHM.
+12. **Stage 0 warp границ — warp hook подключён W19, границы полилиний — OPEN.**
+    `PlateBoundary.polyline` хранится в **unwarped** геометрии site'ов;
+    `warp(p)` применяется только к query (`warpPoint(p)`), Voronoi/`h_tect`
+    считаются в warped-координатах. W19 F3: `pipeline::makeCurlPlateWarp`
+    строит `PlateTectonics::WarpFn` из curl-плагина (та же схема, что W6
+    `apply_warps_`: `psi = curlPlugin.evaluate`, центральные разности `eps=1e-4`
+    с wrap-safe соседями, `u_lon = dpsi/dlat`, `u_lat = -dpsi/dlon`,
+    `displacement = amplitude * u`, clamp `±0.5` рад, canonical output) и
+    устанавливается на `PlateTectonics` в `test_full_pipeline` (production
+    путь) — раньше hook существовал, но в full_pipeline оставался identity.
+    Рекомендация amplitude 5–10% размера плиты — не enforcement. Сохранённые
+    контуры границ (W11/SHM) по-прежнему **не искривляются** warp'ом: вопрос
+    «искривлять ли границы `warp(p)` при записи в SHM» (spec §246/§248)
+    остаётся открытым (§3 #8).
 
-13. **W3-seam: curl периодизирован, остальные W3-плагины — нет (OPEN
-    W3-follow-up).** `curl` после Fix-R4 использует цилиндрическое вложение
-    (`x = cos(lon)·f`, `y = sin(lon)·f`, `z_axial = (lat+z)·f`) и непрерывен на
-    seam × 2π. `gabor` (`u = lon·cosα + lat·sinα`), `simplex`, `value`,
-    `perlin`, `ridged_simplex` пока используют `lon * frequency` напрямую —
-    разрыв на seam `lon = 0/2π` остаётся; исправление отложено (W3-follow-up).
+13. **W3-seam: все W3-плагины периодичны по lon (CLOSED W19 F1).**
+    `curl` после Fix-R4 использует цилиндрическое вложение
+    (`x = cos(lon)·f`, `y = sin(lon)·f`, `z_axial = (lat+z)·f`). W19 переводит
+    на ту же схему `simplex`, `value`, `perlin`, `ridged_simplex`: каждый
+    octave сэмплирует 3D-ядро в `(cos(lon)·f, sin(lon)·f, (lat+z)·f)`, где
+    `f` — octave-частота (локальный масштаб дуги совпадает с прежним
+    `lon·f`; z aux складывается в осевую координату, как у curl). `gabor`
+    использует периодическое хордовое вложение (окно в касательном базисе
+    цилиндра в точке lon=0): `t_lon = sin(lon)`, `t_lat = lat`,
+    `n = 1 - cos(lon)`;
+    `u = t_lon·cosθ + t_lat·sinθ`, `v = -t_lon·sinθ + t_lat·cosθ`,
+    `cross = v·anisotropy`,
+    `envelope = exp(-(u² + cross² + n²)/(2σ²))`,
+    `carrier = cos(2π·frequency·u + phase + seed_phase)`,
+    `value = envelope·carrier`; при lon~0 `t_lon ~ lon`, `n² ~ lon⁴/4` —
+    совпадает с прежним плоским ядром до первого порядка, а `n²` подавляет
+    ghost на антиподе; orientation/fallback/anisotropy/phase/sigma сохранены.
+    Все пять плагинов периодичны на seam `lon = 0/2π` и непрерывны (тесты
+    `test_noise_plugins_builtin`, `test_noise_evaluator`); значения изменились
+    (не были запинены). `curl` не менялся.
 
 14. **CONNECTS corner cases `[G]`.**
     - Дубли CONNECTS flow-сущностей, разрешающиеся в одну **ту же направленную
@@ -250,6 +278,20 @@ owner decisions Q1–Q4; реализация — `include/riftfall/sgm/**`, т�
     поглощает fp-округление на полюсах, входы за пределами `±(π/2 + 1e-12)`
     отвергаются (буквальный B5 применяется modulo этот eps; без silent wrap).
     Закрыто в cleanup-батче по R11 LOW.
+
+19. **W19 fix-wave по `aud-dept-full` (F1–F14).** F1 (seam-периодизация W3,
+    §2.13), F3 (curl warp в plate hook/full_pipeline, §2.12), F12 (RBF
+    overflow guard, §2.11), F13 (`RuntimeChunkGen::create` вызывает
+    `noise::validate_plan(plan)` с дефолтным `ValidationContext` до RBF/
+    evaluator/TIN-работы; ошибка с префиксом
+    `noise_evaluator/validate_plan`; `chunk_gen.hpp` `[G]` 11, 12 —
+    TinRebuilder для Sparse+tectonics обязан замыкать тот же `h_tect`, что и
+    bake, иначе create падает на elevation mismatch; `create()` вызывает
+    validate_plan после arena/hash/map_id гейтов, поэтому tampered arena
+    по-прежнему сообщает arena/gate-ошибку первой), F11 (stale docs:
+    fixtures README/yaml-комментарии, `bake.hpp` rivers W13, эта errata) —
+    закрыты W19. F2/F4/F5/F6 и minor F7–F10/F14 остаются OPEN/известными
+    ограничениями (см. §3 #7, #10, #12, #18, #23–#30).
 
 ---
 
@@ -310,11 +352,12 @@ remainder-ы, не входящие в literal M1–M10, перечислены 
   streaming, `readMacroSlice`, `mmap`, `chunkCoord`/сетка чанков — `generate()`
   отдаёт полный macro-результат `[Г]`.
 
-Remainder-ы, явно **НЕ** закрытые literal M1–M10 (см. §3): W3-seam периодизация
-`gabor`/`simplex`/`value`/`perlin`/`ridged_simplex`; warp границ полилиний (spec
-§246); B4 vs branching (literal accumulate); gabor/simplex minimal kernels (owner
-accept/replace); `parse_params(YAML::Node)` stubs; M10 transport remainder; full
-stage1 CMake path (не прогонялся).
+Remainder-ы, явно **НЕ** закрытые literal M1–M10 (см. §3): W3-seam
+периодизация закрыта W19 (F1); warp границ полилиний (spec §246) — OPEN, но
+query-warp hook подключён W19 (F3, §2.12); B4 vs branching (literal accumulate);
+gabor/simplex minimal kernels (owner accept/replace, F2); `parse_params(YAML::Node)`
+stubs; M10 transport remainder; full stage1 CMake path (не прогонялся). Minor
+остатки `aud-dept-full`: F7–F10, F14 (§3 #23–#26, #30).
 
 ## 2.2 Новые модули W13–W18
 
@@ -457,8 +500,64 @@ stage1 CMake path (не прогонялся).
     evaluate_runtime) + sparseDelta`, `h_bake = finite_float(hTect +
     evaluate_bake)`, `has_tectonic_base = true`; при `nullptr` — прежняя W12
     noise-only формула бит-в-бит.
-  - `tests/test_runtime.cpp` — обновлён (44 test cases / 9894 assertions);
-    `tests/test_full_pipeline.cpp` — 16 test cases / 53509 assertions.
+  - `tests/test_runtime.cpp` — обновлён (44 test cases / 9894 assertions на
+    момент W18/Fix-R15; после W19 — 47/9963, см. §2.2 W19 и §4);
+    `tests/test_full_pipeline.cpp` — 16/53509 на момент W18 (после W19 —
+    17/60785, см. §2.2 W19 и §4).
+- **W19 (финальный fix-wave по `aud-dept-full`, рабочее дерево поверх `cd70c6b`)
+  — F1/F3/F11/F12/F13.**
+  - **F1 (seam-периодизация W3, §2.13).** `noise/plugins/{simplex,value,perlin,
+    ridged_simplex}.hpp`: octave-сэмплирование на цилиндрическом вложении
+    `(cos(lon)·f, sin(lon)·f, (lat+z)·f)`. `noise/plugins/gabor.hpp`:
+    хордовое вложение `t_lon=sin(lon)`, `t_lat=lat`, `n=1-cos(lon)`, поворот
+    `(t_lon,t_lat)` на `theta`, `envelope = exp(-(u²+(anisotropy·v)²+n²)/(2σ²))`,
+    `carrier = cos(2π·frequency·u + phase + seed_phase)`; orientation
+    provider/fallback/seed-angle/anisotropy/phase/sigma сохранены, `z` как и
+    раньше игнорируется. Значения не запинены; существующие W3/W6/W16/W18
+    тесты зелёные.
+  - **F3 (curl warp в plate hook).** `pipeline/h1.hpp`:
+    `makeCurlPlateWarp(const NoisePlugin&, const NoiseParams&, double amplitude,
+    uint64_t seed=0, const OrientationProvider* = nullptr)` — [Г] формула как W6
+    `apply_warps_` (psi=plugin.evaluate, `eps=1e-4` wrap-safe центральные
+    разности, `u_lon=dpsi/dlat`, `u_lat=-dpsi/dlon`, clamp ±0.5 рад, canonical
+    output); `CurlParams` копируется в `std::function` по значению (warp
+    переживает move/смерть исходного params). `test_full_pipeline.cpp`
+    устанавливает warp на `R.tect` перед созданием `H1Field` (seed =
+    generator_seed, amplitude = CurlParams.amplitude=50 из фикстуры; полный
+    сценарий пересчитан, SHM byte determinism 2× сохранён). `plate_tectonics.hpp`
+    не менялся — публичный `setWarp/clearWarp/warpPoint` уже был. Тест F3 в
+    `test_full_pipeline.cpp`: warp применён (plateAt/hTect/h1 меняются vs
+    identity, `plateAt(p)==base.plateAt(warp(p))`), displacement ≤ 0.5,
+    amplitude 0 = identity, seam-периодичен, детерминизм (независимый tect+warp
+    бит-в-бит). Границы-полилинии остаются unwarped (open #8).
+  - **F12 (RBF overflow guard).** `runtime/rbf.hpp` `[G]` 7: два прохода,
+    `maxWeight` и безразмерные `w_i/maxWeight ∈ (0,1]`; при `eps=1e-150`,
+    `deltaZ=1e30..3e38` результат finite/~deltaZ вместо `inf/inf→0`; обычные
+    значения прежние (тест `test_runtime.cpp`).
+  - **F13 (validate_plan в `RuntimeChunkGen::create` + doc).**
+    `runtime/chunk_gen.hpp`: include `noise_validator.hpp`; после arena/hash/
+    map_id гейтов и до RBF/evaluator/TIN вызывается `noise::validate_plan(plan)`
+    с дефолтным `ValidationContext` (правила 2/3/4-plan/6/7/8/11 + plugin.validate;
+    rule 9 остаётся у evaluator); ошибка `RuntimeChunkGen.create:
+    noise_evaluator/validate_plan: ...`; `[G]` 11 (валидация) и `[G]` 12
+    (Sparse+tectonics TinRebuilder обязан замыкать тот же `h_tect`-базу, что
+    bake; W18 `makeSparsePolicy` так и делает). Тесты `test_runtime.cpp`:
+    duplicate id (rule 11) / first mode != Set (rule 2) → fail до rebuilder
+    (calls==0); несогласованный rebuilder (без h_tect-замыкания) → elevation
+    mismatch.
+  - **F11 (stale docs).** `tests/fixtures/noise/README.md` + комментарии
+    `base_noise_stack.yaml`/`europa_noise_stack.yaml`: W17 file loader читает
+    фикстуры (`test_yaml_loader`, `test_full_pipeline`, parity hash), а
+    `test_noise_stack_fixtures.cpp` по-прежнему не парсит YAML (C++-эквиваленты
+    + строковые drift-инварианты); данные/токены YAML не менялись.
+    `bake/bake.hpp`: rivers comment «RiverReachInput (from W13
+    extractRiverNetwork or synthetic)». Эта errata: counts, open list, minor
+    notes F7–F10/F14.
+  - **Счётчики W19 (WSL g++ 14.2.0, `-O1 -Wall -Wextra -Wpedantic -Werror`):**
+    `test_noise_plugins_builtin` 16/471 → **21/1080**; `test_noise_evaluator`
+    62/857 → **63/909**; `test_runtime` 44/9894 → **47/9963**;
+    `test_full_pipeline` 16/53509 → **17/60785**; `test_plate_voronoi` без
+    изменений (45/34486); остальные сьюты без изменений. Все **18/18 PASS**.
 
 ---
 
@@ -472,22 +571,32 @@ stage1 CMake path (не прогонялся).
 | 4 | Spec §11.4: ядро RBF для `delta` (Shepard / гаусс / multiquadric) и радиус влияния | owner / PVU | CLOSED `[Г]` W11/W12 + Fix-R12: нормированный Shepard IDW `w = 1/(d²+eps²)`, `epsilon` guard `[1e-150, 1e150]` (Fix-R12), `supportRadius` 0 = без ограничения; владелец может пересмотреть, но текущее `[Г]` зафиксировано |
 | 5 | Spec §11.5: TIN в SHM vs аналитика (хранить только дельты, TIN восстанавливать) | owner | CLOSED (owner Q4): Sparse по умолчанию хранит только exception-вершины (`erosionDelta != 0` или `kind != Regular`), `TIN_FACE` пуст, `tin_storage = 0`, runtime пересобирает через `TinRebuilder`; Full — полный TIN; оба режима пишут `tin_vertex_total` |
 | 6 | Spec §11.6: кэш `OrientationProvider` в `CompiledPlan` vs запрос на лету | PVU | CLOSED `[Г]` W16: без кэша в `CompiledPlan`; `pipeline::PlateNoiseContext` — stateless const провайдер (запрос на лету к `PlateTectonics`), детерминированный; при `nullptr` — `FallbackOrientationProvider` (NaN → fallback плагина) |
-| 7 | B4 vs Stage 4 literal `accumulate`: квалифицировать B4 (functional routing, out-degree <= 1) или делить массу при ветвлении | owner / PVU | OPEN; W8/W9 accumulate не менялся, тесты наблюдают 9/8 и 11/8 для ветвления; W13 RiverNetwork обрабатывает ветвления консервативно (каждая ветвь — новая reach) |
-| 8 | Хранение границ под warp: `polyline` unwarped + warp только query vs искривление границ `warp(p)` при записи/SHM (spec §246/§248) | owner / PVU | OPEN (см. §2.12) |
-| 9 | W3-seam для `gabor`, `simplex`, `value`, `perlin`, `ridged_simplex`: периодизация по lon как у curl | PVU / W3-follow-up | OPEN; `curl` периодичен (Fix-R4, цилиндрическое вложение), остальные используют `lon * frequency` — разрыв на seam `lon = 0/2π` остаётся |
-| 10 | gabor/simplex минимальные ядра M1-B (шапки: «NOT production Gabor model» / «NOT final production simplex»): принять или заменить каноническими ядрами spec v2.0 | owner / PVU | OPEN; текущие ядра — M1-B smoke-путь с точным `NoisePlugin` ABI |
+| 7 | B4 vs Stage 4 literal `accumulate`: квалифицировать B4 (functional routing, out-degree <= 1) или делить массу при ветвлении | owner / PVU | **OPEN (aud-dept-full F4)**; W8/W9 accumulate не менялся, тесты наблюдают 9/8 и 11/8 для ветвления; W13 RiverNetwork обрабатывает ветвления консервативно (каждая ветвь — новая reach) |
+| 8 | Хранение границ под warp: `polyline` unwarped + warp только query vs искривление границ `warp(p)` при записи/SHM (spec §246/§248) | owner / PVU | Частично W19 (F3): query-warp hook (`makeCurlPlateWarp` + `PlateTectonics::setWarp`) подключён в full_pipeline; сохранённые полилинии границ по-прежнему **unwarped** — искривление при записи/SHM остаётся OPEN (см. §2.12) |
+| 9 | W3-seam для `gabor`, `simplex`, `value`, `perlin`, `ridged_simplex`: периодизация по lon как у curl | PVU / W3-follow-up | **CLOSED W19 (F1)**: все пять переведены на цилиндрическое/хордовое вложение, периодичны на seam `0/2π` и непрерывны (см. §2.13; тесты builtin/evaluator/full_pipeline) |
+| 10 | gabor/simplex минимальные ядра M1-B (шапки: «NOT production Gabor model» / «NOT final production simplex»): принять или заменить каноническими ядрами spec v2.0 | owner / PVU | **OPEN owner (aud-dept-full F2)**: текущие ядра — M1-B smoke-путь с точным `NoisePlugin` ABI; W19 добавил seam-периодичность, но не заменял ядра на канонические production-модели spec v2.0 |
 | 11 | Подтвердить объём M3/M4: FlowGraph-level vs Stage 5 RiverNetwork extraction | owner / PVU | CLOSED W13: Stage 5 RiverNetwork extraction реализован (`A_crit`, Strahler, сегментация, mixed Surface→Ponor→Sub→Spring→Surface); M3/M4 приняты закрытыми |
-| 12 | `generator_seed` меняет и геометрию плит: §9.2 «same structure» проверено только на уровне YAML/плана | architect / owner | OPEN `[Г1]` W18: `PlateTectonics` сеется `generatorSeed`; §9.2 structure same проверяется на уровне YAML/плана (`yaml_hash`, layer ids/stages/plugins, `map_id`), не на геометрии плит |
+| 12 | `generator_seed` меняет и геометрию плит: §9.2 «same structure» проверено только на уровне YAML/плана | architect / owner | **OPEN (aud-dept-full F6)** `[Г1]` W18: `PlateTectonics` сеется `generatorSeed`; §9.2 structure same проверяется на уровне YAML/плана (`yaml_hash`, layer ids/stages/plugins, `map_id`), не на геометрии плит |
 | 13 | `map_id` как дополнительный gate в runtime (§7 называет только `yaml_hash` + `generator_seed`) | PVU / AVU | `[Г]` W12: `RuntimeChunkGen::create()` дополнительно требует `arena.map_id == plan.map_id`; gate §7 расширен осознанно (защита идентичности плана/арены) |
 | 14 | Sparse overlay: две конвенции `elevation` в SHM (delta-only vs eroded-Tin) | owner / PVU | `[Г]` W18/Fix-R15: runtime принимает обе — delta-only (`rec.elevation ≈ rebuilt.baseElevation`) и eroded-Tin (`rec.elevation ≈ base + rec.erosionDelta`, т.к. W13–W15 мутируют TIN in-place); точный `erosionDelta` добавляется ОДИН раз после `apply_stack_post` |
 | 15 | B7 знаменатель при Sparse TIN | AVU | CLOSED `[Г]`: знаменатель — `tin_vertex_total` (число вершин исходного TIN); строго `nonzero * 10 < tinVertexTotal`, оба режима, без Full-исключения |
 | 16 | B1 literal после breaching | AVU | CLOSED `[Г]`: B1 проверяется на уровне маршрута (`allNonOceanRouted`), B2 — `allReachOcean`; `Tin::steepestDescent` остаётся чистым; W9 классифицирует Ponor как sink только без surface-ребра и с >= 1 Subterranean-исходом |
 | 17 | h-формула с тектоникой в runtime | owner / PVU | CLOSED Fix-R15 `[Г]` 10: опциональный non-owning `const PlateTectonics*` в `RuntimeChunkGen::create()` (default `nullptr` — W12 noise-only путь бит-в-бит); non-null — `h_bake = hTect + evaluate_bake`, `has_tectonic_base` |
-| 18 | M10 transport remainder: chip streaming, `readMacroSlice`, `mmap`, `chunkCoord`/сетка чанков | PVU | OPEN/remainder: `generate()` возвращает полный macro-результат; streaming/разбиение не реализованы |
+| 18 | M10 transport remainder: chip streaming, `readMacroSlice`, `mmap`, `chunkCoord`/сетка чанков | PVU | **OPEN/remainder (aud-dept-full F5)**: `generate()` возвращает полный macro-результат; streaming/разбиение не реализованы |
 | 19 | C1/B1 YAML-адаптер (`yaml-cpp`, `parse_params(YAML::Node)`) | owner / PVU | CLOSED W17: std-only `yaml_subset` + `map_config_loader` + `plugin_params_adapter` (файлы фикстур читаются, паритет `yaml_hash`); `parse_params(YAML::Node)` заглушки остаются |
 | 20 | Adaptive TIN (Stage 2) и runtime `TinRebuilder` | PVU | CLOSED W16: `tin/tin_adaptive.hpp` (`buildAdaptiveTin`, centroid split), `pipeline/h1.hpp`; контракт `TinRebuilder` (W12) остаётся для sparse runtime |
 | 21 | CMake/MSVC offline build M1-D2 | PVU / AVU | CLOSED: MSVC 19.42.34436 offline configure+build (STAGE1=OFF, NOISE_OFFLINE=ON), `ctest` 18/18 Passed (прогон lead после Fix-R15); full stage1 CMake path не проверялся |
 | 22 | Full stage1 CMake path (contracts/FetchContent) | PVU / AVU | OPEN / not run: проверен только offline путь; stage1 CMake path не прогонялся |
+| 23 | **aud-dept-full F7**: plate site clustering — сгенерированные seed-сайты плит могут кластеризоваться (случайное распределение без blue-noise/repulsion) | owner / PVU | Известное ограничение (minor): не блокирует M1–M10; тесты W10 проверяют Delaunay/boundaries/h_tect, не равномерность сайтов; возможное улучшение — отдельная волна |
+| 24 | **aud-dept-full F8**: adaptive TIN centroid split vs Delaunay-перетриангуляция | PVU | Известное ограничение (minor): W16 `buildAdaptiveTin` расщепляет по centroid (conforming, budget/depth), а не перестраивает Delaunay; для M2/M3 принято `[Г]` W16, полноценный Delaunay-refine — remainder |
+| 25 | **aud-dept-full F9**: полярные полосы без faces (шапки у полюсов — вершины, но нет треугольников) | PVU | Известное ограничение (minor): в коде `[Г]` (синтетическая/адаптивная сетка покрывает полосу lat до ±π/2 без полярных шапок-граней); B5/каноничность соблюдены; полноценные polar caps — remainder |
+| 26 | **aud-dept-full F10**: sedimentation `d_effect` — берётся floodplainWidth ближайшего reach (а не агрегат по нескольким reach) | owner / PVU | Известное ограничение (minor): `[Г]` W15 #1 использует `reach.floodplainWidth` при `useReachFloodplain` и `floodplainWidth > 0` для ближайшего reach (tie — по порядку); агрегация по нескольким reach не делается |
+| 27 | **aud-dept-full F11**: stale docs (fixtures README/yaml «YAML parser позже / tests do not parse YAML», `bake.hpp` rivers «synthetic») | PVU | **CLOSED W19**: README/yaml-комментарии обновлены (W17 loader читает фикстуры, drift/string-инварианты сохранены, данные не менялись); `bake.hpp` rivers — `RiverReachInput (from W13 extractRiverNetwork or synthetic)`; эта errata синхронизирована |
+| 28 | **aud-dept-full F12**: RBF overflow при `eps=1e-150` и экстремальном `deltaZ` (`w*deltaZ -> inf -> NaN -> 0`) | AVU | **CLOSED W19**: `rbf.hpp` `[G]` 7 — нормировка весов на `maxWeight`, результат finite/~deltaZ; тест в `test_runtime.cpp` |
+| 29 | **aud-dept-full F13**: `RuntimeChunkGen::create` не валидировал план через `validate_plan`; TinRebuilder+tectonics контракт не документирован | AVU | **CLOSED W19**: `chunk_gen.hpp` вызывает `validate_plan(plan)` до RBF/evaluator/TIN (ошибка `noise_evaluator/validate_plan: ...`), `[G]` 11/12 (TinRebuilder обязан замыкать тот же `h_tect`); тесты в `test_runtime.cpp` |
+| 30 | **aud-dept-full F14**: particle erosion unit-scale performance (1e5–1e6 частиц) не измерялась | PVU | Известное ограничение (minor): корректность/детерминизм W14 проверены на unit-масштабе; бенчмарк/профиль на 1e5–1e6 частиц не проводился |
+| 31 | **aud-dept-full F1**: seam-периодизация W3-плагинов | PVU | **CLOSED W19** (см. #9, §2.13) |
+| 32 | **aud-dept-full F3**: curl-warp плит не подключён в pipeline/full_pipeline | PVU | **CLOSED W19 (query-warp)**: `makeCurlPlateWarp` + `PlateTectonics::setWarp` в full_pipeline; границы-полилинии unwarped остаются OPEN (#8) |
 
 ---
 
@@ -498,40 +607,52 @@ stage1 CMake path (не прогонялся).
   (flecs — амальгама `flecs.c`/`flecs.h` для flecs-сьютов `flow_connects`,
   `bake_shm`, `runtime`, `river_stream_power`, `full_pipeline` — auto-detected
   по `#include "flecs.h"` в CMake offline-пути). После cleanup-батча,
-  Fix-R12/Fix-R13, волн W13–W18 и Fix-R14/R15 все **18 сьютов PASS**; счётчики
-  подтверждены lead/Audit/exec по фактическому выводу (WSL g++ 14.2.0):
+  Fix-R12/Fix-R13, волн W13–W18, Fix-R14/R15 и финального fix-wave **W19**
+  (F1/F3/F11/F12/F13) все **18 сьютов PASS**; счётчики подтверждены
+  lead/Audit/exec по фактическому выводу (WSL g++ 14.2.0, включая W19):
 
   | Сьют | test cases | assertions |
   |---|---|---|
   | `test_cyl_coord` | 8 | 188 |
   | `test_sgm_noise_core` | 17 | 272 |
-  | `test_noise_plugins_builtin` | 16 | 471 |
+  | `test_noise_plugins_builtin` | 21 | 1080 |
   | `test_noise_stack_compiler` | 24 | 594 |
   | `test_noise_validator` | 22 | 603 |
-  | `test_noise_evaluator` | 62 | 857 |
+  | `test_noise_evaluator` | 63 | 909 |
   | `test_noise_stack_fixtures` | 19 | 939 |
   | `test_tin_flow` | 39 | 3941 |
   | `test_plate_voronoi` | 45 | 34486 |
   | `test_flow_connects` | 31 | 4262 |
   | `test_bake_shm` | 39 | 4653 |
-  | `test_runtime` | 44 | 9894 |
+  | `test_runtime` | 47 | 9963 |
   | `test_river_stream_power` | 35 | 1109 |
   | `test_thermal_particle_erosion` | 27 | 2953 |
   | `test_streamlines_sedimentation` | 8 | 3258 |
   | `test_adaptive_tin_h1` | 25 | 466 |
   | `test_yaml_loader` | 48 | 1569 |
-  | `test_full_pipeline` | 16 | 53509 |
+  | `test_full_pipeline` | 17 | 60785 |
 
   Прирост к P0-базе: `runtime` 38/7208 → 44/9894 (W18 sparse-overlay тесты +
-  Fix-R15 `h_tect` тесты); новые сьюты W13–W18 — `river_stream_power` 35/1109,
+  Fix-R15 `h_tect` тесты) → **47/9963** (W19 F12 RBF overflow, F13 validate_plan
+  + TinRebuilder mismatch); `full_pipeline` 16/53509 (W18) → **17/60785**
+  (W19 F3 curl warp test + пересчёт сквозного сценария с активным warp'ом —
+  больше вершин/ассертов); `builtin` 16/471 → **21/1080** (W19 F1 seam-тесты
+  всех 5 плагинов); `evaluator` 62/857 → **63/909** (W19 F1 seam base-плана).
+  Новые сьюты W13–W18 — `river_stream_power` 35/1109,
   `thermal_particle_erosion` 27/2953, `streamlines_sedimentation` 8/3258,
-  `adaptive_tin_h1` 25/466, `yaml_loader` 48/1569, `full_pipeline` 16/53509.
-  Счётчики 18 сьютов совпадают с MSVC offline CMake build (см. ниже).
+  `adaptive_tin_h1` 25/466, `yaml_loader` 48/1569, `full_pipeline` 16/53509
+  (W18). Счётчики 18 сьютов W18 совпадают с MSVC offline CMake build (см. ниже);
+  W19 перепроверен WSL g++ 14.2.0 (18/18 PASS), MSVC-прогон W19 — за lead.
 
-- **ASan/UBSan:** P0-подмножество (W0–W12) проверялось ранее (`aud-dept-p0`);
-  для новых волн W13–W18 ASan/UBSan **не запускался** — проверка только WSL
-  g++ 14.2.0 `-O1 -Wall -Wextra -Wpedantic -Werror` (+ flecs.o для flecs-сьютов).
-  ASan/UBSan для W13–W18 не заявляется.
+- **ASan/UBSan:** P0-подмножество (W0–W12) проверялось ранее (`aud-dept-p0`).
+  `aud-dept-full` независимо прогнал ASan/UBSan на новых волнах W13–W18:
+  **7/7 clean** — `river_stream_power`, `thermal_particle_erosion`,
+  `streamlines_sedimentation`, `adaptive_tin_h1`, `yaml_loader`,
+  `full_pipeline`, `runtime`. W19 дополнительно проверен WSL g++ 14.2.0
+  `-O1 -Wall -Wextra -Wpedantic -Werror` (+ flecs.o для flecs-сьютов); отдельный
+  ASan/UBSan-прогон именно W19-дельты не заявляется (менялись алгоритмы
+  плагинов/RBF/warp/validate_plan; ASan/UBSan-прогон W19 — на усмотрение
+  lead/audit).
 
 - **MSVC / CMake offline build:** offline CMake configure+build выполнен под
   MSVC 19.42.34436 (VS 2022 Community, NMake Makefiles,
@@ -540,8 +661,10 @@ stage1 CMake path (не прогонялся).
   `Q:\Temp\riftfall-build-offline`): **18/18 сьютов** собраны, flecs
   auto-detected (`flow_connects`, `bake_shm`, `runtime`, `river_stream_power`,
   `full_pipeline`), сборка exit 0; `ctest --output-on-failure` — **18/18 Passed**
-  (прогон lead после Fix-R15; счётчики — таблица выше). Ранее в Fix-R13 было
-  12/12 (P0-база), затем добавлены W13–W18 (6 новых сьютов) и Fix-R14/R15.
+  (прогон lead после Fix-R15; счётчики — таблица выше, 18-сьютный набор W18).
+  Ранее в Fix-R13 было 12/12 (P0-база), затем добавлены W13–W18 (6 новых
+  сьютов) и Fix-R14/R15. **W19 MSVC-прогон этим исполнителем не выполнялся**
+  (W19 проверен WSL g++ 14.2.0: 18/18 PASS; MSVC-перепрогон — lead).
   MSVC-фиксы сохранены: rename `near`/`far` в тестах (`near` → `approxEq`,
   `far` → `farPoint`, cleanup R11), явные `static_cast<float>` для C4244 в
   `test_noise_evaluator.cpp`, восстановленная UNC-форма `fixtureRoot()` для
@@ -552,11 +675,14 @@ stage1 CMake path (не прогонялся).
 
 - **Header standalone:** заголовки `bake/bake.hpp`, `bake/shm_layout.hpp`,
   `tin/flow_graph.hpp`, `tin/tin_adaptive.hpp`, `runtime/chunk_gen.hpp`,
-  `pipeline/h1.hpp`, `river/{river_network,streamlines}.hpp`,
+  `runtime/rbf.hpp`, `pipeline/h1.hpp`, `noise/plugins/{gabor,simplex,value,
+  perlin,ridged_simplex,curl}.hpp`, `river/{river_network,streamlines}.hpp`,
   `erosion/{stream_power,thermal,particle_erosion,sedimentation}.hpp`,
   `noise/{yaml_subset,map_config_loader,plugin_params_adapter}.hpp` —
   header-only/std-only; компилируются отдельным TU (W13–W18 сьюты flecs-free,
   кроме явно flecs-сьютов; `bake/bake.hpp` проверен standalone без flecs).
+  W19: перечисленные в зоне заголовки (gabor/simplex/value/perlin/ridged/h1/
+  rbf/chunk_gen/bake) дополнительно проверены standalone TU без flecs.
 
 - **Cleanup-батч (non-blocking findings R6/R9/R10/R11):** без изменения
   production-поведения закрыты — R11 LOW широтный допуск (документирован `[G]` +
@@ -571,8 +697,9 @@ stage1 CMake path (не прогонялся).
 
 ## 5. Срезы/коммиты (ветка `agent/l1-l3-work`: P0 + W7 + Fix-R1…R15 + W13–W18)
 
-Актуальные хеши из `git log --oneline` (HEAD `38a6a71`; поверх него в рабочем
-дереве — только Doc Sync, этот документ, не закоммичен):
+Актуальные хеши из `git log --oneline` (HEAD `cd70c6b` = Doc Sync; поверх него
+в рабочем дереве — fix-wave W19 in-place, не закоммичен; ветка
+`agent/l1-l3-work`):
 
 | Срез | Коммит | Содержание |
 |---|---|---|
@@ -608,24 +735,27 @@ stage1 CMake path (не прогонялся).
 | W17 | `7aba6ae` | `feat(yaml): W17 C1 YAML subset loader + MapConfig loader + builtin params adapter (M1 literal)`; `noise/{yaml_subset,map_config_loader,plugin_params_adapter}.hpp`, `test_yaml_loader` |
 | W18 | `5931ac6` | `test(pipeline): W18 full M1-M10 integration suite + sparse overlay eroded-Tin convention`; `test_full_pipeline`, `chunk_gen.hpp` sparse overlay, `test_runtime` +103 строки |
 | Fix-R15 | `38a6a71` | `fix(runtime): optional tectonic base (h_tect) in RuntimeChunkGen - close W18 open [G10] (Fix-R15)`; `chunk_gen.hpp` optional `tectonics`, `test_full_pipeline`/`test_runtime` обновлены |
-| Doc Sync | рабочее дерево поверх `38a6a71` (не закоммичен) | этот документ: полный синк errata под M1–M10 (статусы вех, новые модули W13–W18, counts 18 suites, MSVC 18/18, open questions, таблица коммитов); код/тесты/CMake/spec v2.0 не менялись |
+| Doc Sync | `cd70c6b` | `docs: sync spec-errata for full M1-M10 (W0-W18, W7, Fix-R1..R15)` — этот документ: полный синк errata под M1–M10 (статусы вех, новые модули W13–W18, counts 18 suites, MSVC 18/18, open questions, таблица коммитов); код/тесты/CMake/spec v2.0 не менялись |
+| W19 | рабочее дерево поверх `cd70c6b` (не закоммичен; in-place, worktree:false) | финальный fix-wave по `aud-dept-full`: F1 seam-периодизация W3-плагинов (`noise/plugins/{gabor,simplex,value,perlin,ridged_simplex}.hpp`), F3 curl warp hook в `pipeline/h1.hpp` + `test_full_pipeline`, F12 RBF overflow guard (`runtime/rbf.hpp`), F13 `validate_plan` в `runtime/chunk_gen.hpp` + `[G]` 11/12, F11 docs (`fixtures/noise` README/yaml-комментарии, `bake/bake.hpp` rivers, эта errata); тесты `test_noise_plugins_builtin` 21/1080, `test_noise_evaluator` 63/909, `test_runtime` 47/9963, `test_full_pipeline` 17/60785; 18/18 PASS |
 
 Примечания к таблице:
 
 - Отдельного коммита `Fix-R6` в истории нет: R6-замечания были non-blocking
   (косметика/документация) и закрыты в P0 Cleanup (`6ba8377`) вместе с R9–R11;
   коммитов `Fix-R9`/`Fix-R10`/`Fix-R11` также нет.
-- Таблица упорядочена по логическим срезам W0–W18 + Fix-R1…R15; фактический
-  линейный `git log --oneline` (новые сверху) на HEAD `38a6a71`: Fix-R15
-  (`38a6a71`), W18 (`5931ac6`), W17 (`7aba6ae`), W16 (`ebd06b6`), W15
-  (`78cb253`), W14 (`8ed770a`), W13 (`f71604d`), Fix-R14 (`6f48304`), Fix-R13
-  (`8f13dd4`), Fix-R12 (`50d2249`), P0 Cleanup (`6ba8377`), W12 (`ac3b3a9`),
-  W11 (`b6ea53a`), Fix-R8 (`557eb0e`), W7 (`789fde5`), Fix-R7 (`0240baf`),
-  W10 (`60ff5c4`), W9 (`9ebd82f`), Fix-R5 (`41d9510`), Fix-R4 (`cb8ece2`),
-  W8 (`730e6f8`), W6 (`7d09839`), Fix-R3 (`f876a5a`), Fix-R2 (`dbe892d`),
-  W5 (`6503690`), Fix-R1 (`ae417a5`), W4 (`caa4ee9`), W3 (`48959de`),
-  W2 (`479a23e`), W1 (`45ac56c`), W0 (`6bb8970`), spec v2.0 (`00d273d`).
-  До `00d273d` есть до-P0 история (в таблицу не входит).
+- Таблица упорядочена по логическим срезам W0–W18 + Fix-R1…R15 + W19;
+  фактический линейный `git log --oneline` (новые сверху) на HEAD `cd70c6b`:
+  Doc Sync (`cd70c6b`), Fix-R15 (`38a6a71`), W18 (`5931ac6`), W17 (`7aba6ae`),
+  W16 (`ebd06b6`), W15 (`78cb253`), W14 (`8ed770a`), W13 (`f71604d`),
+  Fix-R14 (`6f48304`), Fix-R13 (`8f13dd4`), Fix-R12 (`50d2249`),
+  P0 Cleanup (`6ba8377`), W12 (`ac3b3a9`), W11 (`b6ea53a`), Fix-R8 (`557eb0e`),
+  W7 (`789fde5`), Fix-R7 (`0240baf`), W10 (`60ff5c4`), W9 (`9ebd82f`),
+  Fix-R5 (`41d9510`), Fix-R4 (`cb8ece2`), W8 (`730e6f8`), W6 (`7d09839`),
+  Fix-R3 (`f876a5a`), Fix-R2 (`dbe892d`), W5 (`6503690`), Fix-R1 (`ae417a5`),
+  W4 (`caa4ee9`), W3 (`48959de`), W2 (`479a23e`), W1 (`45ac56c`),
+  W0 (`6bb8970`), spec v2.0 (`00d273d`).
+  До `00d273d` есть до-P0 история (в таблицу не входит). W19 — рабочее дерево
+  поверх `cd70c6b` (не коммит).
 - W7 (`789fde5`) — отдельный коммит, в линейной истории стоит между Fix-R8 и
   Fix-R7.
 - P0 Cleanup (`6ba8377`) не меняет production-поведение; Fix-R12 (`50d2249`)
@@ -633,8 +763,8 @@ stage1 CMake path (не прогонялся).
   (`6f48304`) — hardening `bakeToArena` (alignment) + доки/тесты; W13–W18
   добавляют новые модули M3–M10; Fix-R15 (`38a6a71`) добавляет optional
   `tectonics` в runtime (default `nullptr` сохраняет W12 путь).
-- В рабочем дереве поверх HEAD `38a6a71` на момент составления — только Doc Sync
-  (этот файл, in-place, без коммита).
+- В рабочем дереве поверх HEAD `cd70c6b` на момент составления — W19
+  in-place (`worktree:false`, без коммита; один writer).
 
 ---
 
@@ -645,10 +775,13 @@ stage1 CMake path (не прогонялся).
   = 1e-9 rad seam-aware, `kFlowNodeElevTol` = 1e-4f).
 - `include/riftfall/sgm/bake/shm_layout.hpp` — `[G]` 1–10 (wire `RFVSGMA2`, поля
   Q2, `tin_vertex_total`, `map_id`).
-- `include/riftfall/sgm/runtime/chunk_gen.hpp` — `[G]` 1–10 (gate, Q4 rebuild,
+- `include/riftfall/sgm/runtime/chunk_gen.hpp` — `[G]` 1–12 (gate, Q4 rebuild,
   h-композиция, rivers/caves, полный macro-result; `[G]` 4 — две конвенции
-  elevation sparse overlay, `[G]` 10 — optional `tectonics`/`h_tect`, Fix-R15).
-- `include/riftfall/sgm/runtime/rbf.hpp` — `[G]` 1–6 (Shepard IDW).
+  elevation sparse overlay, `[G]` 10 — optional `tectonics`/`h_tect`, Fix-R15;
+  `[G]` 11 — validate_plan в create, W19 F13; `[G]` 12 — Sparse+tectonics
+  TinRebuilder contract, W19 F13).
+- `include/riftfall/sgm/runtime/rbf.hpp` — `[G]` 1–7 (Shepard IDW; `[G]` 7 —
+  maxWeight-нормировка против overflow, W19 F12).
 - `include/riftfall/sgm/river/river_network.hpp` — `[G]` 1–7 (Stage 5: strict
   `accumulation > aCrit`, Strahler, сегментация, seam-unwrapped полилинии,
   детерминированный порядок, валидация, additive поля `RiverReach`).
@@ -668,7 +801,8 @@ stage1 CMake path (не прогонялся).
   split по кривизне, conforming, budget/depth, детерминизм, failure modes).
 - `include/riftfall/sgm/pipeline/h1.hpp` — `PlateNoiseContext` и `H1Field`:
   маски/ориентация/`h1 = h_tect + noise_stack`, `sampleBake` double, `h_tect`
-  policy, stateless OrientationProvider (без кэша).
+  policy, stateless OrientationProvider (без кэша); `makeCurlPlateWarp` —
+  Stage 0 plate warp hook из curl (W19 F3, [Г] формула в шапке).
 - `include/riftfall/sgm/noise/yaml_subset.hpp`,
   `noise/map_config_loader.hpp`, `noise/plugin_params_adapter.hpp` — W17:
   std-only YAML subset границы, строгий парсинг MapConfig, `ParamValue` adapter
@@ -683,5 +817,9 @@ stage1 CMake path (не прогонялся).
   границы, warp hook (OPEN).
 - `include/riftfall/sgm/noise/noise_stack_compiler.hpp`,
   `noise/noise_validator.hpp`, `noise/noise_evaluator.hpp`, `noise/plugins/*.hpp`,
-  `core/stage.hpp` — Q1, parser hook/C1, правила 1–11, стадии, B16, seam curl.
-- `tests/fixtures/noise/README.md` — данные/эталон фикстур и errata §6.3/§6.4.
+  `core/stage.hpp` — Q1, parser hook/C1, правила 1–11, стадии, B16, seam curl;
+  W19: seam-периодизация `gabor`/`simplex`/`value`/`perlin`/`ridged_simplex`
+  (см. шапки плагинов, [Г] формулы).
+- `tests/fixtures/noise/README.md` — данные/эталон фикстур и errata §6.3/§6.4;
+  W17 file loader читает их с диска, `test_noise_stack_fixtures.cpp` — C++
+  эквиваленты + строковые drift-инварианты (W19 F11).

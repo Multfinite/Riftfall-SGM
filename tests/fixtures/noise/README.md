@@ -43,21 +43,26 @@
 
 ## Роль C1/B1 (YAML-адаптер) и текущих тестов
 
-yaml-cpp/fkYAML в зависимостях std-only сборки M1 **отсутствуют**; парсер YAML
-в этой волне не пишется (B1/C1 — позже). Поэтому:
+yaml-cpp/fkYAML в зависимостях std-only сборки по-прежнему **отсутствуют**
+(`parse_params(YAML::Node)` в плагинах — честные заглушки). C1/B1 закрыт W17:
+std-only файловый путь `noise/yaml_subset.hpp` → `noise/map_config_loader.hpp`
+→ `noise/plugin_params_adapter.hpp` читает эти же YAML-файлы с диска;
+`tests/test_yaml_loader.cpp` и `tests/test_full_pipeline.cpp` парсят фикстуры
+из файлов, паритет `yaml_hash` подтверждён (FNV-1a 64, owner Q1). Поэтому:
 
-- фикстуры — это **данные/эталон**; тесты их **не парсят**, а проверяют
-  строковые инварианты (наличие ключей/значений, дрейф-чек) через `ifstream`;
-- `tests/test_noise_stack_fixtures.cpp` строит **точные C++-эквиваленты**
-  `MapConfig` (AST `ParamValue`/`NoiseTypeSpec`/`NoiseLayerSpec` из
-  `noise_stack_ast.hpp`), повторяющие эти файлы с учётом errata, и прогоняет
-  на них полный конвейер: `NoiseStackCompiler::compile` (extends-резолвер,
-  strict parse-hook `ParamValue -> Params`), `validate_plan`/`validate_merged`
-  (W5), `NoiseStackEvaluator::create` + `evaluate_bake`/`evaluate_runtime`/
-  `full`/`apply_stack_post` (W6);
-- когда появится C1/B1, адаптер должен прочитать эти же файлы и прогнать те же
-  проверки/эталонные значения; C++-эквиваленты в тесте — эталон паритета для
-  адаптера.
+- фикстуры — это **данные/эталон** для C1/B1 file loader (W17);
+- `tests/test_noise_stack_fixtures.cpp` по-прежнему их **не парсят** напрямую:
+  он проверяет строковые инварианты (наличие ключей/значений, дрейф-чек) через
+  `ifstream` и строит **точные C++-эквиваленты** `MapConfig` (AST
+  `ParamValue`/`NoiseTypeSpec`/`NoiseLayerSpec` из `noise_stack_ast.hpp`),
+  повторяющие эти файлы с учётом errata, и прогоняет на них полный конвейер:
+  `NoiseStackCompiler::compile` (extends-резолвер, strict parse-hook
+  `ParamValue -> Params`), `validate_plan`/`validate_merged` (W5),
+  `NoiseStackEvaluator::create` + `evaluate_bake`/`evaluate_runtime`/`full`/
+  `apply_stack_post` (W6);
+- C++-эквиваленты в тесте — эталон паритета для C1/B1 file loader; данные и
+  токены YAML-файлов не меняются (только комментарии), чтобы drift-тесты
+  оставались зелёными.
 
 Запуск: тест сам находит фикстуры по кандидатам: от `__FILE__`
 (`tests/fixtures/noise/...`), подъёмом вверх от текущего каталога и от

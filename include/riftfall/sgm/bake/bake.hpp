@@ -21,8 +21,9 @@
 //        vertex id (W8 TinVertex has no erosionDelta field). Empty means all
 //        zeros; a non-empty vector must have exactly vertices.size() entries;
 //        every entry must be finite;
-//      - rivers: synthetic RiverReachInput list (upstream/downstream FLOW_NODE
-//        ids, polyline on the universal cover, strahler, kind code);
+//      - rivers: RiverReachInput list (from W13 extractRiverNetwork or
+//        synthetic; upstream/downstream FLOW_NODE ids, polyline on the
+//        universal cover, strahler, kind code);
 //      - erosionPoints: ErosionPoint {CylCoord pos, float deltaZ};
 //      - noiseHash: {yaml_hash, generator_seed, map_id, version = 2};
 //      - tinStorage: Sparse (default, Q4) or Full (Q4 fallback).

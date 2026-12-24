@@ -1,10 +1,13 @@
 # Riftfall SGM — noise stack fixture: base map (spec v2.0 §6.3).
 #
-# Canonical fixture for the C++ noise stack (W4/W5/W6). This file is DATA for
-# now: the std-only build has no YAML library (yaml-cpp is absent; the C1/B1
-# YAML adapter lands later). tests/test_noise_stack_fixtures.cpp builds an
-# exact C++ MapConfig equivalent of this file (ParamValue/MapConfig AST) and
-# checks the literal strings below against this file to catch drift.
+# Canonical fixture for the C++ noise stack (W4/W5/W6). This file is the
+# reference data for the C1/B1 std-only YAML loader (W17: yaml_subset ->
+# map_config_loader -> plugin_params_adapter); tests/test_yaml_loader.cpp and
+# tests/test_full_pipeline.cpp parse it from disk and check the yaml_hash
+# parity. yaml-cpp is still absent, so parse_params(YAML::Node) stays a stub.
+# tests/test_noise_stack_fixtures.cpp builds an exact C++ MapConfig equivalent
+# of this file (ParamValue/MapConfig AST) and checks the literal strings below
+# against this file to catch drift (it does not parse YAML itself).
 #
 # ERRATA (recorded, intentionally differs from the §6.3 spec example):
 # - post terrace: the §6.3 example is `{ op: terrace, steps: 8, weight: 0.3 }`

@@ -854,6 +854,56 @@ TEST_CASE("evaluator warp: curl seam at lon 0/2pi is continuous and not saturate
     }
 }
 
+TEST_CASE("evaluator seam: base stack evaluate_bake periodic/continuous across lon 0/2pi (W19 F1)") {
+    const double twoPi = 2.0 * kPi;
+    const double eps = 1e-6;
+    auto checkSeam = [&](const NoiseStackEvaluator& ev, const char* what) {
+        for (double lat : {0.0, 0.4, -0.7, 1.2}) {
+            INFO(what << " lat=" << lat);
+            const float at0 = ev.evaluate_bake(CylCoord{0.0, lat, 0.0});
+            const float at2pi = ev.evaluate_bake(CylCoord{twoPi, lat, 0.0});
+            CHECK(std::isfinite(at0));
+            CHECK(std::isfinite(at2pi));
+            // Seam: lon = 0 and lon = 2*pi evaluate the same periodic field.
+            CHECK(std::fabs(static_cast<double>(at0) -
+                            static_cast<double>(at2pi)) <= 1e-4);
+            // No jump approaching the seam from either side.
+            const float right = ev.evaluate_bake(CylCoord{eps, lat, 0.0});
+            const float left = ev.evaluate_bake(CylCoord{twoPi - eps, lat, 0.0});
+            CHECK(std::fabs(static_cast<double>(right) -
+                            static_cast<double>(at0)) <= 1e-3);
+            CHECK(std::fabs(static_cast<double>(left) -
+                            static_cast<double>(at2pi)) <= 1e-3);
+            CHECK(std::fabs(static_cast<double>(right) -
+                            static_cast<double>(left)) <= 1e-3);
+        }
+    };
+
+    // §6.3 base fixture (gabor + ridged_simplex, curl domain warp resolved).
+    {
+        auto compiled =
+            NoiseStackCompiler::compile(makeBaseConfig(), testCompileOptions(), 0xBEEF);
+        REQUIRE(compiled.ok());
+        CurlParams curlParams;
+        auto created = NoiseStackEvaluator::create(
+            std::move(compiled.value()),
+            baseWarpOptions(curlParams, curlParams.amplitude));
+        REQUIRE(created.ok());
+        checkSeam(created.value(), "base+curl-warp");
+    }
+    // Noise-only stack (domain_warp removed): isolates the plugin kernels.
+    {
+        auto cfg = makeBaseConfig();
+        cfg.domain_warp.clear();
+        auto compiled =
+            NoiseStackCompiler::compile(cfg, testCompileOptions(), 0xBEEF);
+        REQUIRE(compiled.ok());
+        auto created = NoiseStackEvaluator::create(std::move(compiled.value()), {});
+        REQUIRE(created.ok());
+        checkSeam(created.value(), "base-noise-only");
+    }
+}
+
 TEST_CASE("evaluator warp: resolve_warp callback and resolution failures") {
     DomainWarpSpec w;
     w.type = "curl_warp";

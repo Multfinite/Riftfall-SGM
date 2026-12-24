@@ -65,6 +65,21 @@
 //      - non-finite query  -> 0.0f (NaN/Inf guard, no exception channel);
 //      - non-finite weight/accumulator or non-positive weight sum -> 0.0f;
 //      - result always finite (cast to float guarded by an isfinite check).
+//
+// 7. Overflow-safe normalization [G, W19 F12]: at the documented epsilon
+//    boundary eps = 1e-150 a weight is w = 1/(d^2+eps^2) ~ 1e300. Multiplying
+//    such a weight by an extreme deltaZ (e.g. 1e30..1e38) overflows double to
+//    +inf -> inf/inf = NaN -> 0.0f (a single sample would return 0 instead of
+//    deltaZ). evaluate() therefore computes maxWeight over the accepted
+//    samples and accumulates the DIMENSIONLESS scaled weights w_i/maxWeight
+//    (in (0, 1]) instead of raw w_i:
+//        RBF(p) = sum_i (w_i/maxW)*deltaZ_i / sum_i (w_i/maxW)
+//    Scaling by a common positive factor does not change the normalized IDW
+//    result; it keeps sumW <= n and |sumWz| <= n*max|deltaZ| finite for any
+//    finite float deltaZ and any epsilon in [1e-150, 1e150]. The result is
+//    still convex in the samples' deltaZ, deterministic (canonical order) and
+//    bitwise unchanged for ordinary inputs (exact same ratios up to rounding;
+//    the existing tests pin the ordinary values).
 
 #include <algorithm>
 #include <cmath>
@@ -167,6 +182,19 @@ public:
         q.wrap();
 
         const double radius = options_.supportRadius;
+        // Pass 1: largest accepted raw weight (overflow-safe scale [G] 7).
+        double maxW = 0.0;
+        for (const Sample& s : samples_) {
+            const double d = q.distanceTo(s.pos);
+            if (!std::isfinite(d)) continue;
+            if (radius > 0.0 && d > radius) continue;
+            const double w = 1.0 / (d * d + eps2_);
+            if (!std::isfinite(w) || !(w > 0.0)) continue;
+            if (w > maxW) maxW = w;
+        }
+        if (!(maxW > 0.0) || !std::isfinite(maxW)) return 0.0f;
+        // Pass 2: accumulate dimensionless w/maxW (in (0, 1]) so extreme
+        // epsilon/deltaZ can never overflow sumWz [G] 7.
         double sumW = 0.0;
         double sumWz = 0.0;
         for (const Sample& s : samples_) {
@@ -174,9 +202,10 @@ public:
             if (!std::isfinite(d)) continue;
             if (radius > 0.0 && d > radius) continue;
             const double w = 1.0 / (d * d + eps2_);
-            if (!std::isfinite(w)) continue;
-            sumW += w;
-            sumWz += w * s.deltaZ;
+            if (!std::isfinite(w) || !(w > 0.0)) continue;
+            const double scaled = w / maxW;
+            sumW += scaled;
+            sumWz += scaled * s.deltaZ;
         }
         if (!(sumW > 0.0) || !std::isfinite(sumW) || !std::isfinite(sumWz)) return 0.0f;
         const double value = sumWz / sumW;

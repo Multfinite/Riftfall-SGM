@@ -97,6 +97,7 @@
 #include <bit>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <string>
 #include <string_view>
@@ -106,6 +107,7 @@
 #include "riftfall/sgm/core/cyl_coord.hpp"
 #include "riftfall/sgm/noise/noise_evaluator.hpp"
 #include "riftfall/sgm/noise/noise_plugin.hpp"
+#include "riftfall/sgm/noise/plugins/curl.hpp"
 #include "riftfall/sgm/noise/seed_resolver.hpp"
 #include "riftfall/sgm/plate/plate_tectonics.hpp"
 #include "riftfall/sgm/plate/plate_types.hpp"
@@ -143,7 +145,121 @@ inline float h1FiniteFloat(double v) noexcept {
     return static_cast<float>(v);
 }
 
+// Default orientation provider for the curl plate warp: quiet NaN (curl is
+// isotropic and ignores it; matches the W6 evaluator's default provider).
+struct H1DefaultOrientationProvider final : noise::OrientationProvider {
+    double orientationAt(const core::CylCoord& /*p*/,
+                         std::string_view /*source*/) const override {
+        return std::numeric_limits<double>::quiet_NaN();
+    }
+};
+
+inline const H1DefaultOrientationProvider& h1DefaultOrientation() noexcept {
+    static const H1DefaultOrientationProvider instance;
+    return instance;
+}
+
 } // namespace detail
+
+// ---------------------------------------------------------------------------
+// Stage 0 plate-boundary curl warp helper [G] (W19 F3)
+// ---------------------------------------------------------------------------
+//
+// PlateTectonics owns an injectable warp hook (plate_tectonics.hpp:
+// setWarp(std::function<CylCoord(const CylCoord&)>) / clearWarp(); default
+// identity; warpPoint applies warp THEN normalizes B5 and falls back to
+// identity on a non-finite result). makeCurlPlateWarp() builds that hook from
+// the W6 curl domain-warp plugin so the production pipeline / full integration
+// actually wires the curl field into plate boundaries (before W19 the hook
+// existed but was never connected in full_pipeline: warp == identity).
+//
+// Formulas [G] (mirror of the W6 evaluator apply_warps_/curl_warp semantics):
+//   orientation: optional (curl ignores it); default = NaN provider.
+//   p is canonicalized first: c = (wrapLon(p.lon), clampLat(p.lat), p.z).
+//   scalar potential psi(q) = curlPlugin.evaluate(params, q, seed, orient);
+//     non-finite psi treated as 0.0.
+//   eps = 1e-4 rad (same as kEvalWarpEpsilon), wrap-safe steps:
+//     lon neighbours wrapLon(c.lon +- eps), lat neighbours clampLat(c.lat +- eps)
+//     dpsi_dlon = (psi(lon+eps) - psi(lon-eps)) / (2*eps)
+//     dpsi_dlat = (psi(lat+eps) - psi(lat-eps)) / (2*eps)
+//     u_lon =  dpsi_dlat;  u_lat = -dpsi_dlon   (perpendicular gradient)
+//     dlon = clamp(amplitude * u_lon, -0.5, +0.5)
+//     dlat = clamp(amplitude * u_lat, -0.5, +0.5)
+//     warp(p) = (wrapLon(c.lon + dlon), clampLat(c.lat + dlat), p.z)
+//   amplitude is in coordinate units (radians); for the fixture curl_warp
+//   (frequency 0.005, amplitude 50) displacements are O(0.02..0.25) rad, i.e.
+//   roughly 5-10% of a plate (recommendation, NOT enforced). The hard safety
+//   bound is the +-0.5 rad clamp, identical to the W6 evaluator.
+//   amplitude == 0 or non-finite -> identity warp (plugin not called); a
+//   non-finite gradient/displacement -> identity for that query. The output is
+//   always canonical (wrapLon/clampLat) and finite.
+//   Periodicity: curl is 2*pi-periodic in lon (Fix-R4 cylindrical embedding),
+//   c.lon is wrapped and neighbours are wrap-safe, so the warp is continuous
+//   and periodic across the lon seam (lon=0 and lon=2pi give the same result).
+//   Boundary polylines stored in PlateTectonics stay UNWARPED (open #8): the
+//   warp changes the query point only (plateAt/hTect/distanceToBoundary all
+//   evaluate in warped space); whether to bend SHM boundary polylines is still
+//   an open owner/PVU question.
+//   Determinism: pure function of (p, params, amplitude, seed); no state.
+//   Lifetime: when curlParams is a CurlParams (the builtin case) the helper
+//   COPIES it into the returned std::function, so the warp stays valid after
+//   the caller's params object moves/dies. For any other NoiseParams subclass
+//   the helper captures a pointer and the caller must keep it alive together
+//   with curlPlugin (builtin registry plugins are static). `seed` is typically
+//   the plan generator_seed (same seed the W6 evaluator passes to the warp).
+inline std::function<core::CylCoord(const core::CylCoord&)> makeCurlPlateWarp(
+    const noise::NoisePlugin& curlPlugin, const noise::NoiseParams& curlParams,
+    double amplitude, std::uint64_t seed = 0,
+    const noise::OrientationProvider* orientation = nullptr) {
+    const noise::CurlParams* concrete =
+        dynamic_cast<const noise::CurlParams*>(&curlParams);
+    const bool useCopy = concrete != nullptr;
+    const noise::CurlParams copied =
+        useCopy ? *concrete : noise::CurlParams{};
+    const noise::NoiseParams* paramsPtr = &curlParams;
+    return [&curlPlugin, paramsPtr, useCopy, copied, amplitude, seed,
+            orientation](const core::CylCoord& p) -> core::CylCoord {
+        if (!std::isfinite(p.lon) || !std::isfinite(p.lat)) return p;
+        if (!std::isfinite(amplitude) || amplitude == 0.0) return p;
+        const noise::NoiseParams& params =
+            useCopy ? static_cast<const noise::NoiseParams&>(copied) : *paramsPtr;
+        const noise::OrientationProvider& orient =
+            orientation != nullptr ? *orientation : detail::h1DefaultOrientation();
+        auto psiAt = [&](const core::CylCoord& q) -> double {
+            const float v = curlPlugin.evaluate(params, q, seed, orient);
+            const double d = static_cast<double>(v);
+            return std::isfinite(d) ? d : 0.0;
+        };
+        core::CylCoord c = p;
+        c.lon = core::wrapLon(p.lon);
+        c.lat = core::clampLat(p.lat);
+        constexpr double eps = 1.0e-4;
+        core::CylCoord lonP = c;
+        lonP.lon = core::wrapLon(c.lon + eps);
+        core::CylCoord lonM = c;
+        lonM.lon = core::wrapLon(c.lon - eps);
+        core::CylCoord latP = c;
+        latP.lat = core::clampLat(c.lat + eps);
+        core::CylCoord latM = c;
+        latM.lat = core::clampLat(c.lat - eps);
+        const double dpsiDlon = (psiAt(lonP) - psiAt(lonM)) / (2.0 * eps);
+        const double dpsiDlat = (psiAt(latP) - psiAt(latM)) / (2.0 * eps);
+        if (!std::isfinite(dpsiDlon) || !std::isfinite(dpsiDlat)) return c;
+        const double uLon = dpsiDlat;
+        const double uLat = -dpsiDlon;
+        double dlon = amplitude * uLon;
+        double dlat = amplitude * uLat;
+        if (!std::isfinite(dlon) || !std::isfinite(dlat)) return c;
+        constexpr double kMaxDisplacement = 0.5;
+        dlon = std::clamp(dlon, -kMaxDisplacement, kMaxDisplacement);
+        dlat = std::clamp(dlat, -kMaxDisplacement, kMaxDisplacement);
+        core::CylCoord out;
+        out.lon = core::wrapLon(c.lon + dlon);
+        out.lat = core::clampLat(c.lat + dlat);
+        out.z = p.z;
+        return out;
+    };
+}
 
 struct PlateNoiseContextOptions {
     // Chunk grid step in radians for chunkCoordHashAt; <= 0 or non-finite
