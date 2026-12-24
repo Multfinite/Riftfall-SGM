@@ -13,8 +13,11 @@
 // Scope note [G]:
 // - String parsing helpers below (parse_stage / parse_apply_mode /
 //   parse_seed_mask_type) are conveniences for C1/B1. The W4 compiler works on
-//   already-typed AST values; unknown mask/post/falloff names are validated by
-//   C1/W5, not here (the AST stores them as strings/fields and preserves them).
+//   already-typed AST values. Unknown mask/post/falloff names (§6.6) are NOT
+//   validated here and are NOT part of the W5 validator's 11 rules (§6.7); the
+//   AST stores them as strings/fields and preserves them. They remain C1/W6
+//   remainder: C1 parses strings into enums, and the W6 evaluator rejects
+//   unknown op/falloff/mask at evaluate/parse time.
 // - `MaskSpec` carries §6.6 mask structure: `type`, optional `falloff`, raw
 //   type-specific `params` (ParamValue) and composite `children`
 //   (all/any: N operands, not: 1 operand, blend: 2 operands + params["weight"]).

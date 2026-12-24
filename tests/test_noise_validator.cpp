@@ -423,6 +423,16 @@ TEST_CASE("validator: rule 4 type exists after merge") {
     expectFail(validate_merged(dup_types), "rule 4");
     expectFail(validate_merged(dup_types), "duplicate noise type");
 
+    // Duplicate type definitions in a root config: the merge path is
+    // normalized to rule 4 too (same tag/prefix as validate_merged).
+    MapConfig dup_root = validConfig();
+    dup_root.noise_types.push_back(makeType("fold_gabor", "gabor", ParamValue::map()));
+    expectFail(validate_config(dup_root), "rule 4");
+    expectFail(validate_config(dup_root), "duplicate noise type");
+    expectFail(validate_merged(dup_root), "rule 4");
+    expectFail(validate_merged(dup_root), "duplicate noise type");
+    expectFail(NoiseStackCompiler::compile(dup_root, 1), "duplicate noise type");
+
     // Empty type name / empty plugin.
     MapConfig empty_type_name = validConfig();
     empty_type_name.noise_types[0].name.clear();
@@ -477,6 +487,60 @@ TEST_CASE("validator: rule 5 seed and seed_mask are mutually exclusive") {
     CHECK(plan.layers[1].seed_source.kind == SeedSourceKind::ConstantSeed);
     CHECK(plan.layers[2].seed_source.kind == SeedSourceKind::ConstantSeed);
     CHECK(validate_plan(plan).ok());
+}
+
+TEST_CASE("validator: seed_mask op must be xor|add|mul") {
+    // Invalid op in config: all validator paths reject it with the dedicated
+    // "seed_mask op:" tag (not rule 5), matching W4 compile.
+    MapConfig cfg = singleConfig("soft_detail", "value", Stage::Runtime);
+    SeedMaskSpec sm;
+    sm.type = SeedMaskType::PlateId;
+    sm.op = "bogus";
+    cfg.layers[0].seed_mask = sm;
+
+    auto vc = validate_config(cfg);
+    expectFail(vc, "seed_mask op:");
+    expectFail(vc, "must be xor|add|mul");
+    expectFail(vc, "got 'bogus'");
+    if (!vc.ok()) CHECK(vc.error().find("rule 5") == std::string::npos);
+
+    auto vm = validate_merged(cfg);
+    expectFail(vm, "seed_mask op:");
+    expectFail(vm, "must be xor|add|mul");
+    if (!vm.ok()) CHECK(vm.error().find("rule 5") == std::string::npos);
+
+    expectFail(NoiseStackCompiler::compile(cfg, 1),
+               "seed_mask op must be xor|add|mul");
+
+    // Plan-level: manually built CompiledLayer with a bogus op.
+    {
+        CompiledPlan plan;
+        CompiledLayer layer =
+            manualLayer("mask_layer", "t", regFind("value"), Stage::Runtime,
+                        ApplyMode::Set);
+        layer.seed_source.kind = SeedSourceKind::Mask;
+        layer.seed_source.mask = sm;
+        plan.layers.push_back(std::move(layer));
+        auto vp = validate_plan(plan);
+        expectFail(vp, "seed_mask op:");
+        expectFail(vp, "must be xor|add|mul");
+        expectFail(vp, "got 'bogus'");
+        if (!vp.ok()) CHECK(vp.error().find("rule 5") == std::string::npos);
+    }
+
+    // Happy path: xor / add / mul accepted by all validators and compile.
+    for (const char* op : {"xor", "add", "mul"}) {
+        MapConfig ok = singleConfig("soft_detail", "value", Stage::Runtime);
+        SeedMaskSpec ok_mask;
+        ok_mask.type = SeedMaskType::PlateId;
+        ok_mask.op = op;
+        ok.layers[0].seed_mask = ok_mask;
+        CHECK(validate_config(ok).ok());
+        CHECK(validate_merged(ok).ok());
+        auto compiled = NoiseStackCompiler::compile(ok, 1);
+        REQUIRE(compiled.ok());
+        CHECK(validate_plan(compiled.value()).ok());
+    }
 }
 
 // ===========================================================================
@@ -773,9 +837,35 @@ TEST_CASE("validator: rule 11 unique ids and extends cycle detection") {
     expectFail(validate_config(self_cycle, cycle_opts), "extends cycle");
     expectFail(NoiseStackCompiler::compile(self_cycle, cycle_opts, 1), "extends cycle");
 
-    // Missing resolver for extends -> rule 11 diagnostic.
-    expectFail(validate_config(self_cycle), "rule 11");
-    expectFail(validate_config(self_cycle), "extends resolver");
+    // Missing resolver for extends -> merge failure, NOT rule 11 (rule 11 is
+    // only an extends cycle).
+    {
+        auto r = validate_config(self_cycle);
+        expectFail(r, "merge: extends resolver");
+        if (!r.ok()) CHECK(r.error().find("rule 11") == std::string::npos);
+    }
+
+    // Empty extends path -> merge failure, not rule 11.
+    MapConfig empty_path = singleConfig("fold_gabor", "gabor", Stage::Bake);
+    empty_path.extends = "";
+    {
+        auto r = validate_config(empty_path);
+        expectFail(r, "merge: extends path is empty");
+        if (!r.ok()) CHECK(r.error().find("rule 11") == std::string::npos);
+    }
+
+    // Resolver error -> merge failure, not rule 11.
+    MapConfig failing = singleConfig("fold_gabor", "gabor", Stage::Bake);
+    failing.extends = "missing";
+    CompileOptions failing_opts;
+    failing_opts.extends_resolver = [](const std::string& path) -> Result<MapConfig> {
+        return Result<MapConfig>::failure("no such map: " + path);
+    };
+    {
+        auto r = validate_config(failing, failing_opts);
+        expectFail(r, "merge: failed to resolve extends");
+        if (!r.ok()) CHECK(r.error().find("rule 11") == std::string::npos);
+    }
 
     // Happy extends chain: child inherits base layers.
     MapConfig child;
@@ -947,8 +1037,14 @@ TEST_CASE("validator: plugin.validate with real parse hook and missing params po
     strict.require_plugin_params = true;
     auto strict_res = validate_plan(nohook.value(), strict);
     expectFail(strict_res, "plugin.validate");
+    expectFail(strict_res,
+               "plugin.validate: layer 'only': gabor: params are not parsed "
+               "(require_plugin_params)");
     expectFail(strict_res, "params are not parsed");
     expectFail(strict_res, "require_plugin_params");
+    if (!strict_res.ok()) {
+        CHECK(strict_res.error().find("plugin '") == std::string::npos);
+    }
 }
 
 // ===========================================================================

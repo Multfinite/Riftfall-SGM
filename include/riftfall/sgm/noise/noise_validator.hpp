@@ -12,7 +12,8 @@
 // `validate_config`). It mirrors the compiler's structural checks so callers
 // can verify a CompiledPlan or a merged MapConfig independently of the path
 // that produced it; every failure message carries a `rule <N>:` tag for the
-// §6.7 rule (1..11), or a `plugin.validate:` tag for plugin-owned diagnostics.
+// §6.7 rule (1..11), or a `plugin.validate:` / `seed_mask op:` / `merge:` tag
+// for plugin-owned, §6.5 seed-mask-op and config-merge diagnostics.
 //
 // API:
 //   ValidationContext
@@ -29,6 +30,11 @@
 //                            and the compiler always enforce it.
 //     registry             - registry override for validate_merged /
 //                            validate_config; null -> instance().
+//                            [G] In P0 validate_config does not consume
+//                            options.registry and a merged MapConfig carries
+//                            only plugin ids; ctx.registry is nominal (the
+//                            single instance()). Real registry selection and
+//                            injection is deferred to W12 / future wiring.
 //     require_plugin_params - when true, a compiled layer whose plugin is
 //                            non-null but whose parsed `params` is empty is a
 //                            failure ("params are not parsed"); default false
@@ -41,7 +47,18 @@
 //                                       channels; call validate_config first).
 //   validate_config(root, options, ctx) - merge (W4 NoiseStackCompiler::merge)
 //                                       then validate_merged. `extends` cycle
-//                                       (rule 11) is detected here.
+//                                       (rule 11) is detected here; only a
+//                                       real cycle is tagged `rule 11:`.
+//                                       Other merge failures (empty path,
+//                                       missing resolver, depth limit,
+//                                       resolver error, parent version) get
+//                                       `merge:`, and duplicate noise_type
+//                                       definitions get `rule 4:` (normalized
+//                                       with validate_merged).
+//                                       [G] P0 options.registry is not
+//                                       consumed by validate_config; ctx.
+//                                       registry is nominal (single instance),
+//                                       selection/injection deferred to W12.
 //
 // Rule coverage by input (spec §6.7, 11 rules):
 //   Rule 1  version == 2              : merged/config. NOT in plan (CompiledPlan
@@ -56,8 +73,18 @@
 //                                       the type table is not retained in
 //                                       CompiledPlan [G].
 //   Rule 5  seed XOR seed_mask        : merged/config + compile path. In plan
-//                                       SeedSource is a variant (one source),
-//                                       so both cannot coexist structurally [G].
+//                                       SeedSource is a tagged struct (kind
+//                                       discriminant: PassThrough /
+//                                       ConstantSeed / Mask = one source), so
+//                                       both cannot coexist structurally [G].
+//           seed_mask op xor|add|mul
+//           (§6.5)                    : merged + plan + compile. Diagnostic
+//                                       tag is "seed_mask op:" (NOT rule 5,
+//                                       which is only the seed/seed_mask
+//                                       source exclusivity) [G]. SeedMaskSpec
+//                                       keeps `op` as a string
+//                                       (seed_resolver.hpp); only "xor",
+//                                       "add" and "mul" are accepted.
 //   Rule 6  ChunkCoord => !Bake       : plan (SeedSource.mask) + merged/config.
 //   Rule 7  Field => non-empty field
 //           and field_exists(field)   : plan + merged/config (injectable
@@ -78,6 +105,12 @@
 //           extends without cycles    : plan/merged (ids) + validate_config
 //                                       merge cycle detection. In plan extends
 //                                       is not retained [G].
+//
+// Out of scope [G] (NOT part of the 11 rules §6.7): unknown mask / post /
+// falloff names (§6.6) are not validated here; the AST stores them as strings
+// and preserves them. They remain C1/W6 remainder: C1 parses strings into
+// enums, and the W6 evaluator rejects unknown op/falloff/mask at
+// evaluate/parse.
 //
 // plugin.validate aggregation (spec §6.7 "Ядро не знает про поля плагинов"):
 //   For every CompiledLayer with a non-null plugin and parsed `params`,
@@ -142,11 +175,9 @@ inline core::Result<void> validate_plugin_params_impl(
         if (layer.plugin == nullptr) continue;  // rule 8 reports null plugin
         if (!layer.params.has_value() || layer.params->get() == nullptr) {
             if (ctx.require_plugin_params) {
-                return R::failure("plugin.validate: layer '" + layer.id +
-                                  "': plugin '" +
-                                  std::string(layer.plugin->id()) +
-                                  "': params are not parsed "
-                                  "(require_plugin_params)");
+                return R::failure(validator_plugin_error(
+                    layer.id, layer.plugin->id(),
+                    "params are not parsed (require_plugin_params)"));
             }
             continue;  // P0: do not substitute default_params()
         }
@@ -157,6 +188,20 @@ inline core::Result<void> validate_plugin_params_impl(
         }
     }
     return R::success();
+}
+
+// Seed mask `op` (§6.5): xor | add | mul only, matching the compiler check
+// (W4 detail::validate_seed_mask). Tag [G]: "seed_mask op:" is used instead of
+// "rule 5:" because rule 5 is exclusively the seed/seed_mask source
+// exclusivity. SeedMaskSpec stores `op` as a string (seed_resolver.hpp).
+inline core::Result<void> validate_seed_mask_op(std::string_view layer_id,
+                                                std::string_view op) {
+    if (op != "xor" && op != "add" && op != "mul") {
+        return core::Result<void>::failure(
+            "seed_mask op: layer '" + std::string(layer_id) +
+            "': op must be xor|add|mul, got '" + std::string(op) + "'");
+    }
+    return core::Result<void>::success();
 }
 
 inline core::Result<void> validate_plan_impl(const CompiledPlan& plan,
@@ -221,9 +266,11 @@ inline core::Result<void> validate_plan_impl(const CompiledPlan& plan,
                               std::string(stage_to_string(layer.stage)) + "'");
         }
 
-        // Rules 6-7: seed mask constraints on the resolved SeedSource.
+        // Rules 5/op, 6-7: seed mask constraints on the resolved SeedSource.
         if (layer.seed_source.kind == SeedSourceKind::Mask) {
             const SeedMaskSpec& sm = layer.seed_source.mask;
+            const auto op_check = validate_seed_mask_op(layer.id, sm.op);
+            if (!op_check.ok()) return R::failure(op_check.error());
             if (sm.type == SeedMaskType::ChunkCoord &&
                 layer.stage == core::Stage::Bake) {
                 return R::failure(
@@ -247,6 +294,8 @@ inline core::Result<void> validate_plan_impl(const CompiledPlan& plan,
     }
 
     // Rule 9: domain_warp capability (via injected type -> plugin resolver).
+    // [G] Skipped when ctx.warp_plugin is empty (default ctx); caller must pass
+    // ctx.warp_plugin to enforce it. Compile (W4) always enforces rule 9.
     if (ctx.warp_plugin) {
         for (const auto& warp : plan.warps) {
             const NoisePlugin* plugin = ctx.warp_plugin(warp.type);
@@ -374,9 +423,11 @@ inline core::Result<void> validate_merged_impl(const MapConfig& cfg,
                               "': seed and seed_mask are mutually exclusive");
         }
 
-        // Rules 6-7: seed mask constraints.
+        // Rules 5/op, 6-7: seed mask constraints.
         if (ls.seed_mask.has_value()) {
             const SeedMaskSpec& sm = *ls.seed_mask;
+            const auto op_check = validate_seed_mask_op(ls.id, sm.op);
+            if (!op_check.ok()) return R::failure(op_check.error());
             if (sm.type == SeedMaskType::ChunkCoord &&
                 ls.stage == core::Stage::Bake) {
                 return R::failure(
@@ -437,8 +488,11 @@ inline core::Result<void> validate_merged_impl(const MapConfig& cfg,
 
 } // namespace detail
 
-// Structural validation of a CompiledPlan (rules 2, 3, 4-plan, 6, 7, 8, 9-if-
-// ctx.warp_plugin, 11-ids) + plugin.validate aggregation.
+// Structural validation of a CompiledPlan (rules 2, 3, 4-plan, 5/op, 6, 7, 8,
+// 9-if-ctx.warp_plugin, 11-ids) + plugin.validate aggregation.
+// [G] Rule 9 is skipped when ctx.warp_plugin is empty (default ctx); caller
+// must pass ctx.warp_plugin to evaluate it. Compile (W4) always enforces
+// rule 9.
 inline core::Result<void> validate_plan(const CompiledPlan& plan,
                                         const ValidationContext& ctx = {}) {
     return detail::validate_plan_impl(plan, ctx);
@@ -459,14 +513,26 @@ inline core::Result<void> validate_merged(const MapConfig& merged,
 
 // Merge a root MapConfig (W4 NoiseStackCompiler::merge, including extends
 // cycle detection -> rule 11) and validate the merged result.
+// [G] options.registry is not consumed here in P0: ctx.registry is nominal
+// (single instance()); real registry selection/injection is deferred to W12.
 inline core::Result<void> validate_config(const MapConfig& root,
                                           const CompileOptions& options = {},
                                           const ValidationContext& ctx = {}) {
     auto merged = NoiseStackCompiler::merge(root, options);
     if (!merged.ok()) {
         const std::string& error = merged.error();
-        if (error.find("extends") != std::string::npos) {
+        // Rule 11 is ONLY an extends cycle (W4 resolve_chain reports
+        // "extends cycle detected at '...'", including self-cycles, and
+        // propagates it verbatim). Other extends failures (empty path,
+        // missing resolver, depth limit, resolver error, parent version) are
+        // merge failures, not rule 11.
+        if (error.rfind("extends cycle detected at '", 0) == 0) {
             return core::Result<void>::failure("rule 11: " + error);
+        }
+        // Normalize duplicate noise type definitions from merge to rule 4 so
+        // the message matches validate_merged ("rule 4: duplicate ...").
+        if (error.rfind("duplicate noise type", 0) == 0) {
+            return core::Result<void>::failure("rule 4: " + error);
         }
         return core::Result<void>::failure("merge: " + error);
     }
