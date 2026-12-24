@@ -99,36 +99,51 @@ def vector_result_to_cli_climate(vector_result, *, field, params, seed=0, rng_al
         n_dom = graph.n_domains
 
         def _proj1(arr):
-            return proj(arr)
+            # Strict projection: wrong-length arrays are not silently resized/truncated.
+            a = np.asarray(arr, dtype=np.float64).reshape(-1)
+            if a.size != int(n_dom):
+                return None
+            return a[idx].reshape(shape)
 
         def _proj12(arr):
-            a = np.asarray(arr)
-            if a.ndim != 2 or a.shape[1] != n_dom:
+            a = np.asarray(arr, dtype=np.float64)
+            # Monthly convention is (12, n_dom); accept (n_dom, 12) for robustness but
+            # only when unambiguous, and never silently resize/drop by truncation.
+            if a.ndim != 2:
                 return None
-            out = np.stack([proj(a[m]) for m in range(a.shape[0])], axis=0)
-            return out
+            if a.shape == (12, int(n_dom)):
+                src = a
+            elif a.shape == (int(n_dom), 12) and int(n_dom) != 12:
+                src = a.T
+            else:
+                return None
+            return np.stack([src[m][idx].reshape(shape) for m in range(src.shape[0])], axis=0)
 
-        ib: dict[str, Any] = {}
-        for key_src, key_dst in (
-            ("ice_fraction", "ice_fraction"),
-            ("ice_thickness_m", "ice_thickness_m"),
-            ("fast_ice_mask", "fast_ice_mask"),
-            ("ice_bridge_mask", "ice_bridge_mask"),
-            ("flow_mask_month", "flow_mask_month"),
-        ):
-            if key_src in sea_ice_src and sea_ice_src.get(key_src) is not None:
-                p = _proj12(sea_ice_src.get(key_src))
-                if p is not None:
-                    ib[key_dst] = p
-        for key_src, key_dst in (
-            ("ice_fraction_annual", "ice_fraction_annual"),
-            ("ice_thickness_annual", "ice_thickness_annual"),
-            ("ice_bridge_mask_annual", "ice_bridge_mask_annual"),
-            ("flow_mask_annual", "flow_mask_annual"),
-        ):
-            if key_src in sea_ice_src and sea_ice_src.get(key_src) is not None:
-                ib[key_dst] = _proj1(sea_ice_src.get(key_src))
-        if ib.get("ice_fraction_annual") is not None:
+        annual = _proj1(sea_ice_src.get("ice_fraction_annual"))
+        # Missing/invalid annual means no real ice block (do not fabricate/keep partial block).
+        if annual is not None:
+            ib: dict[str, Any] = {"ice_fraction_annual": annual}
+            for key_src, key_dst in (
+                ("ice_fraction", "ice_fraction"),
+                ("ice_thickness_m", "ice_thickness_m"),
+                ("fast_ice_mask", "fast_ice_mask"),
+                ("ice_bridge_mask", "ice_bridge_mask"),
+                ("flow_mask_month", "flow_mask_month"),
+            ):
+                if key_src in sea_ice_src and sea_ice_src.get(key_src) is not None:
+                    p = _proj12(sea_ice_src.get(key_src))
+                    # Invalid monthly shape is skipped (component only), annual remains authoritative.
+                    if p is not None:
+                        ib[key_dst] = p
+            for key_src, key_dst in (
+                ("ice_thickness_annual", "ice_thickness_annual"),
+                ("ice_bridge_mask_annual", "ice_bridge_mask_annual"),
+                ("flow_mask_annual", "flow_mask_annual"),
+            ):
+                if key_src in sea_ice_src and sea_ice_src.get(key_src) is not None:
+                    p1 = _proj1(sea_ice_src.get(key_src))
+                    if p1 is not None:
+                        ib[key_dst] = p1
             ice_block = ib
 
     climate = {

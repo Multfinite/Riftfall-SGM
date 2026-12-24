@@ -530,10 +530,14 @@ def run_pipeline_vector(seed: int = 0,
 
     # Stage 6b: sea-ice (V3b-5d hook) -- real domain sea-ice from SST proxy,
     # no new thermodynamics: wraps climate.ice.sea_ice_fields on domain graph.
+    # Normalization/provenance only (NOT physics): a missing, wrong-shape, or
+    # all-zero annual field is treated as NO real sea-ice so downstream consumers
+    # (vector_cli ice block, state_export, field_export) keep the honest
+    # temperature-proxy / ICE-unavailable path instead of a fake zero ice block.
     sea_ice_result = None
     sea_ice_diag: dict[str, Any] = {}
     try:
-        sea_ice_result = domain_ocean.sea_ice_fields_domains(
+        _sea_ice_raw = domain_ocean.sea_ice_fields_domains(
             graph,
             t_month=None,
             t_sfc=temp_dom,
@@ -541,17 +545,56 @@ def run_pipeline_vector(seed: int = 0,
             cfg=None,
             params=None,
         )
-        if isinstance(sea_ice_result, dict) and sea_ice_result.get("ice_fraction_annual") is not None:
-            _sia = np.asarray(sea_ice_result["ice_fraction_annual"], dtype=np.float64).reshape(-1)
-            sea_ice_diag = {
-                "enabled": True,
-                "n_domains": int(n),
-                "ice_fraction_annual_min": float(np.min(_sia)) if _sia.size else 0.0,
-                "ice_fraction_annual_max": float(np.max(_sia)) if _sia.size else 0.0,
-                "ice_fraction_annual_mean": float(np.mean(_sia)) if _sia.size else 0.0,
-            }
+        _sea_ice_candidate = _sea_ice_raw if isinstance(_sea_ice_raw, dict) else None
+        _sia_raw = None if _sea_ice_candidate is None else _sea_ice_candidate.get("ice_fraction_annual")
+        if _sia_raw is None:
+            sea_ice_diag = {"enabled": True, "fallback": "no_sea_ice", "n_domains": int(n), "note": "no ice_fraction_annual"}
+            sea_ice_result = None
         else:
-            sea_ice_diag = {"enabled": True, "n_domains": int(n), "note": "no ice_fraction_annual"}
+            _sia = np.asarray(_sia_raw, dtype=np.float64).reshape(-1)
+            if _sia.size != int(n):
+                sea_ice_diag = {
+                    "enabled": True,
+                    "fallback": "no_sea_ice",
+                    "n_domains": int(n),
+                    "note": "ice_fraction_annual_shape_mismatch",
+                    "ice_fraction_annual_size": int(_sia.size),
+                }
+                sea_ice_result = None
+            else:
+                _water_mask = np.asarray(is_water, dtype=bool).reshape(-1)
+                _check = _sia[_water_mask] if _water_mask.size == _sia.size and bool(np.any(_water_mask)) else _sia
+                _all_zero = bool(np.all(np.isfinite(_check)) and float(np.max(np.abs(_check))) <= 1e-9)
+                _non_finite = not bool(np.all(np.isfinite(_sia)))
+                if _non_finite:
+                    sea_ice_diag = {
+                        "enabled": True,
+                        "fallback": "no_sea_ice",
+                        "n_domains": int(n),
+                        "note": "ice_fraction_annual_non_finite",
+                    }
+                    sea_ice_result = None
+                elif _all_zero:
+                    # Zero/missing real ice is normalized to no-ice (availability/provenance),
+                    # not to a zero-filled "real" ice block. Consumers then use proxy/unavailable.
+                    sea_ice_diag = {
+                        "enabled": True,
+                        "fallback": "all_zero",
+                        "n_domains": int(n),
+                        "ice_fraction_annual_min": float(np.min(_sia)) if _sia.size else 0.0,
+                        "ice_fraction_annual_max": float(np.max(_sia)) if _sia.size else 0.0,
+                        "ice_fraction_annual_mean": float(np.mean(_sia)) if _sia.size else 0.0,
+                    }
+                    sea_ice_result = None
+                else:
+                    sea_ice_result = _sea_ice_candidate
+                    sea_ice_diag = {
+                        "enabled": True,
+                        "n_domains": int(n),
+                        "ice_fraction_annual_min": float(np.min(_sia)) if _sia.size else 0.0,
+                        "ice_fraction_annual_max": float(np.max(_sia)) if _sia.size else 0.0,
+                        "ice_fraction_annual_mean": float(np.mean(_sia)) if _sia.size else 0.0,
+                    }
     except Exception as e:
         sea_ice_diag = {"error": f"{type(e).__name__}: {e}", "fallback": "no_sea_ice"}
         sea_ice_result = None

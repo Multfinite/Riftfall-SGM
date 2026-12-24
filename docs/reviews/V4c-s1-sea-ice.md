@@ -58,3 +58,29 @@
 ## 6. Deferred / решение владельца
 
 Новая термодинамика не добавлялась. `climate/ice.py` и `climate/ocean.py` не менялись. Если потребуется месячный океан, учитывающий `flow_mask_month`/`ice_fraction_month` (сейчас ocean считается один раз), это отдельная физическая фича (см. V06 M3) — решение владельца. Внешний мод Riftfall-Topology-Planet и Java не правились. Коммит не выполнялся.
+
+## V4c-s1-R1 review (независимая проверка f836583)
+
+Verdict: **доработать** (fail).
+
+### Blockers
+
+| Место | Дефект | Основание | Что исправить |
+| --- | --- | --- | --- |
+| tools/planet-gen/planetgen/vector_regions/vector_pipeline.py:544-552 (vector_cli.py:98-132; state_export.py:805-816; field_export.py:1021-1030) | В малом прогоне без холодных доменов (SST > freeze_temp_c = -1.9 °C) hook выдаёт `ice_fraction_annual` из нулей; код всё равно сохраняет sea_ice_result, строит zero ice block и выставляет proxy=false | Тестовый прогон (seed=42, h/w из test_vector_pipeline): temp min/max ≈ -0.019/-0.0149 °C, все домены тёплые → `ice_fraction_annual` все нули (shape (n,)); vector_result_to_cli_climate строит zero-блок (`climate["ice"]` ≠ None); state_export с этим блоком даёт `cryosphere.sea_ice_fraction` zeros с `proxy=False`, baseline без ice — `proxy=True` (проверено: A: proxy False, all zero; B: proxy True); field_export помечает ice-поля available | Treat missing annual or all-zero `ice_fraction_annual` as no ice: sea_ice_result = None + diag fallback `no_sea_ice` (vector_pipeline.py:544-552), `climate["ice"] = None` (vector_cli.py:98-132); state_export остаётся на temperature proxy (proxy=True), field_export ice unavailable. |
+
+### Minors
+
+| Место | Дефект | Основание | Что исправить |
+| --- | --- | --- | --- |
+| tools/planet-gen/planetgen/vector_pipeline.py:544-552 | Отсутствует shape-валидация `ice_fraction_annual` (size != n) | при mismatch diag reports enabled with stats of wrong-size array; fields.sea_ice_fraction молча zeros (vector_pipeline.py:791-796) | проверять size == n; иначе честный error/fallback |
+| tools/planet-gen/planetgen/vector_pipeline.py:553-554 | При dict без ice_fraction_annual sea_ice_result не сбрасывается в None | требование: при отсутствии annual — sea_ice=None, fallback no_sea_ice | sea_ice_result = None + diag fallback |
+| tools/planet-gen/planetgen/vector_cli.py:101-102 | `_proj1` молча resize-ит массивы не длиной n_dom (через proj, vector_cli.py:36-44) | искажение без ошибки | проверять длину arr == n_dom |
+| tools/planet-gen/planetgen/vector_cli.py:104-109 | `_proj12` молча отбрасывает monthly-массивы с неверной формой (returns None) | частичная проекция без сигнала | проверять форму (12, n_dom), иначе error |
+
+### Verified
+- Stage 6b реально вызывает domain_ocean.sea_ice_fields_domains (vector_pipeline.py:536-543) → обёртка над climate.ice.sea_ice_fields (domain_ocean.py:578-589, ice.py:326-412); новых термодинамик нет.
+- Холодный сценарий (один water-домен при SST=-5.0 °C, freeze_temp_c=-1.9): ice_fraction_annual max 0.964, thickness 1.797 m; через vector_cli ice block: ice_fraction ∈ [0,1], thickness ≥ 0, masks ∈ {0,1}, monthly (12,ny,nx), annual (ny,nx); climate["climate"]["ice"] совпадает с climate["ice"].
+- Дефолтный прогон: все SST > -1.9 → ice все нули (физически верно), но код всё равно строит zero ice block и state_export показывает proxy=False (вместо baseline proxy=True) — это и есть blocker.
+- Дифф ограничен: только vector_regions/vector_pipeline.py (Stage 6b), vector_regions/vector_cli.py (проекция + climate ice block), tests/test_vector_pipeline.py (stage set +sea_ice), отчёт. domain_ocean.py, climate/ice.py, climate/ocean.py, state_export.py, field_export.py не менялись.
+- Тесты (foreground, W:\Python\Python311, PYTHONIOENCODING=utf-8): tests/test_vector_pipeline.py (4) RC=0; tests/test_state_export_ice.py — все ok; tests/test_field_export_ice.py — все passed; tests/test_vector_climate_export.py — ALL VEC-V3b-4 TESTS OK; tools/world-sim tests/test_plan_export_contract.py, test_map_l1_l3.py, test_real_climate_gen_to_sim_e2e.py — rc=0.
