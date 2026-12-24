@@ -116,3 +116,26 @@ Evidence file:line:
   scope (physics change); tracked as known gap (b).
 - ice_bridge_mask / flow_mask consumption by mod is future (mod ignores them today).
 - Visualization/wind-grid consumers untouched.
+
+## V4c-b2b-R1 review (независимая проверка 354a05a)
+
+Verdict: **pass**.
+
+Required line (для pass):
+`V4c-b2b plan export contract ACCEPTED (real vector sea-ice wiring and b2c writer retirement remain).`
+
+### Проверено
+
+- Контракт мода (read-only): `PlanSource.java:72-95` читает `elevation_m`/`ocean_mask`/`river_mask` через `grid()`/`mask()` (16x16, mask: >0.5), `surface_class`/`koppen`/`biome_id` через `surfaceGrid` (~144-190; отсутствие ключа или null-строка -> -1 без throw); `sea_ice_fraction` (flat) absent/JsonNull -> ice=null (~89-90); `SgmChunkGenerator.java:141-146` ставит SEA_ICE только ice>0.5 && вода. `git -C ../Riftfall-Topology-Planet status --porcelain` — пусто (мод не редактирован).
+- node->cell: `cell_grid_shape` priority (state.grid nx/ny -> cell-поля ocean_mask/land_mask/river_mask/koppen/biome_id -> shape elevation); `_elev_cell_grid` для (ny+1,nx+1) усредняет 4 угла (проверено: node 2x2 -> среднее 4 углов = 4.0; без state.grid, ocean_mask 4x6 -> cell (4,6)); (ny,nx) используется как есть; иначе numeric fallback.
+- Shape-валидация temp/ocean/river/ice/bridge/flow: несовпавшие формы отбрасываются (temp/ice/bridge -> None; ocean -> fallback по elev<0 в `import_state_to_l1`, по height<0 в `build_chunk_plan`); отсутствие/несовпадение полей не бросает исключений (проверено минимальный state без ocean/temp/ice/koppen).
+- Sea-ice proxy честен: `state_export.py:801-824,928` помечает `proxy: true` для температурной прокси; `map_import` распространяет только shape-валидный `initial.cryosphere.sea_ice_fraction` в плоский `fields.sea_ice_fraction`; иначе `sea_ice_fraction: null` (mod -> ice=null). Вектор ice отсутствует (`vector_cli.py:127` `"ice": None`) — не новая фабрикация.
+- Эмиссия: `elevation_m`/`ocean_mask`/`river_mask` всегда 16x16; `surface_class`/`koppen`/`biome_id` int 16x16 (koppen/biome -1 заполняет мод); `sea_ice_fraction` 16x16 float без null или null; extras (`surface_temp_c`, `ice_bridge_mask`, `flow_mask`, `sampling`) игнорируются модом (PlanSource.read их не читает).
+- Фикстура test_map_l1_l3 (sea_ice/bridge/flow 2x3 -> 4x6) соответствует state 4x6; ice/bridge/flow теперь распространяются (раньше shape mismatch -> None).
+- Тесты rc=0: `tests/test_plan_export_contract.py`, `tests/test_map_l1_l3.py`, `tests/test_real_climate_gen_to_sim_e2e.py`, `tests/test_cli_gen_to_sim_smoke.py`.
+
+### Миноры
+
+1. Авто-тест node-grid (ny+1) -> (ny,nx) усреднения отсутствует (синтетика тестов cell-grid); проверено вручную.
+2. Wrong-shaped elevation молча заменяется сеткой из default (0.0) через numeric fallback (не ошибка).
+3. Wrong-shaped ocean молча отбрасывается, ocean = elev<0 (fallback), т.е. реальные данные не теряются, но не восстанавливаются.
