@@ -93,6 +93,17 @@ _REGISTRY: tuple[tuple[str, str, str, str], ...] = (
     ("lithosphere.passive_margin",              "polygon", "feat:passive_margin",              "features"),
     ("lithosphere.basin_id",                     "polygon", "feat:basin",                       "basin"),
     ("lithosphere.craton_province_id",            "polygon", "feat:craton_province_id",           "features"),
+    # Намеренное расхождение fieldId/recordId (НЕ дефект, не править молча):
+    # fieldId = lithosphere.fault_mask — входная маска offline ETL, переименована
+    # из lithosphere.fault_id (коммит 19e08b5), чтобы spread features в
+    # state_export.build_geology_scaffold не затирал каноническое поле
+    # lithosphere.fault_id с cache="derived-regenerable" и
+    # derivedFrom="lithosphere.vector_features" (state_export.py:1148-1151).
+    # recordId = feat:fault_id — идентичность векторной записи Fault привязана к
+    # каноническому fault-полю state: litoform "Fault" target =
+    # ("static", "lithosphere.fault_id") (litoform_maps.py:71), и общий
+    # recordId feat:<short> используется для дедупа ETL vs proxy в state_export.py.
+    # Маска — лишь источник геометрии; идентичность — fault_id, а не mask.
     ("lithosphere.fault_mask",                    "line",    "feat:fault_id",                    "features"),
     ("lithosphere.coastline",                     "line",    "feat:coastline",                   "features"),
     ("lithosphere.isochron",                      "line",    "feat:isochron",                    "features"),

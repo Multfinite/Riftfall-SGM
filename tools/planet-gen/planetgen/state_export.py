@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
 from pathlib import Path
 from typing import Any
@@ -8,6 +9,7 @@ from typing import Any
 import numpy as np
 
 SCHEMA = "planet.state/1"
+_LOG = logging.getLogger(__name__)
 
 # ── каркас геополей (W1-G1V1) ────────────────────────────────────────────────
 # Источники: docs/contracts/geology-data-contract.md v0.2.0 [А],
@@ -1033,7 +1035,9 @@ def build_geology_scaffold(*, ny: int, nx: int, water: Any = None,
     # motion-дуги (ridge/rift/subduction/suture/transform/fracture) и typed_geoms
     # остаются на Эйлеровом пути vector_records_from_features /
     # derive_boundaries_from_outlines и через intraplate ETL НЕ проходят. Сбой
-    # векторизации не ломает растровый генератор.
+    # векторизации не ломает растровый генератор, НО логируется с контекстом
+    # источника (не молча проглатывается: иначе state выглядит зелёным без
+    # векторных записей).
     outline_records: list = []
     feature_records: list = []
     try:
@@ -1054,7 +1058,11 @@ def build_geology_scaffold(*, ny: int, nx: int, water: Any = None,
             basin_arr = np.asarray(basin_raw)
             if basin_arr.size and (basin_arr > 0).any():
                 basin_grid_in = (basin_arr > 0).astype(np.uint8).tolist()
-        except Exception:
+        except (TypeError, ValueError):
+            _LOG.warning(
+                "build_geology_scaffold: basin_id grid normalization failed "
+                "(ny=%d, nx=%d); skipping basin ETL input",
+                ny, nx, exc_info=True)
             basin_grid_in = None
 
         # C2a: offline ETL внутриплитных масок -> сохраняемые vector records.
@@ -1112,7 +1120,11 @@ def build_geology_scaffold(*, ny: int, nx: int, water: Any = None,
 
         proxy_kept = [r for r in proxy_records if not _duplicates_etl(r)]
         feature_records = etl_records + proxy_kept
-    except Exception:  # pragma: no cover - защитный контур
+    except Exception:  # защитный контур: векторный слой не роняет растровый генератор
+        _LOG.error(
+            "build_geology_scaffold: vector/ETL layer failed "
+            "(ny=%d, nx=%d); state continues with empty vector records",
+            ny, nx, exc_info=True)
         outline_records, feature_records = [], []
 
     return {
