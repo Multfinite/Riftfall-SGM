@@ -1,14 +1,24 @@
 #pragma once
 
-// REMAINDER (M1-B minimal scaffold):
+// REMAINDER (M1-B minimal scaffold, params aligned with spec v2.0 §6.2/§6.3):
 // This is a MINIMAL oriented Gabor-like kernel for the M1 end-to-end plugin
 // registration / stage-gating smoke path, NOT the production Gabor model from
-// spec v2.0. Missing on purpose (deferred to B2 verbatim spec section / M1-C YAML
+// spec v2.0. Missing on purpose (deferred to B2 verbatim spec section / C1 YAML
 // adapter): impulse-based Gabor convolution/impulse sampling, surface noise,
-// per-impulse phase/amplitude/width distributions, noise_stack.yaml parameter
-// schema and parameter validation rules. No geophysical accuracy is claimed.
-// The NoisePlugin ABI (id/allowedStages/evaluate/validate) is stable so the
-// kernel can be replaced without touching core or tests.
+// per-impulse phase/amplitude/width distributions, noise_stack.yaml parsing
+// (parse_params is an honest "requires yaml-cpp adapter" stub until C1/B1).
+// No geophysical accuracy is claimed.
+//
+// Parameter schema aligned with §6.3 `fold_gabor`:
+//   frequency: 0.02
+//   anisotropy: 2.5
+//   orientation: { source: connects_land, fallback: 0.0 }
+// Internal kernel constants sigma/phase ([G], not YAML keys) keep minimal
+// defaults so direct C++ construction and tests stay deterministic.
+//
+// The NoisePlugin ABI (id/parse_params/validate/evaluate/default_params/
+// allowed_stages) is stable so the kernel can be replaced without touching
+// core or tests.
 
 #include "riftfall/sgm/noise/noise_hash.hpp"
 #include "riftfall/sgm/noise/noise_plugin.hpp"
@@ -16,23 +26,18 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <string_view>
 
 namespace riftfall::sgm::noise {
 
-// Plugin-owned parameters with safe defaults for direct C++ use.
-// Output contract: evaluate() returns a finite float in [-1, 1].
-struct GaborParams : NoiseParams {
-    double frequency = 2.0;   // carrier cycles per coordinate unit (> 0)
-    double sigma = 0.5;       // Gaussian envelope stddev (> 0)
-    double aspect = 1.0;      // cross-orientation envelope stretch (> 0)
-    double phase = 0.0;       // explicit carrier phase offset in radians
-    // Passed as `source` to OrientationProvider::orientationAt(coord, source).
-    std::string orientationSource = "default";
-};
-
 namespace detail {
+
+inline constexpr double kGaborDefaultFrequency = 2.0;   // cycles / coordinate unit
+inline constexpr double kGaborDefaultAnisotropy = 1.0;  // isotropic envelope
+inline constexpr double kGaborDefaultSigma = 0.5;       // [G] envelope stddev
+inline constexpr double kGaborDefaultPhase = 0.0;       // [G] carrier phase offset
 
 inline std::uint64_t gaborMix64(std::uint64_t x) noexcept {
     x ^= x >> 30;
@@ -63,45 +68,129 @@ inline double gaborSeedPhase(std::uint64_t layerSeed) noexcept {
 
 } // namespace detail
 
+// §6.3 `orientation: { source: ..., fallback: ... }`.
+// `source` is passed verbatim to OrientationProvider::orientationAt().
+// `fallback` (radians) is used when the provider returns a non-finite value
+// (orientation source unavailable for this point).
+struct GaborOrientationSpec {
+    std::string source = "default";
+    double fallback = 0.0;
+};
+
+// Plugin-owned parameters with safe defaults for direct C++ use.
+// Output contract: evaluate() returns a finite float in [-1, 1].
+struct GaborParams : NoiseParams {
+    // §6.3 spec keys.
+    double frequency = detail::kGaborDefaultFrequency;  // > 0, finite
+    double anisotropy = detail::kGaborDefaultAnisotropy; // > 0, finite; envelope stretch across orientation
+    GaborOrientationSpec orientation{};
+    // [G] internal kernel constants (not YAML keys in §6.3); validated too.
+    double sigma = detail::kGaborDefaultSigma;  // envelope stddev > 0
+    double phase = detail::kGaborDefaultPhase;  // carrier phase offset (radians)
+};
+
 class GaborNoisePlugin final : public NoisePlugin {
 public:
     std::string_view id() const noexcept override { return "gabor"; }
-    // Bake-only: anisotropic orientation is resolved at bake time; runtime
-    // chunks consume the baked height field, not the Gabor kernel directly.
-    NoiseStage allowedStages() const noexcept override { return NoiseStage::Bake; }
 
-    float evaluate(const NoiseParams& params, const NoiseCoord& p,
-                   std::uint64_t layerSeed,
+    // Bake-only (§6.2 builtins): anisotropic orientation is resolved at bake
+    // time; runtime chunks consume the baked height field, not the Gabor kernel.
+    core::StageMask allowed_stages() const noexcept override {
+        return core::StageMask::BakeOnly;
+    }
+
+    // Honest stub until the yaml-cpp adapter (C1/B1) lands: no YAML API is
+    // guessed and yaml-cpp is not linked into the std-only noise core.
+    core::Result<ParamsPtr> parse_params(const YAML::Node&) const override {
+        return core::Result<ParamsPtr>::failure(
+            "parse_params requires yaml-cpp adapter (C1/B1)");
+    }
+
+    core::Result<void> validate(const Params& params) const override {
+        const auto* gp = dynamic_cast<const GaborParams*>(&params);
+        if (gp == nullptr) {
+            return core::Result<void>::failure(
+                "gabor: params type mismatch (expected GaborParams)");
+        }
+        if (!std::isfinite(gp->frequency) || !(gp->frequency > 0.0)) {
+            return core::Result<void>::failure(
+                "gabor: frequency must be finite and > 0");
+        }
+        if (!std::isfinite(gp->anisotropy) || !(gp->anisotropy > 0.0)) {
+            return core::Result<void>::failure(
+                "gabor: anisotropy must be finite and > 0");
+        }
+        if (!std::isfinite(gp->orientation.fallback)) {
+            return core::Result<void>::failure(
+                "gabor: orientation.fallback must be finite");
+        }
+        if (!std::isfinite(gp->sigma) || !(gp->sigma > 0.0)) {
+            return core::Result<void>::failure(
+                "gabor: sigma must be finite and > 0");
+        }
+        if (!std::isfinite(gp->phase)) {
+            return core::Result<void>::failure("gabor: phase must be finite");
+        }
+        return core::Result<void>::success();
+    }
+
+    ParamsPtr default_params() const override {
+        return std::make_unique<GaborParams>();
+    }
+
+    float evaluate(const Params& params, const core::CylCoord& p,
+                   std::uint64_t seed,
                    const OrientationProvider& orientation) const override {
         const auto* gp = dynamic_cast<const GaborParams*>(&params);
-        const double frequency = (gp && std::isfinite(gp->frequency) && gp->frequency > 0.0)
-                                     ? gp->frequency : 2.0;
-        const double sigma = (gp && std::isfinite(gp->sigma) && gp->sigma > 0.0)
-                                 ? gp->sigma : 0.5;
-        const double aspect = (gp && std::isfinite(gp->aspect) && gp->aspect > 0.0)
-                                  ? gp->aspect : 1.0;
-        const double phase = (gp && std::isfinite(gp->phase)) ? gp->phase : 0.0;
-        const std::string_view source = gp ? std::string_view(gp->orientationSource)
-                                           : std::string_view("default");
+        // Safe defaults when the caller passes base NoiseParams or a wrong
+        // subclass, or an out-of-range field value.
+        const double frequency =
+            (gp && std::isfinite(gp->frequency) && gp->frequency > 0.0)
+                ? gp->frequency
+                : detail::kGaborDefaultFrequency;
+        const double anisotropy =
+            (gp && std::isfinite(gp->anisotropy) && gp->anisotropy > 0.0)
+                ? gp->anisotropy
+                : detail::kGaborDefaultAnisotropy;
+        const double sigma =
+            (gp && std::isfinite(gp->sigma) && gp->sigma > 0.0)
+                ? gp->sigma
+                : detail::kGaborDefaultSigma;
+        const double phase = (gp && std::isfinite(gp->phase))
+                                 ? gp->phase
+                                 : detail::kGaborDefaultPhase;
+        const std::string_view source =
+            gp ? std::string_view(gp->orientation.source)
+               : std::string_view("default");
+        const double configuredFallback =
+            (gp && std::isfinite(gp->orientation.fallback))
+                ? gp->orientation.fallback
+                : 0.0;
 
         if (!std::isfinite(p.lon) || !std::isfinite(p.lat)) return 0.0f;
 
         // Orientation hook: a provider returning NaN/Inf (unavailable field or
-        // plate orientation) falls back to a deterministic layerSeed angle.
+        // plate orientation) falls back to the configured orientation.fallback;
+        // an invalid fallback degrades to a deterministic layerSeed angle.
         const double provided = orientation.orientationAt(p, source);
-        const double theta = std::isfinite(provided)
-                                 ? provided
-                                 : detail::gaborDefaultAngle(layerSeed);
+        double theta = provided;
+        if (!std::isfinite(theta)) theta = configuredFallback;
+        if (!std::isfinite(theta)) theta = detail::gaborDefaultAngle(seed);
+
         const double ca = std::cos(theta);
         const double sa = std::sin(theta);
         const double u = p.lon * ca + p.lat * sa;
         const double v = -p.lon * sa + p.lat * ca;
-        const double cross = v * aspect;
-        const double envelope = std::exp(-(u * u + cross * cross) / (2.0 * sigma * sigma));
+        // anisotropy > 1 stretches the envelope along the orientation axis.
+        const double cross = v * anisotropy;
+        const double envelope =
+            std::exp(-(u * u + cross * cross) / (2.0 * sigma * sigma));
         constexpr double kTwoPi = 6.28318530717958647692;
         const double carrier =
-            std::cos(kTwoPi * frequency * u + phase + detail::gaborSeedPhase(layerSeed));
-        return static_cast<float>(std::clamp(envelope * carrier, -1.0, 1.0));
+            std::cos(kTwoPi * frequency * u + phase + detail::gaborSeedPhase(seed));
+        const double value = envelope * carrier;
+        if (!std::isfinite(value)) return 0.0f;
+        return static_cast<float>(std::clamp(value, -1.0, 1.0));
     }
 };
 

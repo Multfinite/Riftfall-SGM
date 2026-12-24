@@ -3,7 +3,11 @@
 // Minimal std-only deterministic gradient (simplex-family) noise plugin for
 // the M1 noise stack smoke path. NOT the final production simplex algorithm:
 // M3/M4/M9 may replace the kernel with the canonical spec v2.0 implementation
-// without changing the NoisePlugin ABI (id/allowedStages/evaluate/validate).
+// without changing the NoisePlugin ABI (id/parse_params/validate/evaluate/
+// default_params/allowed_stages).
+//
+// Parameter schema (§6.3): frequency, octaves, lacunarity, gain.
+// parse_params is an honest "requires yaml-cpp adapter" stub until C1/B1.
 
 #include "riftfall/sgm/noise/noise_hash.hpp"
 #include "riftfall/sgm/noise/noise_plugin.hpp"
@@ -13,18 +17,19 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string_view>
 
 namespace riftfall::sgm::noise {
 
-// Parameters owned by this plugin. The YAML adapter (M1-C) constructs and
+// Parameters owned by this plugin. The YAML adapter (C1/B1) constructs and
 // populates this struct; defaults are valid for direct C++ use.
 // Output contract: evaluate() returns a finite float in [-1, 1].
 struct SimplexParams : NoiseParams {
     double frequency = 1.0;   // lattice cycles per coordinate unit (> 0)
     // evaluate(): octaves>0 -> std::min(octaves,8); octaves<=0 -> default 3.
     // frequency/lacunarity/gain invalid -> defaults as in code; output clamped to [-1,1].
-    int octaves = 3;          // FBM layers, clamped to [1, 8]
+    int octaves = 3;          // FBM layers, clamped to [1, 8] in evaluate
     double lacunarity = 2.0;  // per-octave frequency multiplier (> 1)
     double gain = 0.5;        // per-octave amplitude multiplier (0 < gain < 1)
 };
@@ -115,21 +120,63 @@ inline double simplexGradient3D(double x, double y, double z, std::uint64_t laye
 class SimplexNoisePlugin final : public NoisePlugin {
 public:
     std::string_view id() const noexcept override { return "simplex"; }
-    NoiseStage allowedStages() const noexcept override { return NoiseStage::Both; }
 
-    // `layerSeed` is the value computed by SeedResolver; orientation is unused
+    core::StageMask allowed_stages() const noexcept override {
+        return core::StageMask::Both;
+    }
+
+    // Honest stub until the yaml-cpp adapter (C1/B1) lands.
+    core::Result<ParamsPtr> parse_params(const YAML::Node&) const override {
+        return core::Result<ParamsPtr>::failure(
+            "parse_params requires yaml-cpp adapter (C1/B1)");
+    }
+
+    core::Result<void> validate(const Params& params) const override {
+        const auto* sp = dynamic_cast<const SimplexParams*>(&params);
+        if (sp == nullptr) {
+            return core::Result<void>::failure(
+                "simplex: params type mismatch (expected SimplexParams)");
+        }
+        if (!std::isfinite(sp->frequency) || !(sp->frequency > 0.0)) {
+            return core::Result<void>::failure(
+                "simplex: frequency must be finite and > 0");
+        }
+        if (!(sp->octaves > 0)) {
+            return core::Result<void>::failure("simplex: octaves must be > 0");
+        }
+        if (!std::isfinite(sp->lacunarity) || !(sp->lacunarity > 1.0)) {
+            return core::Result<void>::failure(
+                "simplex: lacunarity must be finite and > 1");
+        }
+        if (!std::isfinite(sp->gain) || !(sp->gain > 0.0) || !(sp->gain < 1.0)) {
+            return core::Result<void>::failure(
+                "simplex: gain must be finite and in (0, 1)");
+        }
+        return core::Result<void>::success();
+    }
+
+    ParamsPtr default_params() const override {
+        return std::make_unique<SimplexParams>();
+    }
+
+    // `seed` is the value computed by SeedResolver; orientation is unused
     // by this isotropic plugin but remains part of the fixed NoisePlugin ABI.
-    float evaluate(const NoiseParams& params, const NoiseCoord& p,
-                   std::uint64_t layerSeed,
+    float evaluate(const Params& params, const core::CylCoord& p,
+                   std::uint64_t seed,
                    const OrientationProvider& /*orientation*/) const override {
         const auto* sp = dynamic_cast<const SimplexParams*>(&params);
-        const double frequency = (sp && std::isfinite(sp->frequency) && sp->frequency > 0.0)
-                                     ? sp->frequency : 1.0;
+        // Safe defaults when the caller passes base NoiseParams or a wrong
+        // subclass, or an out-of-range field value.
+        const double frequency =
+            (sp && std::isfinite(sp->frequency) && sp->frequency > 0.0)
+                ? sp->frequency : 1.0;
         const int octaves = (sp && sp->octaves > 0) ? std::min(sp->octaves, 8) : 3;
-        const double lacunarity = (sp && std::isfinite(sp->lacunarity) && sp->lacunarity > 1.0)
-                                      ? sp->lacunarity : 2.0;
-        const double gain = (sp && std::isfinite(sp->gain) && sp->gain > 0.0 && sp->gain < 1.0)
-                                ? sp->gain : 0.5;
+        const double lacunarity =
+            (sp && std::isfinite(sp->lacunarity) && sp->lacunarity > 1.0)
+                ? sp->lacunarity : 2.0;
+        const double gain =
+            (sp && std::isfinite(sp->gain) && sp->gain > 0.0 && sp->gain < 1.0)
+                ? sp->gain : 0.5;
 
         double freq = frequency;
         double amp = 1.0;
@@ -137,13 +184,14 @@ public:
         double norm = 0.0;
         for (int o = 0; o < octaves; ++o) {
             sum += amp * detail::simplexGradient3D(p.lon * freq, p.lat * freq,
-                                                   p.z * freq, layerSeed,
+                                                   p.z * freq, seed,
                                                    static_cast<std::uint32_t>(o));
             norm += amp;
             freq *= lacunarity;
             amp *= gain;
         }
         const double value = norm > 0.0 ? (sum / norm) * 0.5 : 0.0;
+        if (!std::isfinite(value)) return 0.0f;
         return static_cast<float>(std::clamp(value, -1.0, 1.0));
     }
 };
