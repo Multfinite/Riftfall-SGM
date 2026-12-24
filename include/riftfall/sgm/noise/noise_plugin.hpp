@@ -122,19 +122,19 @@ inline NoisePluginRegistry& NoisePluginRegistry::instance() {
 // is single-threaded startup (see NoisePluginRegistry contract above).
 // Duplicate ids make registerPlugin() return a failure NoiseResult; the macro
 // ignores it (no throw, no abort, no UB), so repeated registration is harmless.
-#define RIFTFAUL_SGM_NOISE_CAT_IMPL(a, b) a##b
-#define RIFTFAUL_SGM_NOISE_CAT(a, b) RIFTFAUL_SGM_NOISE_CAT_IMPL(a, b)
-#define RIFTFAUL_SGM_NOISE_REGISTER_IMPL(PluginType, Counter)                        \
+#define RIFTFALL_SGM_NOISE_CAT_IMPL(a, b) a##b
+#define RIFTFALL_SGM_NOISE_CAT(a, b) RIFTFALL_SGM_NOISE_CAT_IMPL(a, b)
+#define RIFTFALL_SGM_NOISE_REGISTER_IMPL(PluginType, Counter)                        \
     namespace {                                                                     \
-    struct RIFTFAUL_SGM_NOISE_CAT(RiftfallNoiseRegistrar_, Counter) {                 \
-        RIFTFAUL_SGM_NOISE_CAT(RiftfallNoiseRegistrar_, Counter)() {                  \
+    struct RIFTFALL_SGM_NOISE_CAT(RiftfallNoiseRegistrar_, Counter) {                 \
+        RIFTFALL_SGM_NOISE_CAT(RiftfallNoiseRegistrar_, Counter)() {                  \
             (void)::riftfall::sgm::noise::NoisePluginRegistry::instance()             \
                 .registerPlugin(std::make_unique<PluginType>());                      \
         }                                                                           \
     };                                                                              \
-    [[maybe_unused]] RIFTFAUL_SGM_NOISE_CAT(RiftfallNoiseRegistrar_, Counter)         \
-        RIFTFAUL_SGM_NOISE_CAT(riftfall_noise_registrar_, Counter);                   \
+    [[maybe_unused]] RIFTFALL_SGM_NOISE_CAT(RiftfallNoiseRegistrar_, Counter)         \
+        RIFTFALL_SGM_NOISE_CAT(riftfall_noise_registrar_, Counter);                   \
     }
 
 #define REGISTER_NOISE_PLUGIN(PluginType) \
-    RIFTFAUL_SGM_NOISE_REGISTER_IMPL(PluginType, __COUNTER__)
+    RIFTFALL_SGM_NOISE_REGISTER_IMPL(PluginType, __COUNTER__)

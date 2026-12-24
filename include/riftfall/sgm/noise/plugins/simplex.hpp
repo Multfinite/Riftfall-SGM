@@ -22,6 +22,8 @@ namespace riftfall::sgm::noise {
 // Output contract: evaluate() returns a finite float in [-1, 1].
 struct SimplexParams : NoiseParams {
     double frequency = 1.0;   // lattice cycles per coordinate unit (> 0)
+    // evaluate(): octaves>0 -> std::min(octaves,8); octaves<=0 -> default 3.
+    // frequency/lacunarity/gain invalid -> defaults as in code; output clamped to [-1,1].
     int octaves = 3;          // FBM layers, clamped to [1, 8]
     double lacunarity = 2.0;  // per-octave frequency multiplier (> 1)
     double gain = 0.5;        // per-octave amplitude multiplier (0 < gain < 1)

@@ -3,8 +3,8 @@
 // REMAINDER (M1-B minimal scaffold):
 // This is a MINIMAL oriented Gabor-like kernel for the M1 end-to-end plugin
 // registration / stage-gating smoke path, NOT the production Gabor model from
-// spec v2.0. Missing on purpose (deferred to B2 verbatim spec § / M1-C YAML
-// adapter): impulse-based Gabor convolution/ansampling, surface noise,
+// spec v2.0. Missing on purpose (deferred to B2 verbatim spec section / M1-C YAML
+// adapter): impulse-based Gabor convolution/impulse sampling, surface noise,
 // per-impulse phase/amplitude/width distributions, noise_stack.yaml parameter
 // schema and parameter validation rules. No geophysical accuracy is claimed.
 // The NoisePlugin ABI (id/allowedStages/evaluate/validate) is stable so the
