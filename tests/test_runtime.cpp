@@ -1935,3 +1935,106 @@ TEST_CASE("full: NOISE_STACK_HASH gate applies identically (seed mismatch -> fai
     CHECK(contains(created.error(), "generator_seed"));
     CHECK(contains(created.error(), "B8"));
 }
+
+// ---------------------------------------------------------------------------
+// W18 integration fix [G]: sparse overlay accepts BOTH storage conventions
+// (delta-only: rec.elevation = rebuilt base; eroded-Tin: rec.elevation =
+// base + exact delta). The exact delta is added ONCE after stack.post.
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// Simulate a W13/W14/W15 eroded bake TIN: erosion mutates baseElevation to
+// base + delta at the sparse vertices, then the flow graph is rebuilt so that
+// FLOW_NODE <-> TIN alignment (Fix-R14) holds for the bake.
+void erodeSceneTin(Scene& s) {
+    for (std::size_t i = 0; i < s.tin.vertices.size(); ++i) {
+        if (s.delta[i] != 0.0f) s.tin.vertices[i].baseElevation += s.delta[i];
+    }
+    auto flowRes = tin_ns::buildFlowGraph(s.tin, s.seaLevel);
+    REQUIRE(flowRes.ok());
+    s.flow = std::move(flowRes.value());
+}
+
+}  // namespace
+
+TEST_CASE("sparse overlay: eroded-Tin convention (elevation = base + delta) roundtrip ok") {
+    Scene s = makeScene();
+    erodeSceneTin(s);
+    const VectorArena arena = makeArena(s, TinStorage::Sparse);
+    REQUIRE(arena.tinVertices.size() == 4);  // ids 5, 10, 20, 51
+
+    noise::CompiledPlan plan = compileScenePlan(s, s.runtimeFreq);
+    RebuildProbe probe;
+    auto created = runtime::RuntimeChunkGen::create(
+        arena, std::move(plan), makeEvalOptions(s.curl, &s.orient), {},
+        makeRebuildPolicy(probe));
+    REQUIRE(created.ok());
+    CHECK(probe.calls == 1);
+    CHECK(created.value().vertexCount() == kVertexCount);
+    auto generated = created.value().generate();
+    REQUIRE(generated.ok());
+    const runtime::ChunkResult& r = generated.value();
+    REQUIRE(r.vertices.size() == kVertexCount);
+
+    noise::CompiledPlan expectedPlan = compileScenePlan(s, s.runtimeFreq);
+    auto evRes = noise::NoiseStackEvaluator::create(
+        std::move(expectedPlan), makeEvalOptions(s.curl, &s.orient));
+    REQUIRE(evRes.ok());
+    auto rbfRes = runtime::SparseRBF::build(arena.erosionPoints);
+    REQUIRE(rbfRes.ok());
+
+    for (std::uint32_t i = 0; i < kVertexCount; ++i) {
+        const CylCoord p = s.tin.vertices[i].pos;
+        const float exp = expectedNoDelta(evRes.value(), rbfRes.value(), p) + s.delta[i];
+        CHECK(approxEq(r.vertices[i].height, exp, 1e-5));
+        CHECK(r.vertices[i].erosionDelta == s.delta[i]);
+        // The rebuilt base stays the reported base inside the chunk result.
+        CHECK(r.vertices[i].baseElevation ==
+              static_cast<float>(evRes.value().evaluate_bake(p)));
+    }
+    // Delta is applied exactly once at id 5 (+0.25), not twice.
+    const float noDelta5 =
+        expectedNoDelta(evRes.value(), rbfRes.value(), s.tin.vertices[5].pos);
+    CHECK(approxEq(r.vertices[5].height, noDelta5 + 0.25f, 1e-5));
+    CHECK_FALSE(approxEq(r.vertices[5].height, noDelta5 + 0.5f, 1e-3));
+}
+
+TEST_CASE("sparse overlay: elevation matching neither convention -> failure") {
+    Scene s = makeScene();
+    erodeSceneTin(s);
+    const VectorArena base = makeArena(s, TinStorage::Sparse);
+    REQUIRE(base.tinVertices.size() == 4);
+    REQUIRE(base.tinVertices[0].id == 5);
+    REQUIRE(base.tinVertices[3].id == 51);
+
+    // id 5: rec.elevation = base + 0.25 + 0.5 -> matches neither convention.
+    {
+        VectorArena arena = base;
+        arena.tinVertices[0].elevation += 0.5f;
+        REQUIRE(validateArenaInvariants(arena).ok());
+        noise::CompiledPlan plan = compileScenePlan(s, s.runtimeFreq);
+        RebuildProbe probe;
+        auto created = runtime::RuntimeChunkGen::create(
+            arena, std::move(plan), makeEvalOptions(s.curl, &s.orient), {},
+            makeRebuildPolicy(probe));
+        REQUIRE_FALSE(created.ok());
+        CHECK(contains(created.error(), "elevation"));
+        CHECK(contains(created.error(), "delta-only"));
+        CHECK(probe.calls == 1);
+    }
+    // id 51: rec.elevation = base - 0.125 - 0.5 -> matches neither convention.
+    {
+        VectorArena arena = base;
+        arena.tinVertices[3].elevation -= 0.5f;
+        REQUIRE(validateArenaInvariants(arena).ok());
+        noise::CompiledPlan plan = compileScenePlan(s, s.runtimeFreq);
+        RebuildProbe probe;
+        auto created = runtime::RuntimeChunkGen::create(
+            arena, std::move(plan), makeEvalOptions(s.curl, &s.orient), {},
+            makeRebuildPolicy(probe));
+        REQUIRE_FALSE(created.ok());
+        CHECK(contains(created.error(), "elevation"));
+        CHECK(probe.calls == 1);
+    }
+}

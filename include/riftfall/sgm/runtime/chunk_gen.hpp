@@ -78,12 +78,24 @@
 //          * id must be within the rebuilt TIN (validator bounds it by
 //            tin_vertex_total; the vertex-count check makes this exact);
 //          * record lon/lat must match the rebuilt vertex position (angular
-//            delta <= kTinOverlayPosTol, B5 seam-aware) and record.elevation
-//            must match the rebuilt vertex baseElevation
-//            (|diff| <= kTinOverlayElevTol, absorbs f32 rounding) — the
-//            exception is a modification of the SAME bake-time vertex, so a
-//            coordinate/elevation mismatch is a failure ("elevation/kind
-//            согласованы");
+//            delta <= kTinOverlayPosTol, B5 seam-aware). For the elevation two
+//            storage conventions are accepted [G] (W18 integration fix):
+//              - delta-only convention: record.elevation stores the analytic
+//                base height, so |rec.elevation - rebuilt.baseElevation| <=
+//                tol (record.erosionDelta carries the exact correction); OR
+//              - eroded-Tin convention: the bake TIN was mutated in place
+//                (W13/W14/W15 erosion: final height = base1 + delta), so
+//                record.elevation = base + exact delta and
+//                |rec.elevation - (rebuilt.baseElevation + rec.erosionDelta)|
+//                <= tol.
+//            In BOTH conventions the exact correction record.erosionDelta is
+//            added ONCE after stack.post in generate() (header [G] 5); it is
+//            never applied twice and the rebuilt baseElevation is kept as the
+//            vertex base (diagnostic). A record matching neither convention
+//            fails the create() ("elevation does not match"); the exception
+//            is still required to be a modification of the SAME bake-time
+//            vertex, so a coordinate/elevation mismatch is a failure
+//            ("elevation/kind согласованы");
 //          * vertex.kind := NodeKind(record.kind); the parallel per-vertex
 //            exact correction delta[id] := record.erosionDelta.
 //        Real adaptive curvature triangulation is M2/M3 remainder; in tests
@@ -476,14 +488,27 @@ public:
                         std::to_string(rec.id) +
                         " coordinates do not match the rebuilt TIN vertex (pos mismatch)");
                 }
-                // Elevation consistency [G] 4.
-                if (std::abs(rec.elevation - v.baseElevation) > kTinOverlayElevTol) {
+                // Elevation consistency [G] 4: accept BOTH the delta-only
+                // convention (record.elevation = rebuilt base) and the
+                // eroded-Tin convention (record.elevation = base + exact
+                // delta). The exact delta is still added ONCE after
+                // stack.post in generate(); it is never applied twice.
+                const double baseElev = static_cast<double>(v.baseElevation);
+                const double recElev = static_cast<double>(rec.elevation);
+                const double recDelta = static_cast<double>(rec.erosionDelta);
+                const double deltaOnlyDiff = std::abs(recElev - baseElev);
+                const double erodedDiff = std::abs(recElev - (baseElev + recDelta));
+                if (deltaOnlyDiff > static_cast<double>(kTinOverlayElevTol) &&
+                    erodedDiff > static_cast<double>(kTinOverlayElevTol)) {
                     return Res::failure(
                         "RuntimeChunkGen.create: sparse TIN_VERTEX id " +
                         std::to_string(rec.id) +
                         " elevation does not match the rebuilt TIN vertex (" +
-                        std::to_string(rec.elevation) + " vs " +
-                        std::to_string(v.baseElevation) + ")");
+                        std::to_string(rec.elevation) + " vs base " +
+                        std::to_string(v.baseElevation) + " + delta " +
+                        std::to_string(rec.erosionDelta) +
+                        "; |delta-only diff|=" + std::to_string(deltaOnlyDiff) +
+                        ", |eroded diff|=" + std::to_string(erodedDiff) + ")");
                 }
                 v.kind = static_cast<core::NodeKind>(rec.kind);
                 erosionDelta[static_cast<std::size_t>(rec.id)] = rec.erosionDelta;
