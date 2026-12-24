@@ -528,6 +528,34 @@ def run_pipeline_vector(seed: int = 0,
     except Exception as e:
         ocean_diag = {"error": f"{type(e).__name__}: {e}", "fallback": "no_ocean_transport"}
 
+    # Stage 6b: sea-ice (V3b-5d hook) -- real domain sea-ice from SST proxy,
+    # no new thermodynamics: wraps climate.ice.sea_ice_fields on domain graph.
+    sea_ice_result = None
+    sea_ice_diag: dict[str, Any] = {}
+    try:
+        sea_ice_result = domain_ocean.sea_ice_fields_domains(
+            graph,
+            t_month=None,
+            t_sfc=temp_dom,
+            is_water=is_water,
+            cfg=None,
+            params=None,
+        )
+        if isinstance(sea_ice_result, dict) and sea_ice_result.get("ice_fraction_annual") is not None:
+            _sia = np.asarray(sea_ice_result["ice_fraction_annual"], dtype=np.float64).reshape(-1)
+            sea_ice_diag = {
+                "enabled": True,
+                "n_domains": int(n),
+                "ice_fraction_annual_min": float(np.min(_sia)) if _sia.size else 0.0,
+                "ice_fraction_annual_max": float(np.max(_sia)) if _sia.size else 0.0,
+                "ice_fraction_annual_mean": float(np.mean(_sia)) if _sia.size else 0.0,
+            }
+        else:
+            sea_ice_diag = {"enabled": True, "n_domains": int(n), "note": "no ice_fraction_annual"}
+    except Exception as e:
+        sea_ice_diag = {"error": f"{type(e).__name__}: {e}", "fallback": "no_sea_ice"}
+        sea_ice_result = None
+
     # Stage 7: moisture
     moisture_result = {}
     moisture_diag = {}
@@ -708,6 +736,7 @@ def run_pipeline_vector(seed: int = 0,
         },
         "moisture": moisture_diag,
         "ocean": ocean_diag,
+        "sea_ice": sea_ice_diag,
         "wind": wind_diag,
         "export": export_diag,
         "notes": [
@@ -759,6 +788,12 @@ def run_pipeline_vector(seed: int = 0,
         "moisture": np.asarray(moisture_result.get("W", np.zeros(n)), dtype=np.float64).reshape(-1) if isinstance(moisture_result, dict) else np.zeros(n),
         "precip": precip_dom,
         "precipitation": precip_dom,
+        "sea_ice_fraction": (
+            np.asarray(sea_ice_result.get("ice_fraction_annual"), dtype=np.float64).reshape(-1)
+            if isinstance(sea_ice_result, dict) and sea_ice_result.get("ice_fraction_annual") is not None
+            and np.asarray(sea_ice_result.get("ice_fraction_annual")).reshape(-1).size == n
+            else np.zeros(n, dtype=np.float64)
+        ),
     }
 
     meta = {
@@ -782,12 +817,14 @@ def run_pipeline_vector(seed: int = 0,
         "meta": meta,
         # debug/inspection (additive, non-breaking)
         "graph": graph,
+        "sea_ice": sea_ice_result,
         "stages": {
             "aggregation": agg,
             "energy": energy_result,
             "energy_transport": energy_transport_result,
             "wind": wind_result,
             "ocean": ocean_result,
+            "sea_ice": sea_ice_result,
             "moisture": moisture_result,
             "water_transport": water_transport_result,
             "classify": class_result,

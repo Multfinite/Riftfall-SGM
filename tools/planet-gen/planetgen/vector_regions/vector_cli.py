@@ -6,6 +6,8 @@ CLI artifact/state/budget writers. No physics changes; NOT-COMPARABLE projection
 """
 from __future__ import annotations
 
+from typing import Any
+
 import numpy as np
 
 from .vector_pipeline import run_pipeline_vector
@@ -86,6 +88,49 @@ def vector_result_to_cli_climate(vector_result, *, field, params, seed=0, rng_al
         "config": vector_result.get("config"),
     }
 
+    # sea-ice block: project domain-level sea-ice fields (V3b-5d hook) onto grid.
+    sea_ice_src = vector_result.get("sea_ice")
+    if not isinstance(sea_ice_src, dict):
+        _stages = vector_result.get("stages")
+        if isinstance(_stages, dict):
+            sea_ice_src = _stages.get("sea_ice")
+    ice_block = None
+    if isinstance(sea_ice_src, dict) and sea_ice_src.get("ice_fraction_annual") is not None:
+        n_dom = graph.n_domains
+
+        def _proj1(arr):
+            return proj(arr)
+
+        def _proj12(arr):
+            a = np.asarray(arr)
+            if a.ndim != 2 or a.shape[1] != n_dom:
+                return None
+            out = np.stack([proj(a[m]) for m in range(a.shape[0])], axis=0)
+            return out
+
+        ib: dict[str, Any] = {}
+        for key_src, key_dst in (
+            ("ice_fraction", "ice_fraction"),
+            ("ice_thickness_m", "ice_thickness_m"),
+            ("fast_ice_mask", "fast_ice_mask"),
+            ("ice_bridge_mask", "ice_bridge_mask"),
+            ("flow_mask_month", "flow_mask_month"),
+        ):
+            if key_src in sea_ice_src and sea_ice_src.get(key_src) is not None:
+                p = _proj12(sea_ice_src.get(key_src))
+                if p is not None:
+                    ib[key_dst] = p
+        for key_src, key_dst in (
+            ("ice_fraction_annual", "ice_fraction_annual"),
+            ("ice_thickness_annual", "ice_thickness_annual"),
+            ("ice_bridge_mask_annual", "ice_bridge_mask_annual"),
+            ("flow_mask_annual", "flow_mask_annual"),
+        ):
+            if key_src in sea_ice_src and sea_ice_src.get(key_src) is not None:
+                ib[key_dst] = _proj1(sea_ice_src.get(key_src))
+        if ib.get("ice_fraction_annual") is not None:
+            ice_block = ib
+
     climate = {
         "version": 1,
         "mesh_mode": "vector",
@@ -99,6 +144,7 @@ def vector_result_to_cli_climate(vector_result, *, field, params, seed=0, rng_al
         "insolation": {"annual": np.zeros(shape), "monthly": np.zeros((12, ny, nx))},
         "temperature_c": temp,
         "orbit": {},
+        "ice": ice_block,
         "surface": {"t_sfc": temp, "t_month": t_month, "a_season": np.zeros(shape), "f_c": np.zeros(shape)},
         "wind": {"u": u, "v": v, "u_month": u_month, "v_month": v_month},
         "wind_month": (u_month, v_month),
@@ -124,7 +170,7 @@ def vector_result_to_cli_climate(vector_result, *, field, params, seed=0, rng_al
             "tidalLock": bool(getattr(params, "rotation_tidal_lock", False)),
             "retrograde": bool(getattr(params, "rotation_retrograde", False)),
         },
-        "climate": {"orbit": {}, "ice": None},
+        "climate": {"orbit": {}, "ice": ice_block},
         "vector": vector_result,
     }
     return climate

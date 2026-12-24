@@ -62,7 +62,7 @@ class TestVectorPipeline(unittest.TestCase):
             self.assertIn(key, r1)
 
         # stage keys present and stable
-        expected_stages = {"aggregation", "energy", "energy_transport", "wind", "ocean", "moisture", "water_transport", "classify"}
+        expected_stages = {"aggregation", "energy", "energy_transport", "wind", "ocean", "sea_ice", "moisture", "water_transport", "classify"}
         self.assertEqual(set(r1["stages"].keys()), expected_stages)
         self.assertEqual(set(r2["stages"].keys()), expected_stages)
 
