@@ -3,9 +3,13 @@
 
 #include "riftfall/sgm/noise/noise_hash.hpp"
 #include "riftfall/sgm/noise/noise_plugin.hpp"
+#include "riftfall/sgm/noise/plugins/gabor.hpp"
+#include "riftfall/sgm/noise/plugins/simplex.hpp"
 #include "riftfall/sgm/noise/seed_resolver.hpp"
 
+#include <cmath>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -74,6 +78,23 @@ public:
     NoiseResult validate(const NoiseParams&) const override {
         return NoiseResult::success();
     }
+};
+
+// Returns a fixed angle (including non-finite to exercise the fallback path)
+// and optionally records the `source` passed by an anisotropic plugin.
+class AngleOrientation : public OrientationProvider {
+public:
+    explicit AngleOrientation(double angle, std::string* seenSource = nullptr)
+        : angle_(angle), seenSource_(seenSource) {}
+
+    double orientationAt(const NoiseCoord&, std::string_view source) const override {
+        if (seenSource_ != nullptr) *seenSource_ = std::string(source);
+        return angle_;
+    }
+
+private:
+    double angle_;
+    std::string* seenSource_;
 };
 
 struct FakeMaskContext : MaskContext {
@@ -303,4 +324,108 @@ TEST_CASE("NoisePlugin validate default success and virtual overrides") {
     const NoiseResult overriddenOk = passing->validate(params);
     CHECK(overriddenOk.ok);
     CHECK(overriddenOk.error.empty());
+}
+
+TEST_CASE("builtin simplex/gabor plugins static registration and stages") {
+    auto& reg = NoisePluginRegistry::instance();
+
+    const auto* simplex = reg.find("simplex");
+    const auto* gabor = reg.find("gabor");
+    REQUIRE(simplex != nullptr);
+    REQUIRE(gabor != nullptr);
+    CHECK(simplex->allowedStages() == NoiseStage::Both);
+    CHECK(gabor->allowedStages() == NoiseStage::Bake);
+
+    // Minimal plugins rely on the inherited validate default (M1-A).
+    const NoiseParams params;
+    CHECK(simplex->validate(params).ok);
+    CHECK(gabor->validate(params).ok);
+
+    // Singleton-tolerant: exactly one occurrence of each id regardless of how
+    // many TUs included the headers and ran the static registrars.
+    int simplexCount = 0;
+    int gaborCount = 0;
+    for (const auto& id : reg.list()) {
+        if (id == "simplex") ++simplexCount;
+        if (id == "gabor") ++gaborCount;
+    }
+    CHECK(simplexCount == 1);
+    CHECK(gaborCount == 1);
+}
+
+TEST_CASE("simplex plugin evaluate is deterministic, seed/coord sensitive and bounded") {
+    const auto* plugin = NoisePluginRegistry::instance().find("simplex");
+    REQUIRE(plugin != nullptr);
+    FakeOrientation ori;
+    const SimplexParams params;
+    const NoiseCoord p{0.37, -0.21, 0.0};
+    const std::uint64_t seed = 0x5EEDULL;
+
+    const float a = plugin->evaluate(params, p, seed, ori);
+    const float b = plugin->evaluate(params, p, seed, ori);
+    CHECK(a == b);
+    CHECK(std::isfinite(a));
+    CHECK(a >= -1.0f);
+    CHECK(a <= 1.0f);
+
+    CHECK(plugin->evaluate(params, p, seed ^ 0x1234ULL, ori) != a);
+    CHECK(plugin->evaluate(params, NoiseCoord{0.81, -0.21, 0.0}, seed, ori) != a);
+    CHECK(plugin->evaluate(params, NoiseCoord{0.37, -0.21, 1.75}, seed, ori) != a);
+
+    // Base NoiseParams and non-finite coords take the safe default path.
+    const NoiseParams base;
+    CHECK(std::isfinite(plugin->evaluate(base, p, seed, ori)));
+    const float nanOut =
+        plugin->evaluate(params, NoiseCoord{std::numeric_limits<double>::quiet_NaN(), 0.0, 0.0},
+                         seed, ori);
+    CHECK(std::isfinite(nanOut));
+    CHECK(nanOut >= -1.0f);
+    CHECK(nanOut <= 1.0f);
+}
+
+TEST_CASE("gabor plugin evaluate uses orientation hook and fallback without crashing") {
+    const auto* plugin = NoisePluginRegistry::instance().find("gabor");
+    REQUIRE(plugin != nullptr);
+
+    GaborParams params;
+    params.frequency = 2.0;
+    params.sigma = 0.5;
+    params.aspect = 1.5;
+    params.orientationSource = "tectonic::plate_orientation";
+    const NoiseCoord p{0.37, -0.21, 0.0};
+    const std::uint64_t seed = 0x5EEDULL;
+
+    std::string seenSource;
+    const AngleOrientation horizontal(0.0, &seenSource);
+    const float v0 = plugin->evaluate(params, p, seed, horizontal);
+    CHECK(seenSource == params.orientationSource);
+    CHECK(std::isfinite(v0));
+    CHECK(v0 >= -1.0f);
+    CHECK(v0 <= 1.0f);
+    CHECK(v0 == plugin->evaluate(params, p, seed, horizontal));
+
+    const AngleOrientation vertical(1.5707963267948966, &seenSource);
+    const float v90 = plugin->evaluate(params, p, seed, vertical);
+    CHECK(std::isfinite(v90));
+    CHECK(v90 != v0);  // orientation actually steers the kernel
+
+    // No orientation available (non-finite angle) -> deterministic fallback.
+    const AngleOrientation unavailable(std::numeric_limits<double>::quiet_NaN());
+    const float fallback = plugin->evaluate(params, p, seed, unavailable);
+    CHECK(std::isfinite(fallback));
+    CHECK(fallback >= -1.0f);
+    CHECK(fallback <= 1.0f);
+    CHECK(fallback == plugin->evaluate(params, p, seed, unavailable));
+
+    // Seed / coord sensitivity and base-params / non-finite coord safety.
+    CHECK(plugin->evaluate(params, p, seed ^ 0x99ULL, horizontal) != v0);
+    CHECK(plugin->evaluate(params, NoiseCoord{0.83, -0.21, 0.0}, seed, horizontal) != v0);
+    const NoiseParams base;
+    CHECK(std::isfinite(plugin->evaluate(base, p, seed, horizontal)));
+    const float nanOut =
+        plugin->evaluate(params, NoiseCoord{std::numeric_limits<double>::quiet_NaN(), 0.0, 0.0},
+                         seed, horizontal);
+    CHECK(std::isfinite(nanOut));
+    CHECK(nanOut >= -1.0f);
+    CHECK(nanOut <= 1.0f);
 }
