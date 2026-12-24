@@ -58,12 +58,26 @@ namespace fs = std::filesystem;
 fs::path gArgv0Dir;
 
 fs::path fixtureRoot() {
-    const fs::path file = fs::path(__FILE__);
     std::vector<fs::path> candidates;
     // (a) __FILE__-relative: tests/test_noise_stack_fixtures.cpp ->
     //     tests/fixtures/noise (normal layout), plus a nested-copy fallback.
-    candidates.push_back(file.parent_path() / "fixtures" / "noise");
-    candidates.push_back(file.parent_path().parent_path() / "tests" / "fixtures" / "noise");
+    // MSVC expands a UNC source path (\\server\share\...) in __FILE__ with a
+    // single leading backslash (\server\share\...), which std::filesystem
+    // treats as root-relative on the current drive. When the raw string starts
+    // with exactly one backslash (a POSIX path never does), also try the
+    // repaired UNC form with the restored leading backslash.
+    std::vector<fs::path> fileForms;
+    {
+        const std::string raw = __FILE__;
+        fileForms.push_back(fs::path(raw));
+        if (raw.size() > 1 && raw[0] == '\\' && raw[1] != '\\') {
+            fileForms.push_back(fs::path("\\" + raw));
+        }
+    }
+    for (const auto& file : fileForms) {
+        candidates.push_back(file.parent_path() / "fixtures" / "noise");
+        candidates.push_back(file.parent_path().parent_path() / "tests" / "fixtures" / "noise");
+    }
     // (b) walk upward from the current working directory (root launch,
     //     tests/, or a build/exe directory nested under the repo root).
     {

@@ -2296,13 +2296,13 @@ TEST_CASE("evaluator post-op non-finite result falls back to input; huge outputs
 TEST_CASE("evaluator finite double above FLT_MAX saturates to +-FLT_MAX") {
     const float maxF = std::numeric_limits<float>::max();
     // 1e30 * 1e10 = 1e40: a finite double that overflows float.
-    const float pos = evalPost(1e30, {makePost("scale", 1.0, pmap({{"factor", pnum(1e10)}}))});
-    const float neg = evalPost(-1e30, {makePost("scale", 1.0, pmap({{"factor", pnum(1e10)}}))});
+    const float pos = static_cast<float>(evalPost(1e30, {makePost("scale", 1.0, pmap({{"factor", pnum(1e10)}}))}));
+    const float neg = static_cast<float>(evalPost(-1e30, {makePost("scale", 1.0, pmap({{"factor", pnum(1e10)}}))}));
     CHECK(pos == maxF);
     CHECK(neg == -maxF);
 
     // A finite double inside float range is converted normally (not clamped).
-    const float inside = evalPost(1e30, {makePost("scale", 1.0, pmap({{"factor", pnum(1e8)}}))});
+    const float inside = static_cast<float>(evalPost(1e30, {makePost("scale", 1.0, pmap({{"factor", pnum(1e8)}}))}));
     CHECK(std::isfinite(inside));
     CHECK(inside == static_cast<float>(1e30 * 1e8));
     CHECK(inside < maxF);

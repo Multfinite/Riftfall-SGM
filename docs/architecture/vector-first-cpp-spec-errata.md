@@ -249,7 +249,7 @@ owner decisions Q1–Q4; реализация — `include/riftfall/sgm/**`, т�
 | 3 | W3-seam для `gabor`, `simplex`, `value`, `perlin`, `ridged_simplex`: периодизация по lon как у curl | PVU / W3-follow-up | OPEN; разрыв на seam остаётся |
 | 4 | C1/B1 YAML-адаптер (`yaml-cpp` в зависимостях, `parse_params` + `YAML::Node`) | owner / PVU | P1; заглушки и фикстуры-эталон готовы |
 | 5 | M10 chunk streaming/grid и M2/M3 адаптивная триангуляция (`TinRebuilder`) | PVU | remainder; W12 отдаёт полный macro-результат |
-| 6 | CMake/MSVC offline build M1-D2 (полный прогон CMake-пути на MSVC) | PVU / AVU | remainder: additive offline CMake-путь в W0 есть, прогон CMake/MSVC не выполнялся в этой волне |
+| 6 | CMake/MSVC offline build M1-D2 (offline CMake-путь на MSVC) | PVU / AVU | CLOSED (Fix-R13): MSVC 19.42.34436 (VS 2022 Community, NMake Makefiles, `-DRIFTFALL_BUILD_STAGE1=OFF -DRIFTFALL_BUILD_NOISE_OFFLINE=ON -DRIFTFALL_DEPS_DIR=E:/Sessions/service_sim_topology/deps`) — 12/12 suite собраны, flecs auto-detected (`flow_connects`, `bake_shm`, `runtime`); `ctest` 12/12 PASS. Full stage1 CMake path (contracts/FetchContent) не проверялся — вне P0/M1-D2 offline |
 
 ---
 
@@ -274,26 +274,43 @@ owner decisions Q1–Q4; реализация — `include/riftfall/sgm/**`, т�
   | `test_plate_voronoi` | 45 | 34486 |
   | `test_flow_connects` | 31 | 4262 |
   | `test_bake_shm` | 38 | 4623 |
-  | `test_runtime` | 33 | 6018 |
+  | `test_runtime` | 38 | 7208 |
 
-  Прирост относительно W12-базы: `noise_stack_fixtures` 18/808 → 19/939
+  Счётчики 12 сьютов сверены по фактическому выводу (WSL g++ 14.2.0 и MSVC
+  19.42.34436 offline CMake build — числа совпадают). Прирост относительно
+  W12-базы: `noise_stack_fixtures` 18/808 → 19/939
   (control-тест изоляции `new_ice_detail`, count/drift-инварианты, README),
   `tin_flow` 38/3920 → 39/3941 (тест TIN-Ponor с нормальным surface-next),
   `plate_voronoi` 45/33407 → 45/34486 (oracle kb ∈ [-2,2], m ∈ [-5,5], N=13/16/20/24),
-  `bake_shm` 37/4601 → 38/4623 (тест широтного допуска ±1e-12).
-  `noise_evaluator` 62/857 и `runtime` 33/6018 — счётчики без изменений после
-  rename `near` → `approxEq`.
+  `bake_shm` 37/4601 → 38/4623 (тест широтного допуска ±1e-12),
+  `runtime` 33/6018 → 38/7208 (W12 runtime ChunkGen suite).
+  `noise_evaluator` 62/857 — счётчики без изменений после rename `near` → `approxEq`.
 
 - **MSVC:** rename идентификаторов `near`/`far` в тестах (`test_noise_evaluator.cpp`,
   `test_noise_stack_fixtures.cpp`, `test_runtime.cpp`: `near` → `approxEq`;
   `test_plate_voronoi.cpp`: локальная `far` → `farPoint`) выполнен в
   cleanup-батче (R11), чтобы макросы `near`/`far` из `windows.h` (через
-  flecs/doctest/win headers) не ломали компиляцию. **Suite-level заявлен
-  W11/W12 executor'ом, независимо R11 не подтверждён** — в этой волне
-  MSVC-прогон не повторялся.
-- **CMake/MSVC offline build M1-D2:** в W0 (`6bb8970`) добавлен additive
-  offline CMake-путь (`RIFTFALL_BUILD_NOISE_OFFLINE`), но полный CMake/MSVC
-  прогон в этой волне не выполнялся — числится remainder (см. открытый вопрос 6).
+  flecs/doctest/win headers) не ломали компиляцию. Подтверждено реальным
+  прогоном Fix-R13 (см. M1-D2 ниже): все 12 сьютов компилируются и проходят
+  под MSVC 19.42.34436; в наших заголовках/тестах предупреждений нет (C4244
+  `double`→`float` в `test_noise_evaluator.cpp` закрыт явными
+  `static_cast<float>`; остаётся только third-party `flecs.h` C4127, не
+  трогался).
+- **CMake/MSVC offline build M1-D2 (Fix-R13):** offline CMake configure+build
+  выполнен под MSVC 19.42.34436 (VS 2022 Community, NMake Makefiles,
+  `-DRIFTFALL_BUILD_STAGE1=OFF -DRIFTFALL_BUILD_NOISE_OFFLINE=ON
+  -DRIFTFALL_DEPS_DIR=E:/Sessions/service_sim_topology/deps`, build dir
+  `Q:\Temp\riftfall-build-offline`, source — UNC
+  `\\workstation\e\...\Riftfall-SGM-clone`): 12/12 suite собраны, flecs
+  auto-detected (`flow_connects`, `bake_shm`, `runtime`), сборка exit 0;
+  `ctest --output-on-failure` — 12/12 Passed, exit 0 (счётчики — таблица выше).
+  В рамках Fix-R13 закрыт MSVC-специфичный дефект `fixtureRoot()` в
+  `tests/test_noise_stack_fixtures.cpp`: MSVC отдаёт UNC `__FILE__` с одним
+  ведущим `\` (`\workstation\e\...`), и `std::filesystem` трактует его как
+  root-relative; добавлена восстановленная UNC-форма кандидата (`\\workstation\e\...`)
+  с проверкой обоих вариантов (ветка только для строки, начинающейся с ровно
+  одного `\`, POSIX не затрагивается). Full stage1 CMake path
+  (contracts/FetchContent) не проверялся — вне P0/M1-D2 offline.
 - **Header standalone:** заголовки `bake/bake.hpp`, `bake/shm_layout.hpp`,
   `tin/flow_graph.hpp`, `runtime/chunk_gen.hpp` — header-only/std-only;
   компилируются отдельным TU без flecs-включений (проверено в данной чистке:
