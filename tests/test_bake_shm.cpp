@@ -1783,6 +1783,86 @@ TEST_CASE("bake rejects invalid flow graph fields and B3 violations") {
     }
 }
 
+TEST_CASE("FLOW_NODE/TIN alignment: size/id/pos/elevation mismatch fail, aligned and seam-wrap ok") {
+    const Scene s = makeScene();
+    AotBake base = makeBakeInput(s);
+
+    // Aligned flow graph (built from this TIN) bakes and validates cleanly.
+    {
+        auto r = bakeToArena(base);
+        REQUIRE(r.ok());
+        CHECK(validateArenaInvariants(r.value()).ok());
+    }
+    // Node count mismatch: one node missing.
+    {
+        AotBake in = base;
+        tin_ns::FlowGraph flow = s.flow;
+        flow.nodes.pop_back();
+        in.flow = &flow;
+        auto r = bakeToArena(in);
+        CHECK_FALSE(r.ok());
+        CHECK(contains(r.error(), "FLOW_NODE/TIN alignment"));
+        CHECK(contains(r.error(), "flow node count"));
+    }
+    // Node count mismatch: one extra node.
+    {
+        AotBake in = base;
+        tin_ns::FlowGraph flow = s.flow;
+        flow.nodes.push_back(flow.nodes.back());
+        flow.nodes.back().id = static_cast<std::uint32_t>(flow.nodes.size() - 1);
+        in.flow = &flow;
+        auto r = bakeToArena(in);
+        CHECK_FALSE(r.ok());
+        CHECK(contains(r.error(), "FLOW_NODE/TIN alignment"));
+    }
+    // id mismatch (id != index).
+    {
+        AotBake in = base;
+        tin_ns::FlowGraph flow = s.flow;
+        flow.nodes[3].id = 5;
+        in.flow = &flow;
+        auto r = bakeToArena(in);
+        CHECK_FALSE(r.ok());
+        CHECK(contains(r.error(), "FLOW_NODE 3"));
+        CHECK(contains(r.error(), "id == index"));
+    }
+    // Position mismatch: canonical lon but shifted by 0.5 rad.
+    {
+        AotBake in = base;
+        tin_ns::FlowGraph flow = s.flow;
+        flow.nodes[5].pos.lon = core::wrapLon(flow.nodes[5].pos.lon + 0.5);
+        in.flow = &flow;
+        auto r = bakeToArena(in);
+        CHECK_FALSE(r.ok());
+        CHECK(contains(r.error(), "FLOW_NODE 5"));
+        CHECK(contains(r.error(), "pos mismatch"));
+    }
+    // Elevation mismatch beyond the 1e-4f tolerance.
+    {
+        AotBake in = base;
+        tin_ns::FlowGraph flow = s.flow;
+        flow.nodes[7].elevation += 1e-2f;
+        in.flow = &flow;
+        auto r = bakeToArena(in);
+        CHECK_FALSE(r.ok());
+        CHECK(contains(r.error(), "FLOW_NODE 7"));
+        CHECK(contains(r.error(), "elevation mismatch"));
+    }
+    // Seam-aware tolerance: vertex 0 sits at lon 0; a node at lon 2*pi - 1e-10
+    // is only 1e-10 away across the wrap (<= 1e-9) and elevation within 1e-4f
+    // is accepted.
+    {
+        REQUIRE(s.tin.vertices[0].pos.lon == 0.0);
+        AotBake in = base;
+        tin_ns::FlowGraph flow = s.flow;
+        flow.nodes[0].pos.lon = core::kTwoPi - 1e-10;
+        flow.nodes[0].elevation = s.tin.vertices[0].baseElevation + 5e-5f;
+        in.flow = &flow;
+        auto r = bakeToArena(in);
+        CHECK(r.ok());
+    }
+}
+
 TEST_CASE("bake rejects invalid TIN, rivers and erosion points") {
     const Scene s = makeScene();
     AotBake base = makeBakeInput(s);

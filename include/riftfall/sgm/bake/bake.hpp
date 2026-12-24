@@ -67,6 +67,18 @@
 //    bakeToArena writes polylineOffset = polylineLen = 0 for every edge [G]
 //    (FlowEdge has no geometry); validateArenaInvariants accepts a non-zero
 //    edge polyline slice (len >= 2, B6) for future geometry.
+//    FLOW_NODE <-> TIN alignment (Fix-R14 [G]): bakeToArena requires
+//    flow.nodes.size() == tin.vertices.size() and, for every index i,
+//    nodes[i].id == i (checked in the FLOW_NODE loop), nodes[i].pos equal to
+//    tin.vertices[i].pos within kFlowNodePosTol = 1e-9 rad (seam-aware
+//    CylCoord::distanceTo, so a +-2*pi wrap at the 0/2pi seam is NOT a
+//    mismatch), and |nodes[i].elevation - tin.vertices[i].baseElevation| <=
+//    kFlowNodeElevTol = 1e-4 (f32 rounding tolerance; buildFlowGraph copies
+//    the value verbatim, so a real mismatch is 0). Any mismatch fails with
+//    the node index and the offending field. This closes the gap where a
+//    misaligned flow graph (different order/positions/heights than the TIN)
+//    would bake silently; callers must pass the FlowGraph built from the same
+//    TIN.
 //
 // 7. RIVER_REACH: input order; upstream/downstream must be < FLOW_NODE count;
 //    kind uses core::FlowEdgeKind codes 0 (Surface) / 1 (Subterranean) [G];
@@ -177,6 +189,12 @@ struct BakeOptions {
 namespace detail {
 
 inline constexpr double kLatEps = 1e-12;
+
+// FLOW_NODE <-> TIN alignment tolerances [G] (header [G] 6, Fix-R14):
+// position in radians (seam-aware cylindrical distance), elevation in the
+// TIN's float units (absorbs f32 rounding; buildFlowGraph copies verbatim).
+inline constexpr double kFlowNodePosTol = 1e-9;
+inline constexpr float kFlowNodeElevTol = 1e-4f;
 
 inline bool canonicalLon(double lon) {
     return std::isfinite(lon) && lon >= 0.0 && lon < core::kTwoPi;
@@ -790,6 +808,14 @@ inline core::Result<VectorArena> bakeToArena(const AotBake& in,
         static_cast<std::size_t>(std::numeric_limits<std::uint32_t>::max())) {
         return Res::failure("bakeToArena: too many flow nodes");
     }
+    // FLOW_NODE <-> TIN alignment (header [G] 6, Fix-R14): the flow graph must
+    // be built from this exact TIN (one node per vertex, index-aligned).
+    if (flow.nodes.size() != nVerts) {
+        return Res::failure(
+            "bakeToArena: FLOW_NODE/TIN alignment: flow node count " +
+            std::to_string(flow.nodes.size()) + " != tin vertex count " +
+            std::to_string(nVerts));
+    }
     if (in.tinStorage != TinStorage::Sparse && in.tinStorage != TinStorage::Full) {
         return Res::failure("bakeToArena: invalid tinStorage enum value");
     }
@@ -1002,6 +1028,26 @@ inline core::Result<VectorArena> bakeToArena(const AotBake& in,
             return Res::failure("bakeToArena: FLOW_NODE " + std::to_string(i) +
                                 " has unknown kind code " +
                                 std::to_string(static_cast<unsigned>(kind)));
+        }
+        // FLOW_NODE <-> TIN alignment (header [G] 6, Fix-R14): same index,
+        // seam-aware position match, elevation within f32 rounding tolerance.
+        const tin::TinVertex& tv = tin.vertices[i];
+        const double posDist = n.pos.distanceTo(tv.pos);
+        if (!(posDist <= detail::kFlowNodePosTol)) {
+            return Res::failure(
+                "bakeToArena: FLOW_NODE " + std::to_string(i) +
+                " pos mismatch vs TIN vertex " + std::to_string(i) +
+                ": seam-aware distance " + std::to_string(posDist) + " > " +
+                std::to_string(detail::kFlowNodePosTol));
+        }
+        const double elevDiff = std::abs(static_cast<double>(n.elevation) -
+                                         static_cast<double>(tv.baseElevation));
+        if (!(elevDiff <= static_cast<double>(detail::kFlowNodeElevTol))) {
+            return Res::failure(
+                "bakeToArena: FLOW_NODE " + std::to_string(i) +
+                " elevation mismatch vs TIN vertex " + std::to_string(i) +
+                ": |diff| " + std::to_string(elevDiff) + " > " +
+                std::to_string(static_cast<double>(detail::kFlowNodeElevTol)));
         }
         FlowNodeRecord rec;
         rec.id = n.id;

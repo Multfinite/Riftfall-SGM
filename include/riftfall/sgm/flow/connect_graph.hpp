@@ -95,11 +95,12 @@
 //    world().entity() before the first addEdge() auto-registers the
 //    ConnectEdge/ConnectFlow components and shifts later entity ids (probe on
 //    v4.0.4: addEdge-first id=557 vs early-query id=560). entity.id() != 0
-//    always holds for live entities. SHM/W11 note: spec SHM
+//    always holds for live entities. SHM/W11 note [G]: spec SHM
 //    FLOW_EDGE.connectEdgeId is u32 while owner override Q2 keeps connect_id
-//    u64 in FlowEdge. W11 decides: preferably store the u64 connect_id in SHM
-//    per Q2 (generation bits are valid entity identity), or map it to a
-//    compact stable ordinal at SHM export. No ordinal is introduced in W9.
+//    u64 in FlowEdge. RESOLVED in W11: SHM FLOW_EDGE stores connect_id u64
+//    verbatim (per Q2; generation bits are valid entity identity), see
+//    bake.hpp [G] 6 / shm_layout.hpp. No compact ordinal is introduced (not
+//    in W9, not in W11).
 //
 // 10. Entity arguments (kind/endpoints/length/flowDirection/setFlowDirection)
 //    are expected to be flecs entities belonging to THIS ConnectGraph's world

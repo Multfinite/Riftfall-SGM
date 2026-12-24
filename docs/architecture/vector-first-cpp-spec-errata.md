@@ -3,8 +3,9 @@
 **Статус:** сводный документ errata/decisions/open-questions для владельца, ПВУ и АВУ.
 **База:** `docs/architecture/vector-first-cpp-spec-v2.md` (spec v2.0, коммит `00d273d`) и
 owner decisions Q1–Q4; реализация — `include/riftfall/sgm/**`, тесты — `tests/test_*.cpp`,
-срезы W0–W12 на ветке `agent/l1-l3-work` (HEAD `ac3b3a9` + cleanup-батч без изменения
-поведения production-кода).
+срезы W0–W12 и fix-срезы Fix-R1…R14 на ветке `agent/l1-l3-work` (HEAD `8f13dd4`;
+Fix-R14 — правки в рабочем дереве поверх `8f13dd4`, не закоммичены на момент
+составления этого документа).
 
 Документ фиксирует:
 
@@ -12,9 +13,10 @@ owner decisions Q1–Q4; реализация — `include/riftfall/sgm/**`, т�
 2. spec errata — расхождения реализации с spec v2.0;
 3. `[G]`-решения — места, где spec оставляла свободу/неоднозначность и решение принято
    и задокументировано в шапках соответствующих заголовков;
-4. открытые вопросы к владельцу/ПВУ/АВУ;
-5. честный статус тестов и сборки;
-6. таблицу коммитов/срезов.
+4. **границу P0-среза vs полный M1–M10** (что явно ВНЕ P0 и запланировано W13+) — §2.1;
+5. открытые вопросы к владельцу/ПВУ/АВУ;
+6. честный статус тестов и сборки;
+7. таблицу коммитов/срезов.
 
 Все утверждения ниже сверены с шапками кода (`bake.hpp`, `shm_layout.hpp`,
 `chunk_gen.hpp`, `rbf.hpp`, `flow_graph.hpp`, `connect_flow.hpp`, `connect_graph.hpp`,
@@ -222,21 +224,65 @@ owner decisions Q1–Q4; реализация — `include/riftfall/sgm/**`, т�
     Адаптивная триангуляция по кривизне (M2/M3, `TinRebuilder`) — также
     remainder: в тестах rebuilder — детерминированный синтетический TIN W8.
 
-17. **C1/B1 YAML-адаптер отсутствует (P1).** `yaml-cpp`/`fkYAML` нет в
-    std-only зависимостях; `parse_params(const YAML::Node&)` в плагинах —
+17. **C1/B1 YAML-адаптер отсутствует (P1, вне P0 → W13+).** `yaml-cpp`/`fkYAML`
+    нет в std-only зависимостях; `parse_params(const YAML::Node&)` в плагинах —
     честные заглушки, возвращающие ошибку «requires yaml-cpp adapter»; реальный
-    адаптер не пишется в P0. Фикстуры `tests/fixtures/noise/*.yaml` — это
-    **данные/эталон** для будущего C1/B1; тесты их не парсят (только строковые
-    инварианты/drift-чек через `ifstream`), а семантические проверки идут на
-    точных C++-эквивалентах `MapConfig` (с учётом errata) через полный конвейер
-    W4/W5/W6. Когда появится C1/B1, адаптер обязан прочитать те же файлы и
-    прогнать те же проверки/эталоны паритета.
+    адаптер не пишется в P0. Фикстуры `tests/fixtures/noise/*.yaml`
+    (`base.yaml`, `europa.yaml` и др.) — это **данные/эталон** для будущего
+    C1/B1; тесты их не парсят (только строковые инварианты/drift-чек через
+    `ifstream`), а семантические проверки идут на точных C++-эквивалентах
+    `MapConfig` (AST, с учётом errata) через полный конвейер W4/W5/W6. Когда
+    появится C1/B1 (W13+), адаптер обязан прочитать те же файлы и прогнать те же
+    проверки/эталоны паритета. См. §2.1.
 
 18. **Широтный допуск `canonicalLat` `[G]`.** `bake.hpp` принимает широту в
     `[-π/2 − kLatEps, +π/2 + kLatEps]` с `kLatEps = 1e-12`: узкий допуск
     поглощает fp-округление на полюсах, входы за пределами `±(π/2 + 1e-12)`
     отвергаются (буквальный B5 применяется modulo этот eps; без silent wrap).
     Закрыто в cleanup-батче по R11 LOW.
+
+---
+
+## 2.1 P0 scope vs full M1–M10 (что ВНЕ P0-среза → W13+)
+
+Ниже — явный перечень того, что **НЕ входит** в P0-срез и запланировано на
+следующие волны W13+. P0 закрывает: M1 (AST/компилятор/валидатор/evaluator на
+C++-эквивалентах), M2-prep (синтетический цилиндрический TIN), M3/M4 на **уровне
+FlowGraph** (surface routing + breaching + CONNECTS mixed graph), M10-prep (SHM
+wire + runtime ChunkGen). Перечисленное ниже — remainder, а не дефект P0.
+
+- **Stage 5 RiverNetwork extraction — ВНЕ P0 (W13+).** Извлечение речной сети
+  (порог `A_crit`, порядки Strahler, полилинии, mixed-маршрут
+  Surface→Ponor→Sub→Spring→Surface) не реализовано. Критерий M3/M4 «речная сеть
+  извлечена» в P0 **НЕ закрыт**: `bakeToArena` (W11) принимает **синтетические**
+  `RiverReachInput` (upstream/downstream FLOW_NODE id, polyline на universal
+  cover, strahler, kind), которые фикстуры/тесты подают вручную; `RIVER_REACH`
+  в SHM пишется как есть.
+- **M5–M9 (Stage 6–10) — ВНЕ P0 (W13+).**
+  - M5 stream power (Stage 6);
+  - M6 thermal erosion (Stage 7);
+  - M7 particle hydraulic (Stage 8);
+  - M8 streamlines + meanders (Stage 9);
+  - M9 sedimentation (Stage 10).
+  В P0 есть только транспорт/хранение результата эрозии: `EROSION_POINT[]`
+  (RBF, W12), `TIN_VERTEX.erosionDelta` (W11 SHM bake) и секции
+  `RIVER_REACH`/`POLYLINE_POINT`; сами физические стадии не считаются.
+- **Adaptive TIN (Stage 2) — ВНЕ P0 (W13+).** Плотность триангуляции
+  пропорционально кривизне `h1_bake` не реализована. P0 использует синтетический
+  цилиндрический TIN (`tin_synthetic.hpp`, W8) и runtime `TinRebuilder` (W12,
+  M2/M3 remainder): в тестах rebuilder — детерминированный синтетический TIN W8.
+- **C1/B1 YAML-адаптер — ВНЕ P0 (W13+).** `yaml-cpp`/`fkYAML` нет в std-only
+  зависимостях. P0 компилирует C++ AST-эквиваленты `MapConfig`; файлы
+  `tests/fixtures/noise/base.yaml`, `europa.yaml` — эталон/данные, тесты их не
+  парсят как YAML (см. §2.17).
+- **gabor/simplex minimal kernels (M1-B smoke) — remainder; решает owner/PVU.**
+  `include/riftfall/sgm/noise/plugins/gabor.hpp` в шапке прямо заявляет «NOT
+  production Gabor model» (минимальное oriented Gabor-like ядро: нет
+  impulse-based Gabor convolution/impulse sampling, surface noise, per-impulse
+  phase/amplitude/width distributions); `simplex.hpp` — «NOT final production
+  simplex» (детерминированный std-only gradient noise). Это осознанные M1-B
+  smoke-ядра с точным `NoisePlugin` ABI; замена на канонические ядра spec v2.0 —
+  W13+. Открытый вопрос: принять текущие ядра для P0 или заменить (см. §3 п.8).
 
 ---
 
@@ -247,9 +293,11 @@ owner decisions Q1–Q4; реализация — `include/riftfall/sgm/**`, т�
 | 1 | B4 vs Stage 4 literal `accumulate`: квалифицировать B4 (functional routing, out-degree <= 1) или делить массу при ветвлении | owner / PVU | OPEN; W9 сохраняет буквальный accumulate, тесты наблюдают 9/8 и 11/8 для ветвления |
 | 2 | Хранение границ под warp: `polyline` unwarped + warp только query vs искривление границ `warp(p)` при записи/SHM (§246/§248) | owner / PVU / W11-W12 | OPEN (см. §2.12) |
 | 3 | W3-seam для `gabor`, `simplex`, `value`, `perlin`, `ridged_simplex`: периодизация по lon как у curl | PVU / W3-follow-up | OPEN; разрыв на seam остаётся |
-| 4 | C1/B1 YAML-адаптер (`yaml-cpp` в зависимостях, `parse_params` + `YAML::Node`) | owner / PVU | P1; заглушки и фикстуры-эталон готовы |
-| 5 | M10 chunk streaming/grid и M2/M3 адаптивная триангуляция (`TinRebuilder`) | PVU | remainder; W12 отдаёт полный macro-результат |
+| 4 | C1/B1 YAML-адаптер (`yaml-cpp` в зависимостях, `parse_params` + `YAML::Node`) | owner / PVU | P1, вне P0 → W13+; заглушки и фикстуры-эталон готовы |
+| 5 | M10 chunk streaming/grid и M2/M3 адаптивная триангуляция (`TinRebuilder`) | PVU | remainder W13+; W12 отдаёт полный macro-результат, адаптивный TIN использует синтетику |
 | 6 | CMake/MSVC offline build M1-D2 (offline CMake-путь на MSVC) | PVU / AVU | CLOSED (Fix-R13): MSVC 19.42.34436 (VS 2022 Community, NMake Makefiles, `-DRIFTFALL_BUILD_STAGE1=OFF -DRIFTFALL_BUILD_NOISE_OFFLINE=ON -DRIFTFALL_DEPS_DIR=E:/Sessions/service_sim_topology/deps`) — 12/12 suite собраны, flecs auto-detected (`flow_connects`, `bake_shm`, `runtime`); `ctest` 12/12 PASS. Full stage1 CMake path (contracts/FetchContent) не проверялся — вне P0/M1-D2 offline |
+| 7 | Подтвердить объём M3/M4: принять FlowGraph-level (surface routing + breaching + CONNECTS mixed graph + синтетические rivers в SHM) как закрытие M3/M4 в P0 или требовать Stage 5 RiverNetwork extraction (`A_crit`, Strahler, полилинии, mixed Surface→Ponor→Sub→Spring→Surface) уже в P0 | owner / PVU | OPEN; P0-код считает M3/M4 закрытым на FlowGraph-level, Stage 5 запланирован W13+ (см. §2.1) |
+| 8 | gabor/simplex минимальные ядра M1-B (шапки: «NOT production Gabor model» / «NOT final production simplex»): принять для P0 или заменить каноническими ядрами spec v2.0 | owner / PVU | OPEN; текущие ядра — M1-B smoke-путь с точным `NoisePlugin` ABI, замена W13+ (см. §2.1) |
 
 ---
 
@@ -258,8 +306,9 @@ owner decisions Q1–Q4; реализация — `include/riftfall/sgm/**`, т�
 - **WSL Debian, g++ 14.2.0**, флаги
   `-std=c++20 -O1 -Wall -Wextra -Wpedantic -Werror -I include -I <doctest>`
   (flecs — амальгама `flecs.c`/`flecs.h` для flecs-сьютов `flow_connects`,
-  `bake_shm`, `runtime`). После cleanup-батча (только комментарии/доки/тесты +
-  rename `near/far`, production-поведение не менялось) все 12 сьютов PASS:
+  `bake_shm`, `runtime`). После cleanup-батча и Fix-R12/Fix-R13 все 12 сьютов
+  PASS; счётчик `bake_shm` обновлён прогоном Fix-R14 (новая проверка
+  FLOW_NODE↔TIN alignment):
 
   | Сьют | test cases | assertions |
   |---|---|---|
@@ -273,7 +322,7 @@ owner decisions Q1–Q4; реализация — `include/riftfall/sgm/**`, т�
   | `test_tin_flow` | 39 | 3941 |
   | `test_plate_voronoi` | 45 | 34486 |
   | `test_flow_connects` | 31 | 4262 |
-  | `test_bake_shm` | 38 | 4623 |
+  | `test_bake_shm` | 39 | 4653 |
   | `test_runtime` | 38 | 7208 |
 
   Счётчики 12 сьютов сверены по фактическому выводу (WSL g++ 14.2.0 и MSVC
@@ -282,9 +331,14 @@ owner decisions Q1–Q4; реализация — `include/riftfall/sgm/**`, т�
   (control-тест изоляции `new_ice_detail`, count/drift-инварианты, README),
   `tin_flow` 38/3920 → 39/3941 (тест TIN-Ponor с нормальным surface-next),
   `plate_voronoi` 45/33407 → 45/34486 (oracle kb ∈ [-2,2], m ∈ [-5,5], N=13/16/20/24),
-  `bake_shm` 37/4601 → 38/4623 (тест широтного допуска ±1e-12),
+  `bake_shm` 37/4601 → 38/4623 (тест широтного допуска ±1e-12) → 39/4653 (Fix-R14:
+  test case FLOW_NODE/TIN alignment: size/id/pos/elevation mismatch + seam-wrap ok),
   `runtime` 33/6018 → 38/7208 (W12 runtime ChunkGen suite).
   `noise_evaluator` 62/857 — счётчики без изменений после rename `near` → `approxEq`.
+  Fix-R14 точечно перепроверен на WSL g++ 14.2.0 (-O1 -Wall -Wextra -Wpedantic
+  -Werror): `test_bake_shm` 39/4653 PASS, `test_runtime` 38/7208 PASS,
+  `test_flow_connects` 31/4262 PASS; `bake.hpp` компилируется standalone TU без
+  flecs (`-I include`, без `flecs.o`).
 
 - **MSVC:** rename идентификаторов `near`/`far` в тестах (`test_noise_evaluator.cpp`,
   `test_noise_stack_fixtures.cpp`, `test_runtime.cpp`: `near` → `approxEq`;
@@ -314,7 +368,8 @@ owner decisions Q1–Q4; реализация — `include/riftfall/sgm/**`, т�
 - **Header standalone:** заголовки `bake/bake.hpp`, `bake/shm_layout.hpp`,
   `tin/flow_graph.hpp`, `runtime/chunk_gen.hpp` — header-only/std-only;
   компилируются отдельным TU без flecs-включений (проверено в данной чистке:
-  `include` без `-Iflecs_distr` и без flecs.o).
+  `include` без `-Iflecs_distr` и без flecs.o; повторно подтверждено после
+  Fix-R14 для `bake/bake.hpp`).
 - **Cleanup-батч (non-blocking findings R6/R9/R10/R11):** без изменения
   production-поведения закрыты — R11 LOW широтный допуск (документирован `[G]` +
   тест), R9 P3-1/P3-4 cwd-robust `fixtureRoot` + custom `main(argv)` + опечатка
@@ -328,7 +383,8 @@ owner decisions Q1–Q4; реализация — `include/riftfall/sgm/**`, т�
 
 ## 5. Срезы/коммиты P0 (ветка `agent/l1-l3-work`)
 
-Актуальные хеши из `git log --oneline` (на момент HEAD `ac3b3a9`):
+Актуальные хеши из `git log --oneline` (HEAD `8f13dd4`; Fix-R14 — правки в
+рабочем дереве поверх `8f13dd4`, не закоммичены):
 
 | Срез | Коммит | Содержание |
 |---|---|---|
@@ -353,23 +409,38 @@ owner decisions Q1–Q4; реализация — `include/riftfall/sgm/**`, т�
 | Fix-R8 | `557eb0e` | `fix(plate): close blocking Delaunay multi-lift/multi-component bug + oracle sweeps (P0 Fix-R8)` |
 | W11 | `b6ea53a` | `feat(bake): W11 SHM bake 4.3 - SoA VectorArena, canonical LE wire, NOISE_STACK_HASH gate` |
 | W12 | `ac3b3a9` | `feat(runtime): W12 runtime ChunkGen - hash gate, sparse/full TIN, RBF + h composition, rivers/caves` |
-| P0 Cleanup | после `ac3b3a9` (рабочее дерево) | non-blocking findings R6 (F1/F4), R9 (P3-1..P3-4), R10 (O1/O2), R11 (LOW lat tol, near/far rename), этот документ; без изменения production-поведения |
+| P0 Cleanup | `6ba8377` | `docs/test: P0 cleanup - close R6/R9/R10/R11 non-blocking findings + spec-errata doc`; non-blocking findings R6 (F1/F4), R9 (P3-1..P3-4), R10 (O1/O2), R11 (LOW lat tol, near/far rename), этот документ; **без изменения production-поведения** (комментарии/доки/тесты + rename) |
+| Fix-R12 | `50d2249` | `fix(runtime): close Rev R12 findings - RBF eps guard, TinRebuilder validation, cached metadata (P0 Fix-R12)`; **меняет production/runtime-поведение** (RBF eps guard, TinRebuilder validation, cached metadata) |
+| Fix-R13 | `8f13dd4` | `test/docs: Fix-R13 - MSVC UNC __FILE__ fixtureRoot, C4244 casts, errata M1-D2 (ctest 12/12)` |
+| Fix-R14 | рабочее дерево поверх `8f13dd4` (не закоммичен) | закрытие findings aud-dept-p0: errata F1–F3 (P0 scope vs M1–M10 в §2.1, gabor/simplex remainder, HEAD/commit sync), F4 FLOW_NODE↔TIN alignment (`bake/bake.hpp` `[G]` 6 + `detail::kFlowNodePosTol=1e-9`/`kFlowNodeElevTol=1e-4f`, тесты в `test_bake_shm`), stale comment `connect_graph.hpp`; **меняет production-hardening** (bake проверяет alignment), для согласованных входов формат/результат не меняются |
 
 Примечания к таблице:
 
 - Отдельного коммита `Fix-R6` в истории нет: R6-замечания были non-blocking
-  (косметика/документация) и закрыты в P0 Cleanup вместе с R9–R11.
-- Таблица упорядочена по логическим срезам W0–W12; фактический линейный
-  `git log --oneline` (новые сверху) на HEAD `ac3b3a9`: W12, W11, Fix-R8, W7,
-  Fix-R7, W10, W9, Fix-R5, Fix-R4, W8, W6, Fix-R3, Fix-R2, W5, Fix-R1, W4, W3,
-  W2, W1, W0, spec `00d273d`.
+  (косметика/документация) и закрыты в P0 Cleanup (`6ba8377`) вместе с R9–R11.
+- Таблица упорядочена по логическим срезам W0–W12 + Fix-R1…R14; фактический
+  линейный `git log --oneline` (новые сверху) на HEAD `8f13dd4`: Fix-R13
+  (`8f13dd4`), Fix-R12 (`50d2249`), P0 Cleanup (`6ba8377`), W12 (`ac3b3a9`),
+  W11 (`b6ea53a`), Fix-R8 (`557eb0e`), W7 (`789fde5`), Fix-R7 (`0240baf`),
+  W10 (`60ff5c4`), W9 (`9ebd82f`), Fix-R5 (`41d9510`), Fix-R4 (`cb8ece2`),
+  W8 (`730e6f8`), W6 (`7d09839`), Fix-R3 (`f876a5a`), Fix-R2 (`dbe892d`),
+  W5 (`6503690`), Fix-R1 (`ae417a5`), W4 (`caa4ee9`), W3 (`48959de`),
+  W2 (`479a23e`), W1 (`45ac56c`), W0 (`6bb8970`), spec v2.0 (`00d273d`).
+  До `00d273d` есть до-P0 история (в таблицу не входит).
+- P0 Cleanup (`6ba8377`) не меняет production-поведение; Fix-R12 (`50d2249`)
+  меняет runtime-поведение; Fix-R13 (`8f13dd4`) — тесты/доки MSVC; Fix-R14 —
+  hardening `bakeToArena` (alignment) + доки/тесты.
+- Устаревшие формулировки «рабочее дерево» для Cleanup сняты: cleanup и
+  Fix-R12/R13 — реальные коммиты; в рабочем дереве поверх HEAD только Fix-R14
+  (in-place, без commit по регламенту Fix-R14).
 
 ---
 
 ## 6. Ссылки (источники истины в коде)
 
 - `include/riftfall/sgm/bake/bake.hpp` — `[G]` 1–12 (входы, Q2/Q4, B3/B5/B6/B7/
-  B8/B18, `kLatEps`, `verifyNoiseHash`).
+  B8/B18, `kLatEps`, `verifyNoiseHash`, FLOW_NODE↔TIN alignment: `kFlowNodePosTol`
+  = 1e-9 rad seam-aware, `kFlowNodeElevTol` = 1e-4f).
 - `include/riftfall/sgm/bake/shm_layout.hpp` — `[G]` 1–10 (wire `RFVSGMA2`, поля
   Q2, `tin_vertex_total`, `map_id`).
 - `include/riftfall/sgm/runtime/chunk_gen.hpp` — `[G]` 1–9 (gate, Q4 rebuild,
