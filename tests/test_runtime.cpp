@@ -743,11 +743,11 @@ TEST_CASE("rbf: overflow-safe weights — eps=1e-150 + extreme deltaZ finite/~de
         auto built = runtime::SparseRBF::build(pts, opt);
         REQUIRE(built.ok());
         const float atSample = built.value().evaluate(CylCoord{0.0, 0.0, 0.0});
-        const float far = built.value().evaluate(CylCoord{3.0, 1.0, 0.0});
+        const float farPoint = built.value().evaluate(CylCoord{3.0, 1.0, 0.0});
         CHECK(std::isfinite(atSample));
-        CHECK(std::isfinite(far));
+        CHECK(std::isfinite(farPoint));
         CHECK(atSample == doctest::Approx(static_cast<double>(deltaZ)).epsilon(1e-5));
-        CHECK(far == doctest::Approx(static_cast<double>(deltaZ)).epsilon(1e-5));
+        CHECK(farPoint == doctest::Approx(static_cast<double>(deltaZ)).epsilon(1e-5));
     }
 
     // Two extreme samples: near a sample the result is ~that sample's deltaZ;
