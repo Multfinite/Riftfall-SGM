@@ -1,13 +1,13 @@
-# Errata / decisions: vector-first C++ (full M1–M10: W0–W18, W7, Fix-R1…R15, W19)
+# Errata / decisions: vector-first C++ (full M1–M10: W0–W18, W7, Fix-R1…R16, W19)
 
 **Статус:** сводный документ errata/decisions/open-questions для владельца, ПВУ и АВУ.
 **База:** `docs/architecture/vector-first-cpp-spec-v2.md` (spec v2.0, коммит `00d273d`) и
 owner decisions Q1–Q4; реализация — `include/riftfall/sgm/**`, тесты — `tests/test_*.cpp`,
-срезы W0–W18 (включая отдельный W7), fix-срезы Fix-R1…R15 и финальный fix-wave W19
-(по findings `aud-dept-full`) на ветке `agent/l1-l3-work` (HEAD `cd70c6b` = Doc Sync,
-W0–W18/Fix-R1…R15; поверх него в рабочем дереве — W19 in-place, не закоммичен на
-момент составления документа; Fix-R6 не существует — его замечания закрыты в P0 Cleanup).
-**Статус реализации:** full M1–M10 implemented (W0–W18, W7, Fix-R1…R15, W19); P0-история
+срезы W0–W18 (включая отдельный W7), fix-срезы Fix-R1…R16 и финальный fix-wave W19
+(по findings `aud-dept-full`) на ветке `agent/l1-l3-work` (**HEAD `44dad86`** = W19
+`66868b9` + Fix-R16 `44dad86` + Doc Sync Final — этот документ, in-place поверх
+`44dad86`; Fix-R6 не существует — его замечания закрыты в P0 Cleanup).
+**Статус реализации:** full M1–M10 implemented (W0–W18, W7, Fix-R1…R16, W19); P0-история
 сохранена в §5.
 
 Документ фиксирует:
@@ -20,7 +20,7 @@ W0–W18/Fix-R1…R15; поверх него в рабочем дереве — 
    W13–W18** и их ключевые `[G]` — §2.2;
 5. открытые вопросы к владельцу/ПВУ/АВУ;
 6. честный статус тестов и сборки;
-7. таблицу коммитов/срезов (P0 + W7 + Fix-R1…R15 + W13–W18).
+7. таблицу коммитов/срезов (P0 + W7 + Fix-R1…R16 + W13–W19).
 
 Все утверждения ниже сверены с шапками кода (`bake.hpp`, `shm_layout.hpp`,
 `chunk_gen.hpp`, `rbf.hpp`, `flow_graph.hpp`, `connect_flow.hpp`, `connect_graph.hpp`,
@@ -292,13 +292,44 @@ W0–W18/Fix-R1…R15; поверх него в рабочем дереве — 
     fixtures README/yaml-комментарии, `bake.hpp` rivers W13, эта errata) —
     закрыты W19. F2/F4/F5/F6 и minor F7–F10/F14 остаются OPEN/известными
     ограничениями (см. §3 #7, #10, #12, #18, #23–#30).
+    Явный список остающихся open items (без ложного green):
+    - **F2** gabor/simplex minimal kernels (owner accept/replace, §3 #10);
+    - **F4** B4 vs branching — literal accumulate дублирует массу (§3 #7, §2.4);
+    - **F5** M10 transport remainder: `chunkCoord`/сетка, `readMacroSlice`, `mmap`,
+      chip streaming (§3 #18, §2.16);
+    - **F6** seed/plates §9.2: `generator_seed` меняет геометрию плит, structure
+      same проверен только на уровне YAML/плана (§3 #12);
+    - **#8** warp boundary polylines остаются unwarped (query-warp hook закрыт
+      W19 F3; искривление при записи/SHM — OPEN, §3 #8, §2.12);
+    - minor **F7–F10/F14** — известные ограничения (§3 #23–#26, #30);
+    - **full stage1 CMake path** (contracts/FetchContent) не прогонялся (§3 #22);
+    - `parse_params(YAML::Node)` — заглушки (yaml-cpp нет; файловый путь W17
+      работает через `ParamValue` adapter, §2.17, §3 #19).
+
+## 2.20 Audit trail (aud-dept-p0, aud-dept-full, aud-general-full)
+
+- **aud-dept-p0** — verdict: **pass-with-findings**; findings F1–F4 закрыты
+  Fix-R14 (`6f48304`: errata P0 scope vs M1–M10, FLOW_NODE↔TIN alignment guard,
+  hardening `bakeToArena`, stale comment `connect_graph.hpp`).
+- **aud-dept-full** — verdict: **pass-with-findings**; major F1/F3/F11/F12/F13
+  закрыты W19 (`66868b9`), F1/F3/F11/F12/F13 → CLOSED W19 (см. §2.19, §3 #27–#29,
+  #31, #32). Открытыми остаются F2/F4/F5/F6 + minor F7–F10/F14 (owner/PVU;
+  перечислены в §2.19 и §3 #7, #10, #12, #18, #23–#26, #30) — **не green**.
+- **aud-general-full** — verdict: **pass-with-findings**; единственное major
+  finding **F-A1** — docs-only рассинхрон errata (W19 описан как незакоммиченный,
+  MSVC W19 «за lead/не выполнялся»). F-A1 закрыт этим **Doc Sync Final**:
+  HEAD `44dad86` (= W19 `66868b9` + Fix-R16 `44dad86` + этот документ), MSVC
+  offline `ctest` **18/18 Passed** после W19/Fix-R16 (проверено exec Fix-R16 и
+  независимо AVU General), ASan/UBSan W19-затронутые **4/4 suite clean**
+  (AVU General; те же counts). АВУ зафиксировал: 18/18 WSL + 18/18 MSVC +
+  ASan 4/4 W19.
 
 ---
 
 ## 2.1 Milestones M1–M10: статус реализации
 
-Статус: **все вехи M1–M10 реализованы** (W0–W18, включая отдельный W7, и
-Fix-R1…R15). Ниже — что именно закрывает каждую веху и где это лежит. Явные
+Статус: **все вехи M1–M10 реализованы** (W0–W18, включая отдельный W7,
+Fix-R1…R16, W19). Ниже — что именно закрывает каждую веху и где это лежит. Явные
 remainder-ы, не входящие в literal M1–M10, перечислены в конце и в §3.
 
 | Веха | Что реализовано | Где (модули) | Коммиты |
@@ -504,8 +535,12 @@ stubs; M10 transport remainder; full stage1 CMake path (не прогонялс�
     момент W18/Fix-R15; после W19 — 47/9963, см. §2.2 W19 и §4);
     `tests/test_full_pipeline.cpp` — 16/53509 на момент W18 (после W19 —
     17/60785, см. §2.2 W19 и §4).
-- **W19 (финальный fix-wave по `aud-dept-full`, рабочее дерево поверх `cd70c6b`)
-  — F1/F3/F11/F12/F13.**
+- **W19 (финальный fix-wave по `aud-dept-full`, коммит `66868b9`; поверх него
+  Fix-R16 `44dad86`) — F1/F3/F11/F12/F13.**
+  Fix-R16 (`44dad86`, `test: Fix-R16 - rename MSVC far macro identifier in
+  test_runtime (W19 regression)`): в `tests/test_runtime.cpp` переименован
+  идентификатор, конфликтовавший с MSVC-макросом `far` (W19-регрессия), чтобы
+  offline MSVC-сборка/`ctest` прошли 18/18 (см. §4).
   - **F1 (seam-периодизация W3, §2.13).** `noise/plugins/{simplex,value,perlin,
     ridged_simplex}.hpp`: octave-сэмплирование на цилиндрическом вложении
     `(cos(lon)·f, sin(lon)·f, (lat+z)·f)`. `noise/plugins/gabor.hpp`:
@@ -585,7 +620,7 @@ stubs; M10 transport remainder; full stage1 CMake path (не прогонялс�
 | 18 | M10 transport remainder: chip streaming, `readMacroSlice`, `mmap`, `chunkCoord`/сетка чанков | PVU | **OPEN/remainder (aud-dept-full F5)**: `generate()` возвращает полный macro-результат; streaming/разбиение не реализованы |
 | 19 | C1/B1 YAML-адаптер (`yaml-cpp`, `parse_params(YAML::Node)`) | owner / PVU | CLOSED W17: std-only `yaml_subset` + `map_config_loader` + `plugin_params_adapter` (файлы фикстур читаются, паритет `yaml_hash`); `parse_params(YAML::Node)` заглушки остаются |
 | 20 | Adaptive TIN (Stage 2) и runtime `TinRebuilder` | PVU | CLOSED W16: `tin/tin_adaptive.hpp` (`buildAdaptiveTin`, centroid split), `pipeline/h1.hpp`; контракт `TinRebuilder` (W12) остаётся для sparse runtime |
-| 21 | CMake/MSVC offline build M1-D2 | PVU / AVU | CLOSED: MSVC 19.42.34436 offline configure+build (STAGE1=OFF, NOISE_OFFLINE=ON), `ctest` 18/18 Passed (прогон lead после Fix-R15); full stage1 CMake path не проверялся |
+| 21 | CMake/MSVC offline build M1-D2 | PVU / AVU | CLOSED: MSVC 19.42.34436 offline configure+build (STAGE1=OFF, NOISE_OFFLINE=ON), `ctest` **18/18 Passed после W19/Fix-R16** (`Q:\Temp\riftfall-build-offline`; проверено exec Fix-R16 и независимо AVU General); full stage1 CMake path не проверялся |
 | 22 | Full stage1 CMake path (contracts/FetchContent) | PVU / AVU | OPEN / not run: проверен только offline путь; stage1 CMake path не прогонялся |
 | 23 | **aud-dept-full F7**: plate site clustering — сгенерированные seed-сайты плит могут кластеризоваться (случайное распределение без blue-noise/repulsion) | owner / PVU | Известное ограничение (minor): не блокирует M1–M10; тесты W10 проверяют Delaunay/boundaries/h_tect, не равномерность сайтов; возможное улучшение — отдельная волна |
 | 24 | **aud-dept-full F8**: adaptive TIN centroid split vs Delaunay-перетриангуляция | PVU | Известное ограничение (minor): W16 `buildAdaptiveTin` расщепляет по centroid (conforming, budget/depth), а не перестраивает Delaunay; для M2/M3 принято `[Г]` W16, полноценный Delaunay-refine — remainder |
@@ -642,17 +677,21 @@ stubs; M10 transport remainder; full stage1 CMake path (не прогонялс�
   `thermal_particle_erosion` 27/2953, `streamlines_sedimentation` 8/3258,
   `adaptive_tin_h1` 25/466, `yaml_loader` 48/1569, `full_pipeline` 16/53509
   (W18). Счётчики 18 сьютов W18 совпадают с MSVC offline CMake build (см. ниже);
-  W19 перепроверен WSL g++ 14.2.0 (18/18 PASS), MSVC-прогон W19 — за lead.
+  W19 перепроверен WSL g++ 14.2.0 (18/18 PASS); после W19/Fix-R16 offline
+  MSVC build + `ctest` **18/18 Passed** подтверждён независимо (см. ниже).
 
-- **ASan/UBSan:** P0-подмножество (W0–W12) проверялось ранее (`aud-dept-p0`).
-  `aud-dept-full` независимо прогнал ASan/UBSan на новых волнах W13–W18:
-  **7/7 clean** — `river_stream_power`, `thermal_particle_erosion`,
-  `streamlines_sedimentation`, `adaptive_tin_h1`, `yaml_loader`,
-  `full_pipeline`, `runtime`. W19 дополнительно проверен WSL g++ 14.2.0
-  `-O1 -Wall -Wextra -Wpedantic -Werror` (+ flecs.o для flecs-сьютов); отдельный
-  ASan/UBSan-прогон именно W19-дельты не заявляется (менялись алгоритмы
-  плагинов/RBF/warp/validate_plan; ASan/UBSan-прогон W19 — на усмотрение
-  lead/audit).
+- **ASan/UBSan:** три независимых прогона, все clean:
+  - P0-подмножество (W0–W12) — `aud-dept-p0`;
+  - новые волны W13–W18 — `aud-dept-full`: **7/7 clean** — `river_stream_power`,
+    `thermal_particle_erosion`, `streamlines_sedimentation`, `adaptive_tin_h1`,
+    `yaml_loader`, `full_pipeline`, `runtime`;
+  - W19-затронутые **4 suite** — независимо прогнаны **AVU General**
+    ASan+UBSan **4/4 clean** (те же counts): `test_noise_plugins_builtin`
+    21/1080, `test_noise_evaluator` 63/909, `test_runtime` 47/9963,
+    `test_full_pipeline` 17/60785.
+  W19 также проверен WSL g++ 14.2.0 `-O1 -Wall -Wextra -Wpedantic -Werror`
+  (+ flecs.o для flecs-сьютов). Итого ASan/UBSan-покрытие: P0-подмножество +
+  новые волны 7/7 + W19 4/4.
 
 - **MSVC / CMake offline build:** offline CMake configure+build выполнен под
   MSVC 19.42.34436 (VS 2022 Community, NMake Makefiles,
@@ -661,17 +700,18 @@ stubs; M10 transport remainder; full stage1 CMake path (не прогонялс�
   `Q:\Temp\riftfall-build-offline`): **18/18 сьютов** собраны, flecs
   auto-detected (`flow_connects`, `bake_shm`, `runtime`, `river_stream_power`,
   `full_pipeline`), сборка exit 0; `ctest --output-on-failure` — **18/18 Passed**
-  (прогон lead после Fix-R15; счётчики — таблица выше, 18-сьютный набор W18).
-  Ранее в Fix-R13 было 12/12 (P0-база), затем добавлены W13–W18 (6 новых
-  сьютов) и Fix-R14/R15. **W19 MSVC-прогон этим исполнителем не выполнялся**
-  (W19 проверен WSL g++ 14.2.0: 18/18 PASS; MSVC-перепрогон — lead).
+  **ПОСЛЕ W19/Fix-R16** (счётчики — таблица выше, финальный 18-сьютный набор;
+  проверено exec Fix-R16 и независимо **AVU General**). Ранее в Fix-R13 было
+  12/12 (P0-база), затем добавлены W13–W18 (6 новых сьютов) и Fix-R14/R15.
   MSVC-фиксы сохранены: rename `near`/`far` в тестах (`near` → `approxEq`,
-  `far` → `farPoint`, cleanup R11), явные `static_cast<float>` для C4244 в
-  `test_noise_evaluator.cpp`, восстановленная UNC-форма `fixtureRoot()` для
-  UNC `__FILE__` с одним ведущим `\` (`test_noise_stack_fixtures.cpp`); в наших
-  заголовках/тестах предупреждений нет (остаётся только third-party `flecs.h`
-  C4127, не трогался). **Full stage1 CMake path (contracts/FetchContent) не
-  проверялся** — вне offline пути.
+  `far` → `farPoint`, cleanup R11), переименование идентификатора, конфликтующего
+  с MSVC-макросом `far` в `test_runtime.cpp` (Fix-R16 `44dad86`, W19-регрессия),
+  явные `static_cast<float>` для C4244 в `test_noise_evaluator.cpp`,
+  восстановленная UNC-форма `fixtureRoot()` для UNC `__FILE__` с одним ведущим
+  `\` (`test_noise_stack_fixtures.cpp`); в наших заголовках/тестах предупреждений
+  нет (остаётся только third-party `flecs.h` C4127, не трогался).
+  **Full stage1 CMake path (contracts/FetchContent) не проверялся** — вне
+  offline пути.
 
 - **Header standalone:** заголовки `bake/bake.hpp`, `bake/shm_layout.hpp`,
   `tin/flow_graph.hpp`, `tin/tin_adaptive.hpp`, `runtime/chunk_gen.hpp`,
@@ -695,11 +735,12 @@ stubs; M10 transport remainder; full stage1 CMake path (не прогонялс�
 
 ---
 
-## 5. Срезы/коммиты (ветка `agent/l1-l3-work`: P0 + W7 + Fix-R1…R15 + W13–W18)
+## 5. Срезы/коммиты (ветка `agent/l1-l3-work`: P0 + W7 + Fix-R1…R16 + W13–W19)
 
-Актуальные хеши из `git log --oneline` (HEAD `cd70c6b` = Doc Sync; поверх него
-в рабочем дереве — fix-wave W19 in-place, не закоммичен; ветка
-`agent/l1-l3-work`):
+Актуальные хеши из `git log --oneline` (**HEAD `44dad86`** = Fix-R16; ниже по
+истории W19 `66868b9`, затем Doc Sync `cd70c6b`; ветка `agent/l1-l3-work`).
+Doc Sync Final — этот документ, in-place поверх `44dad86` (рабочее дерево;
+коммит создаёт lead):
 
 | Срез | Коммит | Содержание |
 |---|---|---|
@@ -736,16 +777,19 @@ stubs; M10 transport remainder; full stage1 CMake path (не прогонялс�
 | W18 | `5931ac6` | `test(pipeline): W18 full M1-M10 integration suite + sparse overlay eroded-Tin convention`; `test_full_pipeline`, `chunk_gen.hpp` sparse overlay, `test_runtime` +103 строки |
 | Fix-R15 | `38a6a71` | `fix(runtime): optional tectonic base (h_tect) in RuntimeChunkGen - close W18 open [G10] (Fix-R15)`; `chunk_gen.hpp` optional `tectonics`, `test_full_pipeline`/`test_runtime` обновлены |
 | Doc Sync | `cd70c6b` | `docs: sync spec-errata for full M1-M10 (W0-W18, W7, Fix-R1..R15)` — этот документ: полный синк errata под M1–M10 (статусы вех, новые модули W13–W18, counts 18 suites, MSVC 18/18, open questions, таблица коммитов); код/тесты/CMake/spec v2.0 не менялись |
-| W19 | рабочее дерево поверх `cd70c6b` (не закоммичен; in-place, worktree:false) | финальный fix-wave по `aud-dept-full`: F1 seam-периодизация W3-плагинов (`noise/plugins/{gabor,simplex,value,perlin,ridged_simplex}.hpp`), F3 curl warp hook в `pipeline/h1.hpp` + `test_full_pipeline`, F12 RBF overflow guard (`runtime/rbf.hpp`), F13 `validate_plan` в `runtime/chunk_gen.hpp` + `[G]` 11/12, F11 docs (`fixtures/noise` README/yaml-комментарии, `bake/bake.hpp` rivers, эта errata); тесты `test_noise_plugins_builtin` 21/1080, `test_noise_evaluator` 63/909, `test_runtime` 47/9963, `test_full_pipeline` 17/60785; 18/18 PASS |
+| W19 | `66868b9` | `fix(noise/plate/runtime): W19 final fix-wave - seam-periodic plugins, curl plate warp, RBF guard, validate_plan` — финальный fix-wave по `aud-dept-full`: F1 seam-периодизация W3-плагинов (`noise/plugins/{gabor,simplex,value,perlin,ridged_simplex}.hpp`), F3 curl warp hook в `pipeline/h1.hpp` + `test_full_pipeline`, F12 RBF overflow guard (`runtime/rbf.hpp`), F13 `validate_plan` в `runtime/chunk_gen.hpp` + `[G]` 11/12, F11 docs (`fixtures/noise` README/yaml-комментарии, `bake/bake.hpp` rivers, эта errata); тесты `test_noise_plugins_builtin` 21/1080, `test_noise_evaluator` 63/909, `test_runtime` 47/9963, `test_full_pipeline` 17/60785; 18/18 PASS |
+| Fix-R16 | `44dad86` | `test: Fix-R16 - rename MSVC far macro identifier in test_runtime (W19 regression)` — в `tests/test_runtime.cpp` переименован идентификатор, конфликтовавший с MSVC-макросом `far` (W19-регрессия); после него MSVC offline build + `ctest` 18/18 Passed |
+| Doc Sync Final | рабочее дерево поверх `44dad86` (in-place, `worktree:false`; коммит создаёт lead) | `docs: sync spec-errata` — закрытие F-A1 (`aud-general-full`, docs-only): HEAD `44dad86` (= W19 `66868b9` + Fix-R16 `44dad86`), §4 MSVC `ctest` 18/18 Passed после W19/Fix-R16, ASan/UBSan W19 4/4 clean (AVU General), §2.20 audit trail, явный список open items; код/тесты/CMake/spec v2.0 не менялись |
 
 Примечания к таблице:
 
 - Отдельного коммита `Fix-R6` в истории нет: R6-замечания были non-blocking
   (косметика/документация) и закрыты в P0 Cleanup (`6ba8377`) вместе с R9–R11;
   коммитов `Fix-R9`/`Fix-R10`/`Fix-R11` также нет.
-- Таблица упорядочена по логическим срезам W0–W18 + Fix-R1…R15 + W19;
-  фактический линейный `git log --oneline` (новые сверху) на HEAD `cd70c6b`:
-  Doc Sync (`cd70c6b`), Fix-R15 (`38a6a71`), W18 (`5931ac6`), W17 (`7aba6ae`),
+- Таблица упорядочена по логическим срезам W0–W18 + Fix-R1…R16 + W19;
+  фактический линейный `git log --oneline` (новые сверху) на HEAD `44dad86`:
+  Fix-R16 (`44dad86`), W19 (`66868b9`), Doc Sync (`cd70c6b`), Fix-R15
+  (`38a6a71`), W18 (`5931ac6`), W17 (`7aba6ae`),
   W16 (`ebd06b6`), W15 (`78cb253`), W14 (`8ed770a`), W13 (`f71604d`),
   Fix-R14 (`6f48304`), Fix-R13 (`8f13dd4`), Fix-R12 (`50d2249`),
   P0 Cleanup (`6ba8377`), W12 (`ac3b3a9`), W11 (`b6ea53a`), Fix-R8 (`557eb0e`),
@@ -754,17 +798,19 @@ stubs; M10 transport remainder; full stage1 CMake path (не прогонялс�
   Fix-R3 (`f876a5a`), Fix-R2 (`dbe892d`), W5 (`6503690`), Fix-R1 (`ae417a5`),
   W4 (`caa4ee9`), W3 (`48959de`), W2 (`479a23e`), W1 (`45ac56c`),
   W0 (`6bb8970`), spec v2.0 (`00d273d`).
-  До `00d273d` есть до-P0 история (в таблицу не входит). W19 — рабочее дерево
-  поверх `cd70c6b` (не коммит).
+  До `00d273d` есть до-P0 история (в таблицу не входит). Doc Sync Final —
+  in-place поверх `44dad86` (рабочее дерево, коммит создаёт lead).
 - W7 (`789fde5`) — отдельный коммит, в линейной истории стоит между Fix-R8 и
   Fix-R7.
 - P0 Cleanup (`6ba8377`) не меняет production-поведение; Fix-R12 (`50d2249`)
   меняет runtime-поведение; Fix-R13 (`8f13dd4`) — тесты/доки MSVC; Fix-R14
   (`6f48304`) — hardening `bakeToArena` (alignment) + доки/тесты; W13–W18
   добавляют новые модули M3–M10; Fix-R15 (`38a6a71`) добавляет optional
-  `tectonics` в runtime (default `nullptr` сохраняет W12 путь).
-- В рабочем дереве поверх HEAD `cd70c6b` на момент составления — W19
-  in-place (`worktree:false`, без коммита; один writer).
+  `tectonics` в runtime (default `nullptr` сохраняет W12 путь); W19 (`66868b9`)
+  — финальный fix-wave F1/F3/F11/F12/F13; Fix-R16 (`44dad86`) — MSVC-rename
+  `far`-идентификатора в `test_runtime.cpp`.
+- Документ синхронизирован по факту: HEAD `44dad86` = W19 `66868b9` + Fix-R16
+  `44dad86`; Doc Sync Final внесён in-place (`worktree:false`, один writer).
 
 ---
 
