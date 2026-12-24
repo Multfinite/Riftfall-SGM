@@ -55,10 +55,11 @@ bool samePolyline(const std::vector<CylCoord>& a, const std::vector<CylCoord>& b
 
 // ---------------------------------------------------------------------------
 // Independent wide-lift oracle (B1):
-// for every unordered pair and every relative lift k in {-1, 0, 1}, clip the
-// bisector against ALL lifted copies of all sites with shift m in
-// [-window, window] (window = 4, wider than the library's {-1,0,1}), clip to
-// the lat strip, and keep every component with length > 1e-9.
+// for every unordered pair and every relative lift k in {-2, -1, 0, 1, 2}
+// (wider than the library's {-1, 0, 1}), clip the bisector against ALL lifted
+// copies of all sites with shift m in [-window, window] (window = 5, wider
+// than the library's {-1, 0, 1}), clip to the lat strip, and keep every
+// component with length > 1e-9.
 // ---------------------------------------------------------------------------
 
 struct OracleComponent {
@@ -72,7 +73,7 @@ struct OracleComponent {
 };
 
 std::vector<OracleComponent> wideLiftComponents(const CylinderVoronoi& v,
-                                                int window = 4) {
+                                                int window = 5) {
     const auto& sites = v.sites();
     const std::uint32_t n = static_cast<std::uint32_t>(sites.size());
     std::vector<OracleComponent> out;
@@ -80,7 +81,7 @@ std::vector<OracleComponent> wideLiftComponents(const CylinderVoronoi& v,
         for (std::uint32_t j = i + 1; j < n; ++j) {
             const double ax = sites[i].lon;
             const double ay = sites[i].lat;
-            for (int kb = -1; kb <= 1; ++kb) {
+            for (int kb = -2; kb <= 2; ++kb) {
                 const double bx = sites[j].lon + static_cast<double>(kb) * kTwoPi;
                 const double by = sites[j].lat;
                 const double ddx = bx - ax;
@@ -741,7 +742,7 @@ TEST_CASE("Delaunay: B1 wide-lift oracle matches unique pairs and components 1:1
         auto r = CylinderVoronoi::build(cfg);
         REQUIRE(r.ok());
         const auto& v = r.value();
-        const auto comps = wideLiftComponents(v, 4);
+        const auto comps = wideLiftComponents(v, 5);
 
         std::set<std::pair<std::uint32_t, std::uint32_t>> oraclePairs;
         for (const auto& c : comps) oraclePairs.emplace(c.plateA, c.plateB);
@@ -800,6 +801,11 @@ TEST_CASE("Delaunay: B1 wide-lift oracle matches unique pairs and components 1:1
     }
     for (std::uint64_t seed = 0; seed < 10; ++seed) verify(10, seed);
     for (std::uint64_t seed = 0; seed < 10; ++seed) verify(12, seed);
+    // Upper N range (O2): N = 13..24 representative sizes, moderate sweep
+    // (full 2640-build sweep stays out of the suite for runtime budget).
+    for (std::uint32_t n : {13u, 16u, 20u, 24u}) {
+        for (std::uint64_t seed : {0ULL, 1ULL}) verify(n, seed);
+    }
     // Reviewer-reproduced failing seeds.
     for (std::uint64_t seed :
          {18ULL, 23ULL, 64ULL, 70ULL, 83ULL, 97ULL, 106ULL}) {
@@ -1612,9 +1618,9 @@ TEST_CASE("h_tect: ridge decays monotonically and vanishes at d >= dMax") {
         CHECK(hVals[k] < hVals[k - 1]);  // strictly decreasing inside dMax
     }
     // At s = 0.25 > dMax (0.2) the ridge contribution is gone.
-    const CylCoord far{m.lon - chosenNormal.first * 0.25,
-                       m.lat - chosenNormal.second * 0.25, 0.0};
-    CHECK(hVals[4] == doctest::Approx(static_cast<double>(pt.baseElev(pt.plateAt(far))))
+    const CylCoord farPoint{m.lon - chosenNormal.first * 0.25,
+                            m.lat - chosenNormal.second * 0.25, 0.0};
+    CHECK(hVals[4] == doctest::Approx(static_cast<double>(pt.baseElev(pt.plateAt(farPoint))))
                            .epsilon(1e-6));
     // At s = 0.15 the expected ridge is (1 - 0.15/0.2)^2 * |dm| * K = 0.0625*|dm|.
     const CylCoord nearP{m.lon - chosenNormal.first * 0.15,

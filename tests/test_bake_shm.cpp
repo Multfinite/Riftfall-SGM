@@ -674,6 +674,49 @@ TEST_CASE("EROSION_POINT: records preserved with canonical lon/lat and finite de
     }
 }
 
+TEST_CASE("EROSION_POINT: latitude tolerance is +-1e-12 at the poles (B5 note)") {
+    // bake.hpp [G] 8: canonicalLat accepts lat in [-pi/2 - kLatEps,
+    // +pi/2 + kLatEps] with kLatEps = 1e-12 (fp conversion at the poles);
+    // anything beyond +-(pi/2 + 1e-12) is rejected.
+    const Scene s = makeScene();
+    const double pole = core::kHalfPi;
+
+    {
+        AotBake in = makeBakeInput(s);
+        in.erosionPoints[0].pos.lat = pole + 5e-13;  // > pi/2, within kLatEps
+        auto r = bakeToArena(in);
+        CHECK(r.ok());
+        if (r.ok()) {
+            REQUIRE(r.value().erosionPoints.size() == 2u);
+            CHECK(r.value().erosionPoints[0].lat == pole + 5e-13);
+        }
+    }
+    {
+        AotBake in = makeBakeInput(s);
+        in.erosionPoints[0].pos.lat = -pole - 5e-13;  // symmetric negative side
+        auto r = bakeToArena(in);
+        CHECK(r.ok());
+    }
+    {
+        AotBake in = makeBakeInput(s);
+        in.erosionPoints[0].pos.lat = pole + 1e-6;  // far beyond kLatEps
+        auto r = bakeToArena(in);
+        CHECK_FALSE(r.ok());
+        if (!r.ok()) {
+            CHECK(contains(r.error(), "EROSION_POINT 0"));
+            CHECK(contains(r.error(), "lat"));
+            CHECK(contains(r.error(), "out of [-pi/2, pi/2]"));
+        }
+    }
+    {
+        AotBake in = makeBakeInput(s);
+        in.erosionPoints[0].pos.lat = -pole - 1e-6;
+        auto r = bakeToArena(in);
+        CHECK_FALSE(r.ok());
+        if (!r.ok()) CHECK(contains(r.error(), "lat"));
+    }
+}
+
 // ---------------------------------------------------------------------------
 // NOISE_STACK_HASH + gate
 // ---------------------------------------------------------------------------

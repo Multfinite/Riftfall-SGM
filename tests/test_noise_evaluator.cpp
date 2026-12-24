@@ -65,7 +65,7 @@ ParamValue pseq(std::initializer_list<ParamValue> items) {
 ParamValue pnum(double v) { return ParamValue::number(v); }
 ParamValue pstr(std::string v) { return ParamValue::string(std::move(v)); }
 
-bool near(double a, double b, double tol = 1e-4) {
+bool approxEq(double a, double b, double tol = 1e-4) {
     return std::fabs(a - b) <= tol;
 }
 
@@ -605,7 +605,7 @@ TEST_CASE("evaluator e2e: 6.3 base compiles, validates, evaluates deterministica
     CHECK(full1 == full2);
     // B16 holds up to final float rounding: runtime is full - bake computed
     // in double, each contribution is rounded to float separately.
-    CHECK(near(static_cast<double>(bake1) + static_cast<double>(rt1),
+    CHECK(approxEq(static_cast<double>(bake1) + static_cast<double>(rt1),
                static_cast<double>(full1), 1e-5));
     CHECK(std::isfinite(ev.apply_stack_post(full1)));
     CHECK(ev.plan().map_id == "base");
@@ -638,7 +638,7 @@ TEST_CASE("evaluator e2e: tier masks work at more points (B16 across grid)") {
             CHECK(std::isfinite(rt));
             CHECK(std::isfinite(full));
             // B16 up to final float rounding of bake/runtime/full.
-            CHECK(near(static_cast<double>(bake) + static_cast<double>(rt),
+            CHECK(approxEq(static_cast<double>(bake) + static_cast<double>(rt),
                        static_cast<double>(full), 1e-4));
             if (std::fabs(static_cast<double>(rt)) > 1e-6) ++runtime_nonzero;
         }
@@ -722,8 +722,9 @@ TEST_CASE("evaluator warp: curl warp changes output; amplitude 0 equals no warp"
             const float vZero = eZero.value().evaluate_bake(p);
             const float vNo = eNo.value().evaluate_bake(p);
             CHECK(std::isfinite(vWarp));
-            // amplitude 0 warp is a wrap/clamp no-op on canonical coordinates
-            CHECK(near(vZero, vNo, 1e-6));
+            // amplitude 0 is a pure no-op: the plugin is not called and the
+            // coordinate is left untouched (evaluator warp loop skips it)
+            CHECK(approxEq(vZero, vNo, 1e-6));
             if (std::fabs(static_cast<double>(vWarp) - static_cast<double>(vNo)) > 1e-5)
                 ++changed;
         }
@@ -1152,7 +1153,7 @@ TEST_CASE("evaluator orientation: fake provider value and source forwarded") {
                                                 probeParams(1.0), ApplyMode::Set, 1.0))),
                          eo);
     (void)ev.evaluate_bake(testPoint());
-    CHECK(near(probe.last_orientation, 0.75, 1e-12));
+    CHECK(approxEq(probe.last_orientation, 0.75, 1e-12));
     CHECK(orient.last_source == "probe_source");
     CHECK(orient.calls == 1);
 }
@@ -1240,74 +1241,74 @@ TEST_CASE("evaluator orientation: gabor anisotropic source changes value, NaN us
 // ===========================================================================
 
 TEST_CASE("evaluator apply set: weight 0/0.5/1 and mask scaling") {
-    CHECK(near(evalSet(4.0, 1.0), 4.0));
-    CHECK(near(evalSet(4.0, 0.0), 0.0));
-    CHECK(near(evalSet(4.0, 0.5), 2.0));
+    CHECK(approxEq(evalSet(4.0, 1.0), 4.0));
+    CHECK(approxEq(evalSet(4.0, 0.0), 0.0));
+    CHECK(approxEq(evalSet(4.0, 0.5), 2.0));
     MaskSpec half = makeMask("plate_id", pmap({{"plate_id", pnum(1.0)}}));
     FakeSpatialMasks sp;
     sp.plate = 1;
-    CHECK(near(evalSetWithMask(half, testPoint(), &sp), 2.0));  // 2 * 1
+    CHECK(approxEq(evalSetWithMask(half, testPoint(), &sp), 2.0));  // 2 * 1
     sp.plate = 2;
-    CHECK(near(evalSetWithMask(half, testPoint(), &sp), 0.0));
+    CHECK(approxEq(evalSetWithMask(half, testPoint(), &sp), 0.0));
 }
 
 TEST_CASE("evaluator apply add: weight and mask") {
-    CHECK(near(evalTwo(1.0, 2.0, ApplyMode::Add, 0.0), 1.0));
-    CHECK(near(evalTwo(1.0, 2.0, ApplyMode::Add, 0.5), 2.0));
-    CHECK(near(evalTwo(1.0, 2.0, ApplyMode::Add, 1.0), 3.0));
+    CHECK(approxEq(evalTwo(1.0, 2.0, ApplyMode::Add, 0.0), 1.0));
+    CHECK(approxEq(evalTwo(1.0, 2.0, ApplyMode::Add, 0.5), 2.0));
+    CHECK(approxEq(evalTwo(1.0, 2.0, ApplyMode::Add, 1.0), 3.0));
     FakeSpatialMasks sp;
     sp.coast = 100.0;
     MaskSpec m = makeMask("distance_to_coast", pmap({{"max_distance", pnum(200.0)}}),
                           "linear");
     // mask = 0.5, weight 1 => cur = 1 + 0.5 * 2 = 2
-    CHECK(near(evalTwo(1.0, 2.0, ApplyMode::Add, 1.0, m, &sp), 2.0));
+    CHECK(approxEq(evalTwo(1.0, 2.0, ApplyMode::Add, 1.0, m, &sp), 2.0));
     sp.coast = 0.0;  // mask 1 => cur = 3
-    CHECK(near(evalTwo(1.0, 2.0, ApplyMode::Add, 1.0, m, &sp), 3.0));
+    CHECK(approxEq(evalTwo(1.0, 2.0, ApplyMode::Add, 1.0, m, &sp), 3.0));
 }
 
 TEST_CASE("evaluator apply mul: lerp(1, lv, w)") {
-    CHECK(near(evalTwo(4.0, 2.0, ApplyMode::Mul, 0.0), 4.0));
-    CHECK(near(evalTwo(4.0, 2.0, ApplyMode::Mul, 0.5), 6.0));
-    CHECK(near(evalTwo(4.0, 2.0, ApplyMode::Mul, 1.0), 8.0));
+    CHECK(approxEq(evalTwo(4.0, 2.0, ApplyMode::Mul, 0.0), 4.0));
+    CHECK(approxEq(evalTwo(4.0, 2.0, ApplyMode::Mul, 0.5), 6.0));
+    CHECK(approxEq(evalTwo(4.0, 2.0, ApplyMode::Mul, 1.0), 8.0));
     MaskSpec m = makeMask("plate_id", pmap({{"plate_id", pnum(1.0)}}));
     FakeSpatialMasks sp;
     sp.plate = 1;
     // mask 1, weight 0.25 => 4 * (0.75 + 0.25*2) = 5
-    CHECK(near(evalTwo(4.0, 2.0, ApplyMode::Mul, 0.25, m, &sp), 5.0));
+    CHECK(approxEq(evalTwo(4.0, 2.0, ApplyMode::Mul, 0.25, m, &sp), 5.0));
     sp.plate = 0;  // mask 0 => unchanged 4
-    CHECK(near(evalTwo(4.0, 2.0, ApplyMode::Mul, 1.0, m, &sp), 4.0));
+    CHECK(approxEq(evalTwo(4.0, 2.0, ApplyMode::Mul, 1.0, m, &sp), 4.0));
 }
 
 TEST_CASE("evaluator apply blend: lerp(cur, lv, w)") {
-    CHECK(near(evalTwo(1.0, 3.0, ApplyMode::Blend, 0.0), 1.0));
-    CHECK(near(evalTwo(1.0, 3.0, ApplyMode::Blend, 0.5), 2.0));
-    CHECK(near(evalTwo(1.0, 3.0, ApplyMode::Blend, 1.0), 3.0));
+    CHECK(approxEq(evalTwo(1.0, 3.0, ApplyMode::Blend, 0.0), 1.0));
+    CHECK(approxEq(evalTwo(1.0, 3.0, ApplyMode::Blend, 0.5), 2.0));
+    CHECK(approxEq(evalTwo(1.0, 3.0, ApplyMode::Blend, 1.0), 3.0));
 }
 
 TEST_CASE("evaluator apply max: lerp(cur, max(cur, lv), w)") {
-    CHECK(near(evalTwo(1.0, 5.0, ApplyMode::Max, 0.0), 1.0));
-    CHECK(near(evalTwo(1.0, 5.0, ApplyMode::Max, 0.5), 3.0));
-    CHECK(near(evalTwo(1.0, 5.0, ApplyMode::Max, 1.0), 5.0));
-    CHECK(near(evalTwo(5.0, 1.0, ApplyMode::Max, 0.5), 5.0));
-    CHECK(near(evalTwo(5.0, 1.0, ApplyMode::Max, 1.0), 5.0));
+    CHECK(approxEq(evalTwo(1.0, 5.0, ApplyMode::Max, 0.0), 1.0));
+    CHECK(approxEq(evalTwo(1.0, 5.0, ApplyMode::Max, 0.5), 3.0));
+    CHECK(approxEq(evalTwo(1.0, 5.0, ApplyMode::Max, 1.0), 5.0));
+    CHECK(approxEq(evalTwo(5.0, 1.0, ApplyMode::Max, 0.5), 5.0));
+    CHECK(approxEq(evalTwo(5.0, 1.0, ApplyMode::Max, 1.0), 5.0));
 }
 
 TEST_CASE("evaluator apply min: lerp(cur, min(cur, lv), w)") {
-    CHECK(near(evalTwo(5.0, 1.0, ApplyMode::Min, 0.0), 5.0));
-    CHECK(near(evalTwo(5.0, 1.0, ApplyMode::Min, 0.5), 3.0));
-    CHECK(near(evalTwo(5.0, 1.0, ApplyMode::Min, 1.0), 1.0));
-    CHECK(near(evalTwo(1.0, 5.0, ApplyMode::Min, 1.0), 1.0));
+    CHECK(approxEq(evalTwo(5.0, 1.0, ApplyMode::Min, 0.0), 5.0));
+    CHECK(approxEq(evalTwo(5.0, 1.0, ApplyMode::Min, 0.5), 3.0));
+    CHECK(approxEq(evalTwo(5.0, 1.0, ApplyMode::Min, 1.0), 1.0));
+    CHECK(approxEq(evalTwo(1.0, 5.0, ApplyMode::Min, 1.0), 1.0));
 }
 
 TEST_CASE("evaluator apply overlay: classic formula with weight lerp") {
     // base < 0.5 branch: 2 * 0.25 * 0.8 = 0.4
-    CHECK(near(evalTwo(0.25, 0.8, ApplyMode::Overlay, 0.0), 0.25));
-    CHECK(near(evalTwo(0.25, 0.8, ApplyMode::Overlay, 0.5), 0.325));
-    CHECK(near(evalTwo(0.25, 0.8, ApplyMode::Overlay, 1.0), 0.4));
+    CHECK(approxEq(evalTwo(0.25, 0.8, ApplyMode::Overlay, 0.0), 0.25));
+    CHECK(approxEq(evalTwo(0.25, 0.8, ApplyMode::Overlay, 0.5), 0.325));
+    CHECK(approxEq(evalTwo(0.25, 0.8, ApplyMode::Overlay, 1.0), 0.4));
     // base >= 0.5 branch: 1 - 2 * 0.25 * 0.8 = 0.6
-    CHECK(near(evalTwo(0.75, 0.2, ApplyMode::Overlay, 1.0), 0.6));
-    CHECK(near(evalTwo(0.75, 0.2, ApplyMode::Overlay, 0.5), 0.675));
-    CHECK(near(evalTwo(0.75, 0.2, ApplyMode::Overlay, 0.0), 0.75));
+    CHECK(approxEq(evalTwo(0.75, 0.2, ApplyMode::Overlay, 1.0), 0.6));
+    CHECK(approxEq(evalTwo(0.75, 0.2, ApplyMode::Overlay, 0.5), 0.675));
+    CHECK(approxEq(evalTwo(0.75, 0.2, ApplyMode::Overlay, 0.0), 0.75));
 }
 
 // ===========================================================================
@@ -1315,41 +1316,41 @@ TEST_CASE("evaluator apply overlay: classic formula with weight lerp") {
 // ===========================================================================
 
 TEST_CASE("evaluator post invert: -x with weight lerp") {
-    CHECK(near(evalPost(3.0, {makePost("invert", 1.0)}), -3.0));
-    CHECK(near(evalPost(3.0, {makePost("invert", 0.0)}), 3.0));
-    CHECK(near(evalPost(3.0, {makePost("invert", 0.5)}), 0.0));
+    CHECK(approxEq(evalPost(3.0, {makePost("invert", 1.0)}), -3.0));
+    CHECK(approxEq(evalPost(3.0, {makePost("invert", 0.0)}), 3.0));
+    CHECK(approxEq(evalPost(3.0, {makePost("invert", 0.5)}), 0.0));
 }
 
 TEST_CASE("evaluator post abs: |x| with weight lerp") {
-    CHECK(near(evalPost(-2.0, {makePost("abs", 1.0)}), 2.0));
-    CHECK(near(evalPost(-2.0, {makePost("abs", 0.0)}), -2.0));
-    CHECK(near(evalPost(-2.0, {makePost("abs", 0.5)}), 0.0));
-    CHECK(near(evalPost(2.0, {makePost("abs", 1.0)}), 2.0));
+    CHECK(approxEq(evalPost(-2.0, {makePost("abs", 1.0)}), 2.0));
+    CHECK(approxEq(evalPost(-2.0, {makePost("abs", 0.0)}), -2.0));
+    CHECK(approxEq(evalPost(-2.0, {makePost("abs", 0.5)}), 0.0));
+    CHECK(approxEq(evalPost(2.0, {makePost("abs", 1.0)}), 2.0));
 }
 
 TEST_CASE("evaluator post ridge: 1 - |x| with weight lerp") {
-    CHECK(near(evalPost(0.25, {makePost("ridge", 1.0)}), 0.75));
-    CHECK(near(evalPost(-2.0, {makePost("ridge", 1.0)}), -1.0));
-    CHECK(near(evalPost(0.25, {makePost("ridge", 0.0)}), 0.25));
-    CHECK(near(evalPost(0.25, {makePost("ridge", 0.5)}), 0.5));
+    CHECK(approxEq(evalPost(0.25, {makePost("ridge", 1.0)}), 0.75));
+    CHECK(approxEq(evalPost(-2.0, {makePost("ridge", 1.0)}), -1.0));
+    CHECK(approxEq(evalPost(0.25, {makePost("ridge", 0.0)}), 0.25));
+    CHECK(approxEq(evalPost(0.25, {makePost("ridge", 0.5)}), 0.5));
 }
 
 TEST_CASE("evaluator post pow: sign-preserving power") {
     auto p2 = makePost("pow", 1.0, pmap({{"exponent", pnum(2.0)}}));
     auto p2h = makePost("pow", 0.5, pmap({{"exponent", pnum(2.0)}}));
-    CHECK(near(evalPost(3.0, {p2}), 9.0));
-    CHECK(near(evalPost(-3.0, {p2}), -9.0));
-    CHECK(near(evalPost(0.0, {p2}), 0.0));
-    CHECK(near(evalPost(3.0, {p2h}), 6.0));
+    CHECK(approxEq(evalPost(3.0, {p2}), 9.0));
+    CHECK(approxEq(evalPost(-3.0, {p2}), -9.0));
+    CHECK(approxEq(evalPost(0.0, {p2}), 0.0));
+    CHECK(approxEq(evalPost(3.0, {p2h}), 6.0));
 }
 
 TEST_CASE("evaluator post clamp: min/max and weight lerp") {
     auto cl = makePost("clamp", 1.0, pmap({{"min", pnum(-1.0)}, {"max", pnum(1.0)}}));
     auto clh = makePost("clamp", 0.5, pmap({{"min", pnum(-1.0)}, {"max", pnum(1.0)}}));
-    CHECK(near(evalPost(5.0, {cl}), 1.0));
-    CHECK(near(evalPost(0.5, {cl}), 0.5));
-    CHECK(near(evalPost(-5.0, {cl}), -1.0));
-    CHECK(near(evalPost(5.0, {clh}), 3.0));
+    CHECK(approxEq(evalPost(5.0, {cl}), 1.0));
+    CHECK(approxEq(evalPost(0.5, {cl}), 0.5));
+    CHECK(approxEq(evalPost(-5.0, {cl}), -1.0));
+    CHECK(approxEq(evalPost(5.0, {clh}), 3.0));
 }
 
 TEST_CASE("evaluator post terrace: range mandatory, height-scale steps visible") {
@@ -1360,18 +1361,18 @@ TEST_CASE("evaluator post terrace: range mandatory, height-scale steps visible")
     auto t4h = makePost("terrace", 0.5,
                         pmap({{"steps", pnum(4.0)}, {"min", pnum(0.0)},
                               {"max", pnum(1.0)}}));
-    CHECK(near(evalPost(0.6, {t4}), 0.5));
-    CHECK(near(evalPost(0.3, {t4}), 0.25));
-    CHECK(near(evalPost(1.0, {t4}), 1.0));
-    CHECK(near(evalPost(0.0, {t4}), 0.0));
-    CHECK(near(evalPost(0.6, {t4h}), 0.55));
+    CHECK(approxEq(evalPost(0.6, {t4}), 0.5));
+    CHECK(approxEq(evalPost(0.3, {t4}), 0.25));
+    CHECK(approxEq(evalPost(1.0, {t4}), 1.0));
+    CHECK(approxEq(evalPost(0.0, {t4}), 0.0));
+    CHECK(approxEq(evalPost(0.6, {t4h}), 0.55));
 
     auto tr = makePost("terrace", 1.0,
                        pmap({{"steps", pnum(5.0)}, {"min", pnum(0.0)},
                              {"max", pnum(10.0)}}));
-    CHECK(near(evalPost(7.0, {tr}), 6.0));
-    CHECK(near(evalPost(3.0, {tr}), 2.0));
-    CHECK(near(evalPost(10.0, {tr}), 10.0));
+    CHECK(approxEq(evalPost(7.0, {tr}), 6.0));
+    CHECK(approxEq(evalPost(3.0, {tr}), 2.0));
+    CHECK(approxEq(evalPost(10.0, {tr}), 10.0));
 
     // §6.3 height-scale terrace: steps 8 over 0..4000 => 500 m steps. Two
     // nearby heights inside one step collapse to the same terrace value, while
@@ -1379,18 +1380,18 @@ TEST_CASE("evaluator post terrace: range mandatory, height-scale steps visible")
     auto ht = makePost("terrace", 1.0,
                        pmap({{"steps", pnum(8.0)}, {"min", pnum(0.0)},
                              {"max", pnum(4000.0)}}));
-    CHECK(near(evalPost(600.0, {ht}), 500.0));
-    CHECK(near(evalPost(620.0, {ht}), 500.0));
-    CHECK(near(evalPost(900.0, {ht}), 500.0));
-    CHECK(near(evalPost(1000.0, {ht}), 1000.0));
+    CHECK(approxEq(evalPost(600.0, {ht}), 500.0));
+    CHECK(approxEq(evalPost(620.0, {ht}), 500.0));
+    CHECK(approxEq(evalPost(900.0, {ht}), 500.0));
+    CHECK(approxEq(evalPost(1000.0, {ht}), 1000.0));
     CHECK(std::fabs(evalPost(600.0, {ht}) - 600.0) > 50.0);
 
     // Weighted 0.3 form from §6.3 example (lerp keeps the step visible).
     auto htw = makePost("terrace", 0.3,
                         pmap({{"steps", pnum(8.0)}, {"min", pnum(0.0)},
                               {"max", pnum(4000.0)}}));
-    CHECK(near(evalPost(600.0, {htw}), 600.0 * 0.7 + 500.0 * 0.3));
-    CHECK(near(evalPost(620.0, {htw}), 620.0 * 0.7 + 500.0 * 0.3));
+    CHECK(approxEq(evalPost(600.0, {htw}), 600.0 * 0.7 + 500.0 * 0.3));
+    CHECK(approxEq(evalPost(620.0, {htw}), 620.0 * 0.7 + 500.0 * 0.3));
     CHECK(std::fabs(evalPost(600.0, {htw}) - 600.0) > 20.0);
 
     // Same terrace as stack.post on final heights: plateau at 500 for both
@@ -1401,42 +1402,42 @@ TEST_CASE("evaluator post terrace: range mandatory, height-scale steps visible")
                                ApplyMode::Set, 1.0)),
         {makePost("terrace", 1.0, pmap({{"steps", pnum(8.0)}, {"min", pnum(0.0)},
                                         {"max", pnum(4000.0)}}))}));
-    CHECK(near(ev.apply_stack_post(600.0f), 500.0, 1e-3));
-    CHECK(near(ev.apply_stack_post(620.0f), 500.0, 1e-3));
-    CHECK(near(ev.apply_stack_post(1000.0f), 1000.0, 1e-3));
+    CHECK(approxEq(ev.apply_stack_post(600.0f), 500.0, 1e-3));
+    CHECK(approxEq(ev.apply_stack_post(620.0f), 500.0, 1e-3));
+    CHECK(approxEq(ev.apply_stack_post(1000.0f), 1000.0, 1e-3));
 }
 
 TEST_CASE("evaluator post bump: gaussian with amplitude and weight") {
     auto b = makePost("bump", 1.0, pmap({{"center", pnum(0.0)}, {"width", pnum(1.0)}}));
     auto bh = makePost("bump", 0.5, pmap({{"center", pnum(0.0)}, {"width", pnum(1.0)}}));
-    CHECK(near(evalPost(0.0, {b}), 1.0));
-    CHECK(near(evalPost(1.0, {b}), 1.0 + std::exp(-0.5)));
-    CHECK(near(evalPost(0.0, {bh}), 0.5));
+    CHECK(approxEq(evalPost(0.0, {b}), 1.0));
+    CHECK(approxEq(evalPost(1.0, {b}), 1.0 + std::exp(-0.5)));
+    CHECK(approxEq(evalPost(0.0, {bh}), 0.5));
     auto ba = makePost("bump", 1.0, pmap({{"center", pnum(0.0)}, {"width", pnum(1.0)},
                                           {"amplitude", pnum(2.0)}}));
-    CHECK(near(evalPost(0.0, {ba}), 2.0));
+    CHECK(approxEq(evalPost(0.0, {ba}), 2.0));
 }
 
 TEST_CASE("evaluator post smoothstep: edge0/edge1 and min/max alias") {
     auto ss = makePost("smoothstep", 1.0, pmap({{"edge0", pnum(0.0)}, {"edge1", pnum(2.0)}}));
     auto ssh = makePost("smoothstep", 0.5, pmap({{"edge0", pnum(0.0)}, {"edge1", pnum(2.0)}}));
     auto ssa = makePost("smoothstep", 1.0, pmap({{"min", pnum(0.0)}, {"max", pnum(2.0)}}));
-    CHECK(near(evalPost(0.0, {ss}), 0.0));
-    CHECK(near(evalPost(1.0, {ss}), 0.5));
-    CHECK(near(evalPost(2.0, {ss}), 1.0));
-    CHECK(near(evalPost(-1.0, {ss}), 0.0));
-    CHECK(near(evalPost(3.0, {ss}), 1.0));
-    CHECK(near(evalPost(2.0, {ssh}), 1.5));
-    CHECK(near(evalPost(1.0, {ssa}), 0.5));
+    CHECK(approxEq(evalPost(0.0, {ss}), 0.0));
+    CHECK(approxEq(evalPost(1.0, {ss}), 0.5));
+    CHECK(approxEq(evalPost(2.0, {ss}), 1.0));
+    CHECK(approxEq(evalPost(-1.0, {ss}), 0.0));
+    CHECK(approxEq(evalPost(3.0, {ss}), 1.0));
+    CHECK(approxEq(evalPost(2.0, {ssh}), 1.5));
+    CHECK(approxEq(evalPost(1.0, {ssa}), 0.5));
 }
 
 TEST_CASE("evaluator post scale and bias") {
-    CHECK(near(evalPost(3.0, {makePost("scale", 1.0, pmap({{"factor", pnum(2.0)}}))}), 6.0));
-    CHECK(near(evalPost(3.0, {makePost("scale", 0.5, pmap({{"factor", pnum(2.0)}}))}), 4.5));
-    CHECK(near(evalPost(3.0, {makePost("scale", 1.0, pmap({{"factor", pnum(0.0)}}))}), 0.0));
-    CHECK(near(evalPost(3.0, {makePost("bias", 1.0, pmap({{"bias", pnum(2.0)}}))}), 5.0));
-    CHECK(near(evalPost(3.0, {makePost("bias", 0.5, pmap({{"bias", pnum(2.0)}}))}), 4.0));
-    CHECK(near(evalPost(3.0, {makePost("bias", 0.0, pmap({{"bias", pnum(2.0)}}))}), 3.0));
+    CHECK(approxEq(evalPost(3.0, {makePost("scale", 1.0, pmap({{"factor", pnum(2.0)}}))}), 6.0));
+    CHECK(approxEq(evalPost(3.0, {makePost("scale", 0.5, pmap({{"factor", pnum(2.0)}}))}), 4.5));
+    CHECK(approxEq(evalPost(3.0, {makePost("scale", 1.0, pmap({{"factor", pnum(0.0)}}))}), 0.0));
+    CHECK(approxEq(evalPost(3.0, {makePost("bias", 1.0, pmap({{"bias", pnum(2.0)}}))}), 5.0));
+    CHECK(approxEq(evalPost(3.0, {makePost("bias", 0.5, pmap({{"bias", pnum(2.0)}}))}), 4.0));
+    CHECK(approxEq(evalPost(3.0, {makePost("bias", 0.0, pmap({{"bias", pnum(2.0)}}))}), 3.0));
 }
 
 TEST_CASE("evaluator post: weight 0 identity / weight 0.5 midpoint for all 10 ops") {
@@ -1462,8 +1463,8 @@ TEST_CASE("evaluator post: weight 0 identity / weight 0.5 midpoint for all 10 op
         const double v0 = evalPost(c.x, {makePost(c.op, 0.0, c.params)});
         const double v1 = evalPost(c.x, {makePost(c.op, 1.0, c.params)});
         const double vh = evalPost(c.x, {makePost(c.op, 0.5, c.params)});
-        CHECK(near(v0, c.x, 1e-6));
-        CHECK(near(vh, 0.5 * (c.x + v1), 1e-5));
+        CHECK(approxEq(v0, c.x, 1e-6));
+        CHECK(approxEq(vh, 0.5 * (c.x + v1), 1e-5));
     }
 }
 
@@ -1474,27 +1475,27 @@ TEST_CASE("evaluator post: weight 0 identity / weight 0.5 midpoint for all 10 op
 TEST_CASE("evaluator masks: none and plate_id") {
     FakeSpatialMasks sp;
     sp.plate = 7;
-    CHECK(near(evalSetWithMask(makeMask("none"), testPoint(), &sp), 2.0));
-    CHECK(near(evalSetWithMask(makeMask("plate_id", pmap({{"plate_id", pnum(7.0)}})),
+    CHECK(approxEq(evalSetWithMask(makeMask("none"), testPoint(), &sp), 2.0));
+    CHECK(approxEq(evalSetWithMask(makeMask("plate_id", pmap({{"plate_id", pnum(7.0)}})),
                                testPoint(), &sp), 2.0));
-    CHECK(near(evalSetWithMask(makeMask("plate_id", pmap({{"plate_id", pnum(8.0)}})),
+    CHECK(approxEq(evalSetWithMask(makeMask("plate_id", pmap({{"plate_id", pnum(8.0)}})),
                                testPoint(), &sp), 0.0));
-    CHECK(near(evalSetWithMask(makeMask("plate_id", pmap({{"id", pnum(7.0)}})),
+    CHECK(approxEq(evalSetWithMask(makeMask("plate_id", pmap({{"id", pnum(7.0)}})),
                                testPoint(), &sp), 2.0));
 }
 
 TEST_CASE("evaluator masks: plate_type single and sequence") {
     FakeSpatialMasks sp;
     sp.plate_type = "oceanic";
-    CHECK(near(evalSetWithMask(makeMask("plate_type", pmap({{"type", pstr("oceanic")}})),
+    CHECK(approxEq(evalSetWithMask(makeMask("plate_type", pmap({{"type", pstr("oceanic")}})),
                                testPoint(), &sp), 2.0));
-    CHECK(near(evalSetWithMask(makeMask("plate_type", pmap({{"type", pstr("continental")}})),
+    CHECK(approxEq(evalSetWithMask(makeMask("plate_type", pmap({{"type", pstr("continental")}})),
                                testPoint(), &sp), 0.0));
-    CHECK(near(evalSetWithMask(
+    CHECK(approxEq(evalSetWithMask(
                    makeMask("plate_type",
                             pmap({{"types", pseq({pstr("a"), pstr("oceanic")})}})),
                    testPoint(), &sp), 2.0));
-    CHECK(near(evalSetWithMask(
+    CHECK(approxEq(evalSetWithMask(
                    makeMask("plate_type", pmap({{"types", pseq({pstr("a"), pstr("b")})}})),
                    testPoint(), &sp), 0.0));
 }
@@ -1509,44 +1510,44 @@ TEST_CASE("evaluator masks: distance_to_boundary and all four falloffs") {
                               falloff);
         return evalSetWithMask(m, testPoint(), &sp) / 2.0;
     };
-    CHECK(near(weightAt("linear"), 0.5));
-    CHECK(near(weightAt("quadratic"), 0.25));
-    CHECK(near(weightAt("smoothstep"), 0.5));
-    CHECK(near(weightAt("exp"), 0.119202922022, 1e-6));
+    CHECK(approxEq(weightAt("linear"), 0.5));
+    CHECK(approxEq(weightAt("quadratic"), 0.25));
+    CHECK(approxEq(weightAt("smoothstep"), 0.5));
+    CHECK(approxEq(weightAt("exp"), 0.119202922022, 1e-6));
     CHECK(sp.last_target == "convergent");
 
     // Edges: d=0 -> 1, d>=max -> 0, negative -> clamp to 1, NaN -> 0.
     sp.boundary = 0.0;
-    CHECK(near(weightAt("linear"), 1.0));
+    CHECK(approxEq(weightAt("linear"), 1.0));
     sp.boundary = 800.0;
-    CHECK(near(weightAt("linear"), 0.0));
+    CHECK(approxEq(weightAt("linear"), 0.0));
     sp.boundary = 2000.0;
-    CHECK(near(weightAt("linear"), 0.0));
+    CHECK(approxEq(weightAt("linear"), 0.0));
     sp.boundary = -100.0;
-    CHECK(near(weightAt("linear"), 1.0));
+    CHECK(approxEq(weightAt("linear"), 1.0));
     sp.boundary = std::numeric_limits<double>::quiet_NaN();
-    CHECK(near(weightAt("linear"), 0.0));
+    CHECK(approxEq(weightAt("linear"), 0.0));
 
     // Default target is "any"; empty falloff defaults to linear.
     sp.boundary = 400.0;
     MaskSpec m = makeMask("distance_to_boundary", pmap({{"max_distance", pnum(800.0)}}));
-    CHECK(near(evalSetWithMask(m, testPoint(), &sp) / 2.0, 0.5));
+    CHECK(approxEq(evalSetWithMask(m, testPoint(), &sp) / 2.0, 0.5));
     CHECK(sp.last_target == "any");
 }
 
 TEST_CASE("evaluator masks: distance_to_coast") {
     FakeSpatialMasks sp;
     sp.coast = 100.0;
-    CHECK(near(evalSetWithMask(
+    CHECK(approxEq(evalSetWithMask(
                    makeMask("distance_to_coast", pmap({{"max_distance", pnum(200.0)}}),
                             "linear"),
                    testPoint(), &sp), 1.0));  // mask 0.5 * lv 2
-    CHECK(near(evalSetWithMask(
+    CHECK(approxEq(evalSetWithMask(
                    makeMask("distance_to_coast", pmap({{"max_distance", pnum(200.0)}}),
                             "quadratic"),
                    testPoint(), &sp), 0.5));  // mask 0.25 * 2
     sp.coast = std::numeric_limits<double>::infinity();
-    CHECK(near(evalSetWithMask(
+    CHECK(approxEq(evalSetWithMask(
                    makeMask("distance_to_coast", pmap({{"max_distance", pnum(200.0)}})),
                    testPoint(), &sp), 0.0));
 }
@@ -1564,7 +1565,7 @@ TEST_CASE("evaluator masks: elevation_range uses current accumulated value") {
                                    ApplyMode::Add, 1.0, m))),
             {});
         REQUIRE(ev.ok());
-        CHECK(near(ev.value().evaluate_bake(testPoint()), 510.0));
+        CHECK(approxEq(ev.value().evaluate_bake(testPoint()), 510.0));
     }
     MaskSpec m_out = makeMask("elevation_range",
                               pmap({{"min", pnum(600.0)}, {"max", pnum(1000.0)}}));
@@ -1576,15 +1577,15 @@ TEST_CASE("evaluator masks: elevation_range uses current accumulated value") {
                                    ApplyMode::Add, 1.0, m_out))),
             {});
         REQUIRE(ev.ok());
-        CHECK(near(ev.value().evaluate_bake(testPoint()), 500.0));
+        CHECK(approxEq(ev.value().evaluate_bake(testPoint()), 500.0));
     }
     // On the first layer cur == 0: range 0..0 passes, range 1..2 does not.
     FakeSpatialMasks sp;
-    CHECK(near(evalSetWithMask(
+    CHECK(approxEq(evalSetWithMask(
                    makeMask("elevation_range", pmap({{"min", pnum(0.0)},
                                                      {"max", pnum(0.0)}})),
                    testPoint(), &sp), 2.0));
-    CHECK(near(evalSetWithMask(
+    CHECK(approxEq(evalSetWithMask(
                    makeMask("elevation_range", pmap({{"min", pnum(1.0)},
                                                      {"max", pnum(2.0)}})),
                    testPoint(), &sp), 0.0));
@@ -1595,28 +1596,28 @@ TEST_CASE("evaluator masks: latitude in degrees, inclusive bounds") {
     MaskSpec m = makeMask("latitude", pmap({{"min", pnum(20.0)}, {"max", pnum(40.0)}}));
     CylCoord p = testPoint();
     p.lat = 30.0 * kPi / 180.0;
-    CHECK(near(evalSetWithMask(m, p, &sp), 2.0));
+    CHECK(approxEq(evalSetWithMask(m, p, &sp), 2.0));
     p.lat = 20.0 * kPi / 180.0;
-    CHECK(near(evalSetWithMask(m, p, &sp), 2.0));
+    CHECK(approxEq(evalSetWithMask(m, p, &sp), 2.0));
     p.lat = 40.0 * kPi / 180.0;
-    CHECK(near(evalSetWithMask(m, p, &sp), 2.0));
+    CHECK(approxEq(evalSetWithMask(m, p, &sp), 2.0));
     p.lat = 50.0 * kPi / 180.0;
-    CHECK(near(evalSetWithMask(m, p, &sp), 0.0));
+    CHECK(approxEq(evalSetWithMask(m, p, &sp), 0.0));
     p.lat = -30.0 * kPi / 180.0;
-    CHECK(near(evalSetWithMask(m, p, &sp), 0.0));
+    CHECK(approxEq(evalSetWithMask(m, p, &sp), 0.0));
 }
 
 TEST_CASE("evaluator masks: biome single and sequence") {
     FakeSpatialMasks sp;
     sp.biome = "desert";
-    CHECK(near(evalSetWithMask(makeMask("biome", pmap({{"biome", pstr("desert")}})),
+    CHECK(approxEq(evalSetWithMask(makeMask("biome", pmap({{"biome", pstr("desert")}})),
                                testPoint(), &sp), 2.0));
-    CHECK(near(evalSetWithMask(makeMask("biome", pmap({{"biome", pstr("tundra")}})),
+    CHECK(approxEq(evalSetWithMask(makeMask("biome", pmap({{"biome", pstr("tundra")}})),
                                testPoint(), &sp), 0.0));
-    CHECK(near(evalSetWithMask(
+    CHECK(approxEq(evalSetWithMask(
                    makeMask("biome", pmap({{"biomes", pseq({pstr("tundra"), pstr("desert")})}})),
                    testPoint(), &sp), 2.0));
-    CHECK(near(evalSetWithMask(
+    CHECK(approxEq(evalSetWithMask(
                    makeMask("biome", pmap({{"biomes", pseq({pstr("tundra"), pstr("taiga")})}})),
                    testPoint(), &sp), 0.0));
 }
@@ -1624,37 +1625,37 @@ TEST_CASE("evaluator masks: biome single and sequence") {
 TEST_CASE("evaluator masks: chunk_coord hash number and string") {
     FakeSpatialMasks sp;
     sp.chunk = 3735928559ULL;  // 0xDEADBEEF
-    CHECK(near(evalSetWithMask(
+    CHECK(approxEq(evalSetWithMask(
                    makeMask("chunk_coord", pmap({{"hash", pnum(3735928559.0)}})),
                    testPoint(), &sp), 2.0));
-    CHECK(near(evalSetWithMask(
+    CHECK(approxEq(evalSetWithMask(
                    makeMask("chunk_coord", pmap({{"hash", pstr("3735928559")}})),
                    testPoint(), &sp), 2.0));
-    CHECK(near(evalSetWithMask(makeMask("chunk_coord", pmap({{"hash", pnum(123.0)}})),
+    CHECK(approxEq(evalSetWithMask(makeMask("chunk_coord", pmap({{"hash", pnum(123.0)}})),
                                testPoint(), &sp), 0.0));
 }
 
 TEST_CASE("evaluator masks: field name, nonzero and range variants") {
     FakeSpatialMasks sp;
     sp.field = 5.0;
-    CHECK(near(evalSetWithMask(makeMask("field", pmap({{"name", pstr("elev")}})),
+    CHECK(approxEq(evalSetWithMask(makeMask("field", pmap({{"name", pstr("elev")}})),
                                testPoint(), &sp), 2.0));
     CHECK(sp.last_field == "elev");
     sp.field = 0.0;
-    CHECK(near(evalSetWithMask(makeMask("field", pmap({{"field", pstr("elev2")}})),
+    CHECK(approxEq(evalSetWithMask(makeMask("field", pmap({{"field", pstr("elev2")}})),
                                testPoint(), &sp), 0.0));
     CHECK(sp.last_field == "elev2");
     sp.field = 5.0;
-    CHECK(near(evalSetWithMask(
+    CHECK(approxEq(evalSetWithMask(
                    makeMask("field", pmap({{"name", pstr("elev")},
                                            {"min", pnum(3.0)}, {"max", pnum(6.0)}})),
                    testPoint(), &sp), 2.0));
-    CHECK(near(evalSetWithMask(
+    CHECK(approxEq(evalSetWithMask(
                    makeMask("field", pmap({{"name", pstr("elev")},
                                            {"min", pnum(6.0)}, {"max", pnum(10.0)}})),
                    testPoint(), &sp), 0.0));
     sp.field = std::numeric_limits<double>::quiet_NaN();
-    CHECK(near(evalSetWithMask(makeMask("field", pmap({{"name", pstr("elev")}})),
+    CHECK(approxEq(evalSetWithMask(makeMask("field", pmap({{"name", pstr("elev")}})),
                                testPoint(), &sp), 0.0));
 }
 
@@ -1676,50 +1677,50 @@ TEST_CASE("evaluator masks: composites all/any/not/blend") {
     MaskSpec all;
     all.type = "all";
     all.children = {frac, one};
-    CHECK(near(weight(all), 0.5));
+    CHECK(approxEq(weight(all), 0.5));
 
     MaskSpec any;
     any.type = "any";
     any.children = {frac, one};
-    CHECK(near(weight(any), 1.0));
+    CHECK(approxEq(weight(any), 1.0));
 
     MaskSpec any2;
     any2.type = "any";
     any2.children = {frac, zero};
-    CHECK(near(weight(any2), 0.5));
+    CHECK(approxEq(weight(any2), 0.5));
 
     MaskSpec notOne;
     notOne.type = "not";
     notOne.children = {one};
-    CHECK(near(weight(notOne), 0.0));
+    CHECK(approxEq(weight(notOne), 0.0));
 
     MaskSpec notZero;
     notZero.type = "not";
     notZero.children = {zero};
-    CHECK(near(weight(notZero), 1.0));
+    CHECK(approxEq(weight(notZero), 1.0));
 
     MaskSpec blend;
     blend.type = "blend";
     blend.children = {frac, one};
-    CHECK(near(weight(blend), 0.75));  // default weight 0.5
+    CHECK(approxEq(weight(blend), 0.75));  // default weight 0.5
     blend.params = pmap({{"weight", pnum(0.25)}});
-    CHECK(near(weight(blend), 0.625));
+    CHECK(approxEq(weight(blend), 0.625));
     blend.params = pmap({{"weight", pnum(0.0)}});
-    CHECK(near(weight(blend), 0.5));
+    CHECK(approxEq(weight(blend), 0.5));
     blend.params = pmap({{"weight", pnum(1.0)}});
-    CHECK(near(weight(blend), 1.0));
+    CHECK(approxEq(weight(blend), 1.0));
 
     // Nested: all(plate_type match, not(plate_id wrong)) == 1.
     MaskSpec nested;
     nested.type = "all";
     nested.children = {one, notZero};
-    CHECK(near(weight(nested), 1.0));
+    CHECK(approxEq(weight(nested), 1.0));
 
     // all with 3 children multiplies fractional weights: 0.5 * 0.5 * 1 = 0.25
     MaskSpec all3;
     all3.type = "all";
     all3.children = {frac, frac, one};
-    CHECK(near(weight(all3), 0.25));
+    CHECK(approxEq(weight(all3), 0.25));
 }
 
 TEST_CASE("evaluator masks: layer weight multiplies mask weight") {
@@ -1739,7 +1740,7 @@ TEST_CASE("evaluator masks: layer weight multiplies mask weight") {
         eo);
     REQUIRE(ev.ok());
     // effective = 0.5 * 0.5 = 0.25 => 1 + 0.25 * 2 = 1.5
-    CHECK(near(ev.value().evaluate_bake(testPoint()), 1.5));
+    CHECK(approxEq(ev.value().evaluate_bake(testPoint()), 1.5));
 }
 
 // ===========================================================================
@@ -1758,7 +1759,7 @@ TEST_CASE("evaluator order: layer.post runs before apply.mode") {
         {});
     REQUIRE(ev.ok());
     // post(2) = 6, then add to base: 1 + 6 = 7 (if post were after apply: 9)
-    CHECK(near(ev.value().evaluate_bake(testPoint()), 7.0));
+    CHECK(approxEq(ev.value().evaluate_bake(testPoint()), 7.0));
 }
 
 TEST_CASE("evaluator order: layer.post chain preserves declaration order") {
@@ -1774,7 +1775,7 @@ TEST_CASE("evaluator order: layer.post chain preserves declaration order") {
                                 makePost("scale", 1.0, pmap({{"factor", pnum(3.0)}}))}))),
         {});
     REQUIRE(ev1.ok());
-    CHECK(near(ev1.value().evaluate_bake(testPoint()), 10.0));
+    CHECK(approxEq(ev1.value().evaluate_bake(testPoint()), 10.0));
 
     // scale 3 then bias 1 on value 2: 2 * 3 + 1 = 7; + base 1 = 8
     FakePlugin f3;
@@ -1788,7 +1789,7 @@ TEST_CASE("evaluator order: layer.post chain preserves declaration order") {
                                 makePost("bias", 1.0, pmap({{"bias", pnum(1.0)}}))}))),
         {});
     REQUIRE(ev2.ok());
-    CHECK(near(ev2.value().evaluate_bake(testPoint()), 8.0));
+    CHECK(approxEq(ev2.value().evaluate_bake(testPoint()), 8.0));
 }
 
 TEST_CASE("evaluator stack.post: not applied by evaluate_*, apply_stack_post applies once") {
@@ -1798,11 +1799,11 @@ TEST_CASE("evaluator stack.post: not applied by evaluate_*, apply_stack_post app
         {makePost("scale", 1.0, pmap({{"factor", pnum(2.0)}}))});
     auto ev = mustCreate(std::move(plan));
     const float bake = ev.evaluate_bake(testPoint());
-    CHECK(near(bake, 1.5, 1e-6));
-    CHECK(near(ev.apply_stack_post(1.5f), 3.0, 1e-6));  // once => 3, twice would be 6
+    CHECK(approxEq(bake, 1.5, 1e-6));
+    CHECK(approxEq(ev.apply_stack_post(1.5f), 3.0, 1e-6));  // once => 3, twice would be 6
     const float h = bake + 0.5f + ev.evaluate_runtime(testPoint());  // 2.0
-    CHECK(near(h, 2.0, 1e-6));
-    CHECK(near(ev.apply_stack_post(h), 4.0, 1e-6));
+    CHECK(approxEq(h, 2.0, 1e-6));
+    CHECK(approxEq(ev.apply_stack_post(h), 4.0, 1e-6));
 }
 
 TEST_CASE("evaluator stack.post: operation order and weight") {
@@ -1815,18 +1816,18 @@ TEST_CASE("evaluator stack.post: operation order and weight") {
     // scale 2 then clamp [0,5]: h=1 -> 2; h=3 -> clamp(6)=5.
     auto evA = makeEv({makePost("scale", 1.0, pmap({{"factor", pnum(2.0)}})),
                        makePost("clamp", 1.0, pmap({{"min", pnum(0.0)}, {"max", pnum(5.0)}}))});
-    CHECK(near(evA.apply_stack_post(1.0f), 2.0, 1e-6));
-    CHECK(near(evA.apply_stack_post(3.0f), 5.0, 1e-6));
+    CHECK(approxEq(evA.apply_stack_post(1.0f), 2.0, 1e-6));
+    CHECK(approxEq(evA.apply_stack_post(3.0f), 5.0, 1e-6));
 
     // clamp [0,5] then scale 2: h=3 -> 3 -> 6.
     auto evB = makeEv({makePost("clamp", 1.0, pmap({{"min", pnum(0.0)}, {"max", pnum(5.0)}})),
                        makePost("scale", 1.0, pmap({{"factor", pnum(2.0)}}))});
-    CHECK(near(evB.apply_stack_post(3.0f), 6.0, 1e-6));
-    CHECK(near(evB.apply_stack_post(7.0f), 10.0, 1e-6));
+    CHECK(approxEq(evB.apply_stack_post(3.0f), 6.0, 1e-6));
+    CHECK(approxEq(evB.apply_stack_post(7.0f), 10.0, 1e-6));
 
     // weight on stack.post op: scale 2 weight 0.5 on h=1 -> 1.5.
     auto evC = makeEv({makePost("scale", 0.5, pmap({{"factor", pnum(2.0)}}))});
-    CHECK(near(evC.apply_stack_post(1.0f), 1.5, 1e-6));
+    CHECK(approxEq(evC.apply_stack_post(1.0f), 1.5, 1e-6));
 }
 
 // ===========================================================================
@@ -1844,10 +1845,10 @@ TEST_CASE("evaluator B16: runtime add layer") {
     const float bake = ev.evaluate_bake(testPoint());
     const float full = ev.evaluate_full_stack(testPoint());
     const float rt = ev.evaluate_runtime(testPoint());
-    CHECK(near(bake, 3.0, 1e-6));
-    CHECK(near(full, 6.0, 1e-6));
-    CHECK(near(rt, 3.0, 1e-6));
-    CHECK(near(static_cast<double>(bake) + static_cast<double>(rt),
+    CHECK(approxEq(bake, 3.0, 1e-6));
+    CHECK(approxEq(full, 6.0, 1e-6));
+    CHECK(approxEq(rt, 3.0, 1e-6));
+    CHECK(approxEq(static_cast<double>(bake) + static_cast<double>(rt),
                static_cast<double>(full), 1e-5));
 }
 
@@ -1860,10 +1861,10 @@ TEST_CASE("evaluator B16: runtime mul layer (depends on bake base)") {
     const float bake = ev.evaluate_bake(testPoint());
     const float full = ev.evaluate_full_stack(testPoint());
     const float rt = ev.evaluate_runtime(testPoint());
-    CHECK(near(bake, 2.0, 1e-6));
-    CHECK(near(full, 6.0, 1e-6));
-    CHECK(near(rt, 4.0, 1e-6));
-    CHECK(near(static_cast<double>(bake) + static_cast<double>(rt),
+    CHECK(approxEq(bake, 2.0, 1e-6));
+    CHECK(approxEq(full, 6.0, 1e-6));
+    CHECK(approxEq(rt, 4.0, 1e-6));
+    CHECK(approxEq(static_cast<double>(bake) + static_cast<double>(rt),
                static_cast<double>(full), 1e-5));
 }
 
@@ -1877,10 +1878,10 @@ TEST_CASE("evaluator B16: runtime blend and max layers") {
         const float bake = ev.evaluate_bake(testPoint());
         const float full = ev.evaluate_full_stack(testPoint());
         const float rt = ev.evaluate_runtime(testPoint());
-        CHECK(near(bake, 2.0, 1e-6));
-        CHECK(near(full, 3.5, 1e-6));
-        CHECK(near(rt, 1.5, 1e-6));
-        CHECK(near(static_cast<double>(bake) + static_cast<double>(rt),
+        CHECK(approxEq(bake, 2.0, 1e-6));
+        CHECK(approxEq(full, 3.5, 1e-6));
+        CHECK(approxEq(rt, 1.5, 1e-6));
+        CHECK(approxEq(static_cast<double>(bake) + static_cast<double>(rt),
                    static_cast<double>(full), 1e-5));
     }
     {
@@ -1892,10 +1893,10 @@ TEST_CASE("evaluator B16: runtime blend and max layers") {
         const float bake = ev.evaluate_bake(testPoint());
         const float full = ev.evaluate_full_stack(testPoint());
         const float rt = ev.evaluate_runtime(testPoint());
-        CHECK(near(bake, 2.0, 1e-6));
-        CHECK(near(full, 5.0, 1e-6));
-        CHECK(near(rt, 3.0, 1e-6));
-        CHECK(near(static_cast<double>(bake) + static_cast<double>(rt),
+        CHECK(approxEq(bake, 2.0, 1e-6));
+        CHECK(approxEq(full, 5.0, 1e-6));
+        CHECK(approxEq(rt, 3.0, 1e-6));
+        CHECK(approxEq(static_cast<double>(bake) + static_cast<double>(rt),
                    static_cast<double>(full), 1e-5));
     }
     {
@@ -1907,10 +1908,10 @@ TEST_CASE("evaluator B16: runtime blend and max layers") {
         const float bake = ev.evaluate_bake(testPoint());
         const float full = ev.evaluate_full_stack(testPoint());
         const float rt = ev.evaluate_runtime(testPoint());
-        CHECK(near(bake, 5.0, 1e-6));
-        CHECK(near(full, 1.0, 1e-6));
-        CHECK(near(rt, -4.0, 1e-6));
-        CHECK(near(static_cast<double>(bake) + static_cast<double>(rt),
+        CHECK(approxEq(bake, 5.0, 1e-6));
+        CHECK(approxEq(full, 1.0, 1e-6));
+        CHECK(approxEq(rt, -4.0, 1e-6));
+        CHECK(approxEq(static_cast<double>(bake) + static_cast<double>(rt),
                    static_cast<double>(full), 1e-5));
     }
     {
@@ -1922,10 +1923,10 @@ TEST_CASE("evaluator B16: runtime blend and max layers") {
         const float bake = ev.evaluate_bake(testPoint());
         const float full = ev.evaluate_full_stack(testPoint());
         const float rt = ev.evaluate_runtime(testPoint());
-        CHECK(near(bake, 0.25, 1e-6));
-        CHECK(near(full, 0.4, 1e-6));
-        CHECK(near(rt, 0.15, 1e-6));
-        CHECK(near(static_cast<double>(bake) + static_cast<double>(rt),
+        CHECK(approxEq(bake, 0.25, 1e-6));
+        CHECK(approxEq(full, 0.4, 1e-6));
+        CHECK(approxEq(rt, 0.15, 1e-6));
+        CHECK(approxEq(static_cast<double>(bake) + static_cast<double>(rt),
                    static_cast<double>(full), 1e-5));
     }
 }
@@ -1943,9 +1944,9 @@ TEST_CASE("evaluator B16: runtime layer masked out contributes zero") {
                      makeLayer("r", &r, Stage::Runtime, fakeParams(3.0), ApplyMode::Mul,
                                1.0, m))),
         eo);
-    CHECK(near(ev.evaluate_bake(testPoint()), 2.0, 1e-6));
-    CHECK(near(ev.evaluate_runtime(testPoint()), 0.0, 1e-6));
-    CHECK(near(ev.evaluate_full_stack(testPoint()), 2.0, 1e-6));
+    CHECK(approxEq(ev.evaluate_bake(testPoint()), 2.0, 1e-6));
+    CHECK(approxEq(ev.evaluate_runtime(testPoint()), 0.0, 1e-6));
+    CHECK(approxEq(ev.evaluate_full_stack(testPoint()), 2.0, 1e-6));
 }
 
 // ===========================================================================
@@ -2001,8 +2002,8 @@ TEST_CASE("evaluator create enforces plugin stage capability and validate()") {
     auto evRuntime = NoiseStackEvaluator::create(makePlan(
         0, layerList(makeLayer("l", &both, Stage::Runtime, fakeParams(2.0), ApplyMode::Set, 1.0))));
     REQUIRE(evRuntime.ok());
-    CHECK(near(evRuntime.value().evaluate_runtime(testPoint()), 2.0, 1e-6));
-    CHECK(near(evRuntime.value().evaluate_bake(testPoint()), 0.0, 1e-6));
+    CHECK(approxEq(evRuntime.value().evaluate_runtime(testPoint()), 2.0, 1e-6));
+    CHECK(approxEq(evRuntime.value().evaluate_bake(testPoint()), 0.0, 1e-6));
 
     // DomainWarpOnly curl as a layer is rejected at both stages.
     auto curlLayerPlan = makePlan(
@@ -2243,7 +2244,7 @@ TEST_CASE("evaluator non-finite inputs and outputs are finite") {
     // Non-finite z is treated as 0.0 -> finite normal result.
     const float withZ = ev.evaluate_bake(CylCoord{0.5, 0.2, nan});
     CHECK(std::isfinite(withZ));
-    CHECK(near(withZ, 2.0, 1e-6));
+    CHECK(approxEq(withZ, 2.0, 1e-6));
     CHECK(std::isfinite(ev.evaluate_full_stack(CylCoord{0.5, 0.2, inf})));
     CHECK(std::isfinite(ev.apply_stack_post(std::numeric_limits<float>::quiet_NaN())));
     CHECK(std::isfinite(ev.apply_stack_post(std::numeric_limits<float>::infinity())));
@@ -2270,7 +2271,7 @@ TEST_CASE("evaluator non-finite plugin output is treated as 0.0") {
         auto ev = mustCreate(makePlan(
             0, layerList(makeLayer("b", &fakeOne, Stage::Bake, fakeParams(1.5), ApplyMode::Set, 1.0),
                 makeLayer("d", &fakeNan, Stage::Bake, fakeParams(nan), ApplyMode::Add, 1.0))));
-        CHECK(near(ev.evaluate_bake(testPoint()), 1.5, 1e-6));
+        CHECK(approxEq(ev.evaluate_bake(testPoint()), 1.5, 1e-6));
     }
 }
 
@@ -2278,18 +2279,18 @@ TEST_CASE("evaluator post-op non-finite result falls back to input; huge outputs
     // scale by 1e308 on a ~1e30 value: op result inf -> fallback keeps x.
     const double v = evalPost(1e30, {makePost("scale", 1.0, pmap({{"factor", pnum(1e308)}}))});
     CHECK(std::isfinite(v));
-    CHECK(near(v, 1e30, 1e24));
+    CHECK(approxEq(v, 1e30, 1e24));
 
     // Clamp op keeps result finite for extreme input.
     const double vc = evalPost(1e30, {makePost("clamp", 1.0,
                                                pmap({{"min", pnum(0.0)}, {"max", pnum(10.0)}}))});
     CHECK(std::isfinite(vc));
-    CHECK(near(vc, 10.0, 1e-5));
+    CHECK(approxEq(vc, 10.0, 1e-5));
 
     // pow with huge exponent overflows op result -> fallback keeps x.
     const double vp = evalPost(1e10, {makePost("pow", 1.0, pmap({{"exponent", pnum(1e9)}}))});
     CHECK(std::isfinite(vp));
-    CHECK(near(vp, 1e10, 1e9));
+    CHECK(approxEq(vp, 1e10, 1e9));
 }
 
 TEST_CASE("evaluator finite double above FLT_MAX saturates to +-FLT_MAX") {

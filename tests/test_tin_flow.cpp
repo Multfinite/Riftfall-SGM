@@ -1063,6 +1063,34 @@ TEST_CASE("FlowGraph: Ponor sink is not breached and is exempt from route B1") {
     for (const FlowEdge& e : g.edges) CHECK_FALSE(e.breached);
 }
 
+TEST_CASE("FlowGraph: TIN Ponor with a lower neighbour routes by normal steepest descent") {
+    // Header [G]3: step 1 routes every non-Ocean vertex with a lower TIN
+    // neighbour, including a TIN-kind Ponor; only a Ponor surface sink stays
+    // without an outgoing edge. Vertex 0 (Ponor, 10) has lower neighbours
+    // 1 (5) and 2 (Ocean, 0), steepest descent goes to 2.
+    const auto rt = Tin::build(
+        {mkVertex(0.0, 0.0, 10.0f, NodeKind::Ponor), mkVertex(1.0, 0.0, 5.0f),
+         mkVertex(0.0, 1.0, 0.0f)},
+        {{0, 1, 2}});
+    REQUIRE(rt.ok());
+    const Tin& tin = rt.value();
+    CHECK(tin.steepestDescent(0) == 2u);
+
+    const auto rg = buildFlowGraph(tin, 0.0f);
+    REQUIRE(rg.ok());
+    const FlowGraph& g = rg.value();
+    CHECK(g.nodes[0].kind == NodeKind::Ponor);
+    CHECK(g.nodes[2].kind == NodeKind::Ocean);
+    REQUIRE(g.outEdgesOf(0).size() == 1u);
+    const FlowEdge& e = g.edges[g.outEdgesOf(0)[0]];
+    CHECK(e.from == 0u);
+    CHECK(e.to == 2u);
+    CHECK_FALSE(e.breached);
+    CHECK(g.allNonOceanRouted());
+    CHECK(g.allReachOcean());
+    requireTopoValid(g);
+}
+
 TEST_CASE("FlowGraph: Ponor is excluded from breaching paths") {
     // Hexagon in cyclic order 0..5, triangulated as a fan from vertex 5:
     //   chain  0(sink,10) - 1(20) - 2(Ponor,5) - 3(20) - 4(Ocean,0)
@@ -1088,7 +1116,10 @@ TEST_CASE("FlowGraph: Ponor is excluded from breaching paths") {
     const FlowGraph& g = rg.value();
     CHECK(g.nodes[2].kind == NodeKind::Ponor);
     CHECK(g.nodes[4].kind == NodeKind::Ocean);
-    // Ponor never gets an outgoing (breached or normal) edge.
+    // This Ponor is a surface sink (steepestDescent(2) == 2), so it gets no
+    // outgoing edge at all and breaching never touches it. (A TIN-kind Ponor
+    // with a lower neighbour would receive an ordinary steepest-descent
+    // surface edge; only breaching excludes Ponor - header [G]3.)
     CHECK(g.outEdgesOf(2).empty());
     for (const FlowEdge& e : g.edges) CHECK(e.from != 2u);
     // Sink 0 reaches Ocean via the helper bypass 0 -> 5 -> 4.

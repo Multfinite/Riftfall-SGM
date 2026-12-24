@@ -71,7 +71,7 @@ constexpr double kCurlAmp = 0.05;
 constexpr double kRuntimeFreq = 3.0;
 constexpr const char* kMapId = "riftfall_w12";
 
-bool near(double a, double b, double tol) { return std::fabs(a - b) <= tol; }
+bool approxEq(double a, double b, double tol) { return std::fabs(a - b) <= tol; }
 
 bool contains(const std::string& haystack, const std::string& needle) {
     return haystack.find(needle) != std::string::npos;
@@ -502,8 +502,8 @@ TEST_CASE("rbf: two points — midpoint average, monotonic decay, order independ
     CHECK(fA > 3.0);       // strongly pulled toward +4 at sample A
     CHECK(fA < 4.0);       // but not exact (eps smoothing, finite B weight)
     CHECK(fB < -3.0);      // symmetric negative side
-    CHECK(near(fMid, 0.0, 1e-12));  // equal distances -> exact cancellation
-    CHECK(near(fNearA, -fNearB, 1e-9));  // odd symmetry about the midpoint
+    CHECK(approxEq(fMid, 0.0, 1e-12));  // equal distances -> exact cancellation
+    CHECK(approxEq(fNearA, -fNearB, 1e-9));  // odd symmetry about the midpoint
     CHECK(std::fabs(fNearA) > std::fabs(fMid));  // decays toward midpoint
     CHECK(std::fabs(fA) > std::fabs(fNearA));    // increases toward sample
 
@@ -673,7 +673,7 @@ TEST_CASE("rbf: cylindrical metric — lat difference counts, z ignored") {
     REQUIRE(b2.ok());
     CHECK(b2.value().evaluate(CylCoord{2.0, 0.0, 0.0}) > 4.0);
     CHECK(b2.value().evaluate(CylCoord{2.0, 1.0, 0.0}) < -4.0);
-    CHECK(near(b2.value().evaluate(CylCoord{2.0, 0.5, 0.0}), 0.0, 1e-12));
+    CHECK(approxEq(b2.value().evaluate(CylCoord{2.0, 0.5, 0.0}), 0.0, 1e-12));
     // z is auxiliary and not part of the metric: same lon/lat, different z.
     CHECK(b2.value().evaluate(CylCoord{2.0, 0.0, 123.0}) ==
           b2.value().evaluate(CylCoord{2.0, 0.0, 0.0}));
@@ -1041,10 +1041,10 @@ TEST_CASE("sparse: no exceptions == base bake + RBF + runtime (+ post)") {
         CHECK(v.erosionDelta == 0.0f);
         const CylCoord p{s.tin.vertices[i].pos.lon, s.tin.vertices[i].pos.lat, 0.0};
         const float exp = expectedNoDelta(evRes.value(), rbfRes.value(), p);
-        CHECK(near(v.height, exp, 1e-5));
-        CHECK(near(v.h_bake, evRes.value().evaluate_bake(p), 0.0));
-        CHECK(near(v.h_rbf, rbfRes.value().evaluate(p), 0.0));
-        CHECK(near(v.h_detail, evRes.value().evaluate_runtime(p), 0.0));
+        CHECK(approxEq(v.height, exp, 1e-5));
+        CHECK(approxEq(v.h_bake, evRes.value().evaluate_bake(p), 0.0));
+        CHECK(approxEq(v.h_rbf, rbfRes.value().evaluate(p), 0.0));
+        CHECK(approxEq(v.h_detail, evRes.value().evaluate_runtime(p), 0.0));
     }
 }
 
@@ -1182,7 +1182,7 @@ TEST_CASE("h: composition matches apply_stack_post(bake + RBF + runtime) + spars
         CHECK(v.h_bake == hb);
         CHECK(v.h_rbf == hr);
         CHECK(v.h_detail == hd);
-        CHECK(near(v.height, post + expDelta, 1e-5));
+        CHECK(approxEq(v.height, post + expDelta, 1e-5));
         CHECK(v.erosionDelta == expDelta);
         CHECK(std::isfinite(v.height));
     }
@@ -1195,7 +1195,7 @@ TEST_CASE("h: composition matches apply_stack_post(bake + RBF + runtime) + spars
         // Decomposition fields are the pre-post inputs; height is post + delta.
         const float expPost = created.value().evaluator().apply_stack_post(
             v.h_bake + v.h_rbf + v.h_detail);
-        CHECK(near(v.height, expPost + v.erosionDelta, 1e-5));
+        CHECK(approxEq(v.height, expPost + v.erosionDelta, 1e-5));
     }
 }
 
@@ -1234,7 +1234,7 @@ TEST_CASE("h: sparse delta is an exact per-vertex correction added after stack.p
         float expected = 0.0f;
         if (i == 5) expected = 0.25f;
         if (i == 51) expected = -0.125f;
-        CHECK(near(diff, expected, 1e-6));
+        CHECK(approxEq(diff, expected, 1e-6));
         // Kinds are identical (exceptions id 10/20 present in both).
         CHECK(resA.value().vertices[i].kind == resB.value().vertices[i].kind);
     }
@@ -1310,7 +1310,7 @@ TEST_CASE("h: zero EROSION_POINT -> RBF 0, height = apply_stack_post(bake + runt
         const float expectedDelta = (i == 5) ? 0.25f : (i == 51) ? -0.125f : 0.0f;
         const float expPost = created.value().evaluator().apply_stack_post(
             v.h_bake + 0.0f + v.h_detail);
-        CHECK(near(v.height, expPost + expectedDelta, 1e-5));
+        CHECK(approxEq(v.height, expPost + expectedDelta, 1e-5));
     }
 }
 
@@ -1402,7 +1402,7 @@ TEST_CASE("rivers: RIVER_REACH/POLYLINE_POINT attached, seam-continuous B6 prese
     CHECK(rivers[0].polyline[1].lon == 6.45);
     CHECK(rivers[0].polyline[2].lon == 6.70);
     CHECK(rivers[0].polyline[2].lon > core::kTwoPi);  // seam lift preserved
-    CHECK(near(rivers[0].polyline[1].lat, 0.15, 1e-12));
+    CHECK(approxEq(rivers[0].polyline[1].lat, 0.15, 1e-12));
     for (std::size_t i = 1; i < rivers[0].polyline.size(); ++i) {
         CHECK(std::fabs(rivers[0].polyline[i].lon - rivers[0].polyline[i - 1].lon) <
               core::kPi);
@@ -1567,7 +1567,7 @@ TEST_CASE("full vs sparse: same AotBake -> identical heights, kinds, deltas, fac
         CHECK(a.vertices[i].id == b.vertices[i].id);
         CHECK(a.vertices[i].lon == b.vertices[i].lon);
         CHECK(a.vertices[i].lat == b.vertices[i].lat);
-        CHECK(near(a.vertices[i].height, b.vertices[i].height, 1e-6));
+        CHECK(approxEq(a.vertices[i].height, b.vertices[i].height, 1e-6));
         CHECK(a.vertices[i].height == b.vertices[i].height);
         CHECK(a.vertices[i].kind == b.vertices[i].kind);
         CHECK(a.vertices[i].erosionDelta == b.vertices[i].erosionDelta);

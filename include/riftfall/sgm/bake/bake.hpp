@@ -77,6 +77,13 @@
 //    [0, 2*pi) and lat in [-pi/2, pi/2] (B5). No silent wrapping anywhere in
 //    bake: out-of-range inputs are failures (callers canonicalize with
 //    CylCoord::wrap() first).
+//    Latitude tolerance [G]: canonicalLat() accepts latitude in
+//    [-pi/2 - kLatEps, +pi/2 + kLatEps] with kLatEps = 1e-12. The narrow
+//    tolerance absorbs floating-point conversion at the poles (e.g. a
+//    canonical +pi/2 that rounds one ulp past the bound); inputs beyond
+//    +-(pi/2 + 1e-12) are rejected. This is a numeric tolerance, not silent
+//    wrapping: literal B5 [-pi/2, pi/2] applies modulo kLatEps for PLATE
+//    seeds, TIN_VERTEX, FLOW_NODE, EROSION_POINT and polyline latitude.
 //
 // 9. NOISE_STACK_HASH: mandatory on bake/validate/gate. version MUST be 2;
 //    map_id must be non-empty, at most 31 bytes, contain no embedded NUL, and
@@ -175,6 +182,8 @@ inline bool canonicalLon(double lon) {
     return std::isfinite(lon) && lon >= 0.0 && lon < core::kTwoPi;
 }
 
+// Canonical latitude: [-pi/2 - kLatEps, +pi/2 + kLatEps] (see header [G] 8:
+// kLatEps absorbs fp conversion at the poles; anything beyond is rejected).
 inline bool canonicalLat(double lat) {
     return std::isfinite(lat) && lat >= -core::kHalfPi - kLatEps &&
            lat <= core::kHalfPi + kLatEps;

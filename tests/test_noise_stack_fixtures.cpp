@@ -1,4 +1,4 @@
-#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#define DOCTEST_CONFIG_IMPLEMENT
 #include <doctest/doctest.h>
 
 #include "riftfall/sgm/core/cyl_coord.hpp"
@@ -54,16 +54,43 @@ namespace {
 
 namespace fs = std::filesystem;
 
+// Directory of argv[0], captured in main() below (empty until then).
+fs::path gArgv0Dir;
+
 fs::path fixtureRoot() {
     const fs::path file = fs::path(__FILE__);
     std::vector<fs::path> candidates;
-    // Normal layout: tests/test_noise_stack_fixtures.cpp -> tests/fixtures/noise
+    // (a) __FILE__-relative: tests/test_noise_stack_fixtures.cpp ->
+    //     tests/fixtures/noise (normal layout), plus a nested-copy fallback.
     candidates.push_back(file.parent_path() / "fixtures" / "noise");
-    // Fallbacks for copies where __FILE__ is relative or cwd differs.
     candidates.push_back(file.parent_path().parent_path() / "tests" / "fixtures" / "noise");
-    candidates.push_back(fs::current_path() / "tests" / "fixtures" / "noise");
-    candidates.push_back(fs::current_path() / "fixtures" / "noise");
-    candidates.push_back(fs::current_path().parent_path() / "tests" / "fixtures" / "noise");
+    // (b) walk upward from the current working directory (root launch,
+    //     tests/, or a build/exe directory nested under the repo root).
+    {
+        std::error_code ec;
+        fs::path dir = fs::current_path(ec);
+        if (!ec) {
+            for (int depth = 0; depth < 8 && !dir.empty(); ++depth) {
+                candidates.push_back(dir / "tests" / "fixtures" / "noise");
+                candidates.push_back(dir / "fixtures" / "noise");
+                const fs::path parent = dir.parent_path();
+                if (parent == dir) break;
+                dir = parent;
+            }
+        }
+    }
+    // (c) walk upward from the executable directory (argv[0]); also covers
+    //     running the binary from a build dir via an absolute path.
+    if (!gArgv0Dir.empty()) {
+        fs::path dir = gArgv0Dir;
+        for (int depth = 0; depth < 8 && !dir.empty(); ++depth) {
+            candidates.push_back(dir / "tests" / "fixtures" / "noise");
+            candidates.push_back(dir / "fixtures" / "noise");
+            const fs::path parent = dir.parent_path();
+            if (parent == dir) break;
+            dir = parent;
+        }
+    }
     for (const auto& c : candidates) {
         std::error_code ec;
         if (fs::exists(c / "base_noise_stack.yaml", ec)) return c;
@@ -98,6 +125,45 @@ int countOccurrences(const std::string& haystack, const std::string& needle) {
         pos += needle.size();
     }
     return n;
+}
+
+// Count lines whose first non-blank characters equal `prefix` (comment- and
+// indentation-independent: comments start with '#', so they never match).
+int countTrimmedPrefixLines(const std::string& text, const std::string& prefix) {
+    std::istringstream in(text);
+    std::string line;
+    int n = 0;
+    while (std::getline(in, line)) {
+        const std::size_t b = line.find_first_not_of(" \t\r");
+        if (b == std::string::npos) continue;
+        if (line.compare(b, prefix.size(), prefix) == 0) ++n;
+    }
+    return n;
+}
+
+// Top-level key at column 0 (e.g. the §6.3 `noise_stack:` wrapper).
+bool hasTopLevelKey(const std::string& text, const std::string& key) {
+    std::istringstream in(text);
+    std::string line;
+    while (std::getline(in, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.rfind(key, 0) == 0) return true;
+    }
+    return false;
+}
+
+// Remove YAML comments ('#' to end of line; fixture values never contain '#')
+// so count/negative invariants ignore prose in comments.
+std::string stripComments(const std::string& text) {
+    std::istringstream in(text);
+    std::ostringstream out;
+    std::string line;
+    while (std::getline(in, line)) {
+        const std::size_t hash = line.find('#');
+        if (hash != std::string::npos) line.erase(hash);
+        out << line << '\n';
+    }
+    return out.str();
 }
 
 // Literal string drift check: every listed token must appear in the text.
@@ -512,7 +578,7 @@ const NoiseLayerSpec* findLayerSpec(const MapConfig& cfg, const std::string& id)
     return nullptr;
 }
 
-bool near(double a, double b, double tol = 1e-4) {
+bool approxEq(double a, double b, double tol = 1e-4) {
     return std::fabs(a - b) <= tol;
 }
 
@@ -802,6 +868,45 @@ TEST_CASE("fixtures: invalid/*.yaml exist, one rule each, expected keys") {
         "mode: add",
     });
     CHECK(countOccurrences(dup, "id: dup") == 2);
+
+    // Comment-independent count invariants + key parameter tokens per
+    // invalid fixture (stripComments removes '#' prose, so counts cannot be
+    // satisfied by comments).
+    const std::string gabor_code = stripComments(gabor);
+    CHECK(countTrimmedPrefixLines(gabor_code, "- id:") == 1);
+    CHECK(countTrimmedPrefixLines(gabor_code, "- id: only_gabor") == 1);
+    CHECK(hasTopLevelKey(gabor_code, "noise_stack:"));
+    CHECK(countTrimmedPrefixLines(gabor_code, "noise_stack:") == 1);
+    CHECK(countTrimmedPrefixLines(gabor_code, "stage: runtime") == 1);
+    expectContainsAll(gabor_code, {
+        "version: 2",
+        "params: { frequency: 0.02, anisotropy: 2.5 }",
+    });
+
+    const std::string both_code = stripComments(both);
+    CHECK(countTrimmedPrefixLines(both_code, "- id:") == 1);
+    CHECK(countTrimmedPrefixLines(both_code, "- id: both_seeds") == 1);
+    CHECK(hasTopLevelKey(both_code, "noise_stack:"));
+    CHECK(countTrimmedPrefixLines(both_code, "noise_stack:") == 1);
+    expectContainsAll(both_code, {
+        "version: 2",
+        "params: { frequency: 0.01, octaves: 3, lacunarity: 2.0, gain: 0.5 }",
+        "seed: 0x100",
+        "seed_mask: { type: plate_id, op: xor, salt: 0xCAFE }",
+    });
+
+    const std::string dup_code = stripComments(dup);
+    CHECK(countTrimmedPrefixLines(dup_code, "- id:") == 2);
+    CHECK(countTrimmedPrefixLines(dup_code, "- id: dup") == 2);
+    CHECK(hasTopLevelKey(dup_code, "noise_stack:"));
+    CHECK(countTrimmedPrefixLines(dup_code, "noise_stack:") == 1);
+    expectContainsAll(dup_code, {
+        "version: 2",
+        "params: { frequency: 0.05, octaves: 4, lacunarity: 2.0, gain: 0.5 }",
+        "weight: 0.1",
+        "mode: set",
+        "mode: add",
+    });
 }
 
 TEST_CASE("fixtures: README documents purpose, errata and C1/B1 adapter role") {
@@ -879,6 +984,60 @@ TEST_CASE("fixtures: every builder token appears in the matching YAML (drift cro
     }
     REQUIRE(europa.extends.has_value());
     CHECK(contains(europa_text, "extends: " + *europa.extends));
+
+    // --- Comment-independent count invariants (R9 P3-1/P3-2) --------------
+    // Comments are stripped before counting, so prose cannot satisfy counts.
+    const std::string base_code = stripComments(base_text);
+    const std::string europa_code = stripComments(europa_text);
+
+    // base has exactly 3 layers (base_folds, ridge_boost, micro_detail) and
+    // the §6.3 top-level `noise_stack:` wrapper exactly once.
+    CHECK(countTrimmedPrefixLines(base_code, "- id:") == 3);
+    CHECK(countTrimmedPrefixLines(base_code, "- id: base_folds") == 1);
+    CHECK(countTrimmedPrefixLines(base_code, "- id: ridge_boost") == 1);
+    CHECK(countTrimmedPrefixLines(base_code, "- id: micro_detail") == 1);
+    CHECK(hasTopLevelKey(base_code, "noise_stack:"));
+    CHECK(countTrimmedPrefixLines(base_code, "noise_stack:") == 1);
+
+    // europa override_noise_stack has exactly 2 layers and NO `noise_stack:`
+    // wrapper (§6.4 top-level form).
+    CHECK(countTrimmedPrefixLines(europa_code, "- id:") == 2);
+    CHECK(countTrimmedPrefixLines(europa_code, "- id: ridge_boost") == 1);
+    CHECK(countTrimmedPrefixLines(europa_code, "- id: new_ice_detail") == 1);
+    CHECK_FALSE(hasTopLevelKey(europa_code, "noise_stack:"));
+    CHECK(countTrimmedPrefixLines(europa_code, "noise_stack:") == 0);
+
+    // Exactly one runtime layer in europa: new_ice_detail (perlin
+    // europa_detail). gabor/europa_ice is only the bake override
+    // ridge_boost, so no uncommented gabor line carries a runtime stage.
+    CHECK(countTrimmedPrefixLines(europa_code, "plugin: gabor") == 1);
+    CHECK(countTrimmedPrefixLines(europa_code, "stage: runtime") == 1);
+    const std::size_t code_new_pos = europa_code.find("id: new_ice_detail");
+    REQUIRE(code_new_pos != std::string::npos);
+    const std::string code_new_tail = europa_code.substr(code_new_pos);
+    CHECK(contains(code_new_tail, "type: europa_detail"));
+    CHECK(contains(code_new_tail, "stage: runtime"));
+    CHECK_FALSE(contains(code_new_tail, "europa_ice"));
+    CHECK_FALSE(contains(code_new_tail, "gabor"));
+    const std::size_t code_ridge_pos = europa_code.find("id: ridge_boost");
+    REQUIRE(code_ridge_pos != std::string::npos);
+    REQUIRE(code_ridge_pos < code_new_pos);
+    const std::string code_ridge_block =
+        europa_code.substr(code_ridge_pos, code_new_pos - code_ridge_pos);
+    CHECK(contains(code_ridge_block, "type: europa_ice"));
+    CHECK_FALSE(contains(code_ridge_block, "stage: runtime"));
+    {
+        bool gabor_on_runtime_line = false;
+        std::istringstream in(europa_code);
+        std::string line;
+        while (std::getline(in, line)) {
+            if (contains(line, "gabor") && contains(line, "stage: runtime")) {
+                gabor_on_runtime_line = true;
+            }
+        }
+        INFO("no uncommented gabor line may carry stage: runtime");
+        CHECK_FALSE(gabor_on_runtime_line);
+    }
 }
 
 // ===========================================================================
@@ -918,10 +1077,10 @@ TEST_CASE("base: compile ok (strict parse hook), plan structure, seeds, masks, p
     const ParamValue* aniso = ridge_raw.find("anisotropy");
     REQUIRE(aniso != nullptr);
     CHECK(aniso->is_number());
-    CHECK(near(aniso->as_number(), 3.0));
+    CHECK(approxEq(aniso->as_number(), 3.0));
     const ParamValue* freq = ridge_raw.find("frequency");
     REQUIRE(freq != nullptr);
-    CHECK(near(freq->as_number(), 0.02));
+    CHECK(approxEq(freq->as_number(), 0.02));
     const ParamValue* orient = ridge_raw.find("orientation");
     REQUIRE(orient != nullptr);
     REQUIRE(orient->is_map());
@@ -930,7 +1089,7 @@ TEST_CASE("base: compile ok (strict parse hook), plan structure, seeds, masks, p
     CHECK(osrc->as_string() == "connects_land");
     const ParamValue* ofb = orient->find("fallback");
     REQUIRE(ofb != nullptr);
-    CHECK(near(ofb->as_number(), 0.0));
+    CHECK(approxEq(ofb->as_number(), 0.0));
 
     // Parsed params populated by the strict hook.
     REQUIRE(plan.layers[0].params.has_value());
@@ -942,17 +1101,17 @@ TEST_CASE("base: compile ok (strict parse hook), plan structure, seeds, masks, p
     REQUIRE(g0 != nullptr);
     REQUIRE(g1 != nullptr);
     REQUIRE(rs != nullptr);
-    CHECK(near(g0->frequency, 0.02));
-    CHECK(near(g0->anisotropy, 2.5));
+    CHECK(approxEq(g0->frequency, 0.02));
+    CHECK(approxEq(g0->anisotropy, 2.5));
     CHECK(g0->orientation.source == "connects_land");
-    CHECK(near(g0->orientation.fallback, 0.0));
-    CHECK(near(g1->frequency, 0.02));
-    CHECK(near(g1->anisotropy, 3.0));
+    CHECK(approxEq(g0->orientation.fallback, 0.0));
+    CHECK(approxEq(g1->frequency, 0.02));
+    CHECK(approxEq(g1->anisotropy, 3.0));
     CHECK(g1->orientation.source == "connects_land");
-    CHECK(near(rs->frequency, 0.01));
+    CHECK(approxEq(rs->frequency, 0.01));
     CHECK(rs->octaves == 5);
-    CHECK(near(rs->lacunarity, 2.0));
-    CHECK(near(rs->gain, 0.5));
+    CHECK(approxEq(rs->lacunarity, 2.0));
+    CHECK(approxEq(rs->gain, 0.5));
 
     // Seeds (§6.5): seed_mask plate_id xor 0xCAFE; constants 0x100 / 0x200.
     CHECK(plan.layers[0].seed_source.kind == SeedSourceKind::Mask);
@@ -966,10 +1125,10 @@ TEST_CASE("base: compile ok (strict parse hook), plan structure, seeds, masks, p
 
     // Apply modes / weights / masks.
     CHECK(plan.layers[0].apply.mode == ApplyMode::Set);
-    CHECK(near(plan.layers[0].apply.weight, 1.0));
+    CHECK(approxEq(plan.layers[0].apply.weight, 1.0));
     CHECK_FALSE(plan.layers[0].apply.mask.has_value());
     CHECK(plan.layers[1].apply.mode == ApplyMode::Add);
-    CHECK(near(plan.layers[1].apply.weight, 0.6));
+    CHECK(approxEq(plan.layers[1].apply.weight, 0.6));
     REQUIRE(plan.layers[1].apply.mask.has_value());
     const MaskSpec& m1 = *plan.layers[1].apply.mask;
     CHECK(m1.type == "distance_to_boundary");
@@ -978,27 +1137,27 @@ TEST_CASE("base: compile ok (strict parse hook), plan structure, seeds, masks, p
     CHECK(m1.params.find("target") != nullptr);
     CHECK(m1.params.find("target")->as_string() == "convergent");
     CHECK(m1.params.find("max_distance") != nullptr);
-    CHECK(near(m1.params.find("max_distance")->as_number(), 800.0));
+    CHECK(approxEq(m1.params.find("max_distance")->as_number(), 800.0));
     CHECK(plan.layers[2].apply.mode == ApplyMode::Add);
-    CHECK(near(plan.layers[2].apply.weight, 0.15));
+    CHECK(approxEq(plan.layers[2].apply.weight, 0.15));
     REQUIRE(plan.layers[2].apply.mask.has_value());
     const MaskSpec& m2 = *plan.layers[2].apply.mask;
     CHECK(m2.type == "elevation_range");
     CHECK(m2.falloff.empty());
-    CHECK(near(m2.params.find("min")->as_number(), 100.0));
-    CHECK(near(m2.params.find("max")->as_number(), 2500.0));
+    CHECK(approxEq(m2.params.find("min")->as_number(), 100.0));
+    CHECK(approxEq(m2.params.find("max")->as_number(), 2500.0));
 
     // Post stack [terrace(min 0, max 4000, steps 8, weight 0.3), clamp(0,4000)].
     REQUIRE(plan.post.size() == 2);
     CHECK(plan.post[0].op == "terrace");
-    CHECK(near(plan.post[0].weight, 0.3));
-    CHECK(near(plan.post[0].params.find("steps")->as_number(), 8.0));
-    CHECK(near(plan.post[0].params.find("min")->as_number(), 0.0));
-    CHECK(near(plan.post[0].params.find("max")->as_number(), 4000.0));
+    CHECK(approxEq(plan.post[0].weight, 0.3));
+    CHECK(approxEq(plan.post[0].params.find("steps")->as_number(), 8.0));
+    CHECK(approxEq(plan.post[0].params.find("min")->as_number(), 0.0));
+    CHECK(approxEq(plan.post[0].params.find("max")->as_number(), 4000.0));
     CHECK(plan.post[1].op == "clamp");
-    CHECK(near(plan.post[1].weight, 1.0));
-    CHECK(near(plan.post[1].params.find("min")->as_number(), 0.0));
-    CHECK(near(plan.post[1].params.find("max")->as_number(), 4000.0));
+    CHECK(approxEq(plan.post[1].weight, 1.0));
+    CHECK(approxEq(plan.post[1].params.find("min")->as_number(), 0.0));
+    CHECK(approxEq(plan.post[1].params.find("max")->as_number(), 4000.0));
 
     // Domain warp [curl_warp].
     REQUIRE(plan.warps.size() == 1);
@@ -1053,8 +1212,8 @@ TEST_CASE("base: evaluator create/evaluate finite, deterministic, B16, post, run
     auto merged = NoiseStackCompiler::merge(baseConfig(), fixtureCompileOptions());
     REQUIRE(merged.ok());
     const CurlParams cp = curParamsFromMerged(merged.value());
-    CHECK(near(cp.frequency, 0.005));
-    CHECK(near(cp.amplitude, 50.0));
+    CHECK(approxEq(cp.frequency, 0.005));
+    CHECK(approxEq(cp.amplitude, 50.0));
 
     auto compiled = NoiseStackCompiler::compile(baseConfig(), fixtureCompileOptions(), 0xBEEF);
     REQUIRE(compiled.ok());
@@ -1090,7 +1249,7 @@ TEST_CASE("base: evaluator create/evaluate finite, deterministic, B16, post, run
             CHECK(rt1 == rt2);
             CHECK(full1 == full2);
             // B16: bake + runtime == full up to final float rounding.
-            CHECK(near(static_cast<double>(bake1) + static_cast<double>(rt1),
+            CHECK(approxEq(static_cast<double>(bake1) + static_cast<double>(rt1),
                        static_cast<double>(full1), 1e-5));
             // §6.3 runtime layer micro_detail is masked by elevation_range
             // 100..2500 over the current stack value cur in [-1.6, 1.6] (< 100)
@@ -1103,13 +1262,13 @@ TEST_CASE("base: evaluator create/evaluate finite, deterministic, B16, post, run
     // stack.post applied once on final height (terrace 8 steps over 0..4000,
     // weight 0.3 -> lerp, then clamp 0..4000).
     // 600 -> staircase floor(0.15*8)/8*4000 = 500 -> lerp(600,500,0.3) = 570.
-    CHECK(near(static_cast<double>(ev.apply_stack_post(600.0f)), 570.0, 1e-3));
+    CHECK(approxEq(static_cast<double>(ev.apply_stack_post(600.0f)), 570.0, 1e-3));
     // 2700 -> floor(0.675*8)=5 -> 2500 -> lerp = 2640.
-    CHECK(near(static_cast<double>(ev.apply_stack_post(2700.0f)), 2640.0, 1e-3));
+    CHECK(approxEq(static_cast<double>(ev.apply_stack_post(2700.0f)), 2640.0, 1e-3));
     // -100 -> terrace(-100) = -500 -> lerp = -220 -> clamp = 0.
-    CHECK(near(static_cast<double>(ev.apply_stack_post(-100.0f)), 0.0, 1e-3));
+    CHECK(approxEq(static_cast<double>(ev.apply_stack_post(-100.0f)), 0.0, 1e-3));
     // 5000 -> terrace = 5000 -> lerp = 5000 -> clamp = 4000.
-    CHECK(near(static_cast<double>(ev.apply_stack_post(5000.0f)), 4000.0, 1e-3));
+    CHECK(approxEq(static_cast<double>(ev.apply_stack_post(5000.0f)), 4000.0, 1e-3));
 
     // Orientation source comes from the fixture (connects_land).
     CHECK(orient.last_source == "connects_land");
@@ -1210,29 +1369,29 @@ TEST_CASE("europa: merge extends base — types, overrides, replace, layers orde
     REQUIRE(fold != nullptr);
     CHECK(fold->plugin == "gabor");
     REQUIRE(fold->params.is_map());
-    CHECK(near(fold->params.find("frequency")->as_number(), 0.04));
-    CHECK(near(fold->params.find("anisotropy")->as_number(), 2.5));
+    CHECK(approxEq(fold->params.find("frequency")->as_number(), 0.04));
+    CHECK(approxEq(fold->params.find("anisotropy")->as_number(), 2.5));
     const ParamValue* orient = fold->params.find("orientation");
     REQUIRE(orient != nullptr);
     REQUIRE(orient->is_map());
     CHECK(orient->find("source")->as_string() == "connects_land");
-    CHECK(near(orient->find("fallback")->as_number(), 0.0));
+    CHECK(approxEq(orient->find("fallback")->as_number(), 0.0));
 
     // micro_ridges: full replacement — octaves 7, frequency 0.02, gain 0.5.
     const NoiseTypeSpec* ridges = findType(m, "micro_ridges");
     REQUIRE(ridges != nullptr);
     CHECK(ridges->plugin == "ridged_simplex");
-    CHECK(near(ridges->params.find("frequency")->as_number(), 0.02));
-    CHECK(near(ridges->params.find("octaves")->as_number(), 7.0));
-    CHECK(near(ridges->params.find("lacunarity")->as_number(), 2.0));
-    CHECK(near(ridges->params.find("gain")->as_number(), 0.5));
+    CHECK(approxEq(ridges->params.find("frequency")->as_number(), 0.02));
+    CHECK(approxEq(ridges->params.find("octaves")->as_number(), 7.0));
+    CHECK(approxEq(ridges->params.find("lacunarity")->as_number(), 2.0));
+    CHECK(approxEq(ridges->params.find("gain")->as_number(), 0.5));
 
     // europa_ice: gabor 0.06 / 4.0, orientation source from_plates.
     const NoiseTypeSpec* ice = findType(m, "europa_ice");
     REQUIRE(ice != nullptr);
     CHECK(ice->plugin == "gabor");
-    CHECK(near(ice->params.find("frequency")->as_number(), 0.06));
-    CHECK(near(ice->params.find("anisotropy")->as_number(), 4.0));
+    CHECK(approxEq(ice->params.find("frequency")->as_number(), 0.06));
+    CHECK(approxEq(ice->params.find("anisotropy")->as_number(), 4.0));
     const ParamValue* ice_orient = ice->params.find("orientation");
     REQUIRE(ice_orient != nullptr);
     REQUIRE(ice_orient->is_map());
@@ -1242,17 +1401,17 @@ TEST_CASE("europa: merge extends base — types, overrides, replace, layers orde
     const NoiseTypeSpec* detail = findType(m, "europa_detail");
     REQUIRE(detail != nullptr);
     CHECK(detail->plugin == "perlin");
-    CHECK(near(detail->params.find("frequency")->as_number(), 0.05));
-    CHECK(near(detail->params.find("octaves")->as_number(), 4.0));
-    CHECK(near(detail->params.find("lacunarity")->as_number(), 2.0));
-    CHECK(near(detail->params.find("gain")->as_number(), 0.5));
+    CHECK(approxEq(detail->params.find("frequency")->as_number(), 0.05));
+    CHECK(approxEq(detail->params.find("octaves")->as_number(), 4.0));
+    CHECK(approxEq(detail->params.find("lacunarity")->as_number(), 2.0));
+    CHECK(approxEq(detail->params.find("gain")->as_number(), 0.5));
 
     // curl_warp untouched by europa.
     const NoiseTypeSpec* curl = findType(m, "curl_warp");
     REQUIRE(curl != nullptr);
     CHECK(curl->plugin == "curl");
-    CHECK(near(curl->params.find("frequency")->as_number(), 0.005));
-    CHECK(near(curl->params.find("amplitude")->as_number(), 50.0));
+    CHECK(approxEq(curl->params.find("frequency")->as_number(), 0.005));
+    CHECK(approxEq(curl->params.find("amplitude")->as_number(), 50.0));
 
     // Layers: base_folds, ridge_boost (replaced in place), micro_detail,
     // new_ice_detail (appended).
@@ -1267,13 +1426,13 @@ TEST_CASE("europa: merge extends base — types, overrides, replace, layers orde
     CHECK(m.layers[1].type == "europa_ice");
     CHECK(m.layers[1].stage == Stage::Bake);
     CHECK(m.layers[1].apply.mode == ApplyMode::Add);
-    CHECK(near(m.layers[1].apply.weight, 1.0));
+    CHECK(approxEq(m.layers[1].apply.weight, 1.0));
     CHECK_FALSE(m.layers[1].seed.has_value());
     CHECK_FALSE(m.layers[1].seed_mask.has_value());
     CHECK(m.layers[3].type == "europa_detail");
     CHECK(m.layers[3].stage == Stage::Runtime);
     CHECK(m.layers[3].apply.mode == ApplyMode::Add);
-    CHECK(near(m.layers[3].apply.weight, 0.05));
+    CHECK(approxEq(m.layers[3].apply.weight, 0.05));
 
     // Warp and post inherited from base.
     REQUIRE(m.domain_warp.size() == 1);
@@ -1316,13 +1475,13 @@ TEST_CASE("europa: compile ok — rule 8 passes (perlin Both at runtime), params
     // Apply modes/weights/masks.
     CHECK(plan.layers[0].apply.mode == ApplyMode::Set);
     CHECK(plan.layers[1].apply.mode == ApplyMode::Add);
-    CHECK(near(plan.layers[1].apply.weight, 1.0));
+    CHECK(approxEq(plan.layers[1].apply.weight, 1.0));
     CHECK_FALSE(plan.layers[1].apply.mask.has_value());
-    CHECK(near(plan.layers[2].apply.weight, 0.15));
+    CHECK(approxEq(plan.layers[2].apply.weight, 0.15));
     REQUIRE(plan.layers[2].apply.mask.has_value());
     CHECK(plan.layers[2].apply.mask->type == "elevation_range");
     CHECK(plan.layers[3].apply.mode == ApplyMode::Add);
-    CHECK(near(plan.layers[3].apply.weight, 0.05));
+    CHECK(approxEq(plan.layers[3].apply.weight, 0.05));
     CHECK_FALSE(plan.layers[3].apply.mask.has_value());
 
     // Seeds: base_folds plate_id mask; ridge_boost/ new_ice_detail default
@@ -1348,21 +1507,21 @@ TEST_CASE("europa: compile ok — rule 8 passes (perlin Both at runtime), params
     REQUIRE(g1 != nullptr);
     REQUIRE(rs != nullptr);
     REQUIRE(pl != nullptr);
-    CHECK(near(g0->frequency, 0.04));            // override merge
-    CHECK(near(g0->anisotropy, 2.5));            // base preserved
+    CHECK(approxEq(g0->frequency, 0.04));            // override merge
+    CHECK(approxEq(g0->anisotropy, 2.5));            // base preserved
     CHECK(g0->orientation.source == "connects_land");
-    CHECK(near(g1->frequency, 0.06));
-    CHECK(near(g1->anisotropy, 4.0));
+    CHECK(approxEq(g1->frequency, 0.06));
+    CHECK(approxEq(g1->anisotropy, 4.0));
     CHECK(g1->orientation.source == "from_plates");
-    CHECK(near(g1->orientation.fallback, 0.0));  // struct default
-    CHECK(near(rs->frequency, 0.02));
+    CHECK(approxEq(g1->orientation.fallback, 0.0));  // struct default
+    CHECK(approxEq(rs->frequency, 0.02));
     CHECK(rs->octaves == 7);
-    CHECK(near(rs->lacunarity, 2.0));
-    CHECK(near(rs->gain, 0.5));
-    CHECK(near(pl->frequency, 0.05));
+    CHECK(approxEq(rs->lacunarity, 2.0));
+    CHECK(approxEq(rs->gain, 0.5));
+    CHECK(approxEq(pl->frequency, 0.05));
     CHECK(pl->octaves == 4);
-    CHECK(near(pl->lacunarity, 2.0));
-    CHECK(near(pl->gain, 0.5));
+    CHECK(approxEq(pl->lacunarity, 2.0));
+    CHECK(approxEq(pl->gain, 0.5));
 
     // Warp/post inherited from base.
     REQUIRE(plan.warps.size() == 1);
@@ -1411,8 +1570,8 @@ TEST_CASE("europa: evaluator uses base curl_warp params, finite/deterministic, B
     REQUIRE(merged.ok());
     // europa does not override curl_warp: resolved warp params are base's.
     const CurlParams cp = curParamsFromMerged(merged.value());
-    CHECK(near(cp.frequency, 0.005));
-    CHECK(near(cp.amplitude, 50.0));
+    CHECK(approxEq(cp.frequency, 0.005));
+    CHECK(approxEq(cp.amplitude, 50.0));
 
     auto compiled = NoiseStackCompiler::compile(europaConfig(), fixtureCompileOptions(), 0xBEEF);
     REQUIRE(compiled.ok());
@@ -1447,7 +1606,7 @@ TEST_CASE("europa: evaluator uses base curl_warp params, finite/deterministic, B
             CHECK(rt == ev.evaluate_runtime(p));
             CHECK(full == ev.evaluate_full_stack(p));
             // B16: bake + runtime == full up to float rounding.
-            CHECK(near(static_cast<double>(bake) + static_cast<double>(rt),
+            CHECK(approxEq(static_cast<double>(bake) + static_cast<double>(rt),
                        static_cast<double>(full), 1e-5));
             // new_ice_detail (perlin, add 0.05, unmasked) is active at runtime.
             if (std::fabs(static_cast<double>(rt)) > 1e-6) ++runtime_nonzero;
@@ -1467,6 +1626,108 @@ TEST_CASE("europa: evaluator uses base curl_warp params, finite/deterministic, B
     auto created2 = NoiseStackEvaluator::create(std::move(compiled2.value()), eo2);
     REQUIRE(created2.ok());
     CHECK(sumAbsBakeDifference(ev, created2.value()) > 1e-6);
+}
+
+// ---------------------------------------------------------------------------
+// Europa control: isolate the new_ice_detail runtime contribution (R9 P3-3)
+// ---------------------------------------------------------------------------
+
+TEST_CASE("europa: runtime contribution is isolated to new_ice_detail (control without it)") {
+    // Control = europaConfig() with new_ice_detail removed from the
+    // override_noise_stack patch (same base + ridge_boost bake layers,
+    // same micro_detail runtime layer that is masked out in the synthetic
+    // range). So control full == bake, and europa differs from control only
+    // by the new_ice_detail runtime layer.
+    MapConfig control = europaConfig();
+    REQUIRE(control.override_noise_stack.has_value());
+    REQUIRE(control.override_noise_stack->layers.has_value());
+    {
+        std::vector<NoiseLayerSpec> kept;
+        for (const auto& l : *control.override_noise_stack->layers) {
+            if (l.id != "new_ice_detail") kept.push_back(l);
+        }
+        REQUIRE(kept.size() == 1u);
+        CHECK(kept[0].id == "ridge_boost");
+        control.override_noise_stack->layers = std::move(kept);
+    }
+
+    auto merged_control = NoiseStackCompiler::merge(control, fixtureCompileOptions());
+    REQUIRE(merged_control.ok());
+    REQUIRE(merged_control.value().layers.size() == 3u);
+    for (const auto& l : merged_control.value().layers) {
+        CHECK(l.id != "new_ice_detail");
+    }
+
+    auto merged_europa = NoiseStackCompiler::merge(europaConfig(), fixtureCompileOptions());
+    REQUIRE(merged_europa.ok());
+    REQUIRE(merged_europa.value().layers.size() == 4u);
+    REQUIRE(merged_europa.value().layers[3].id == "new_ice_detail");
+
+    const CurlParams cp = curParamsFromMerged(merged_europa.value());
+    CHECK(approxEq(cp.frequency, 0.005));
+    CHECK(approxEq(cp.amplitude, 50.0));
+
+    FakeSeedContext seedCtx;
+    FakeSpatialMasks masks;
+    masks.boundary = 0.0;
+    FakeOrientation orient;
+    EvaluatorOptions eo = makeWarpOptions(cp, cp.amplitude, &seedCtx, &masks, &orient);
+
+    auto ctrl_compiled = NoiseStackCompiler::compile(control, fixtureCompileOptions(), 0xBEEF);
+    REQUIRE(ctrl_compiled.ok());
+    auto ctrl_created = NoiseStackEvaluator::create(std::move(ctrl_compiled.value()), eo);
+    REQUIRE(ctrl_created.ok());
+    const NoiseStackEvaluator& ctrl = ctrl_created.value();
+
+    auto europa_compiled = NoiseStackCompiler::compile(europaConfig(), fixtureCompileOptions(), 0xBEEF);
+    REQUIRE(europa_compiled.ok());
+    auto europa_created = NoiseStackEvaluator::create(std::move(europa_compiled.value()), eo);
+    REQUIRE(europa_created.ok());
+    const NoiseStackEvaluator& ev = europa_created.value();
+
+    CHECK(ctrl.layer_count() == 3u);
+    CHECK(ctrl.warp_count() == 1u);
+    CHECK(ev.layer_count() == 4u);
+    CHECK(ev.warp_count() == 1u);
+
+    int detail_nonzero = 0;
+    int full_differs = 0;
+    const double lons[] = {0.2, 1.1, 2.7, 4.9};
+    const double lats[] = {-0.6, 0.1, 1.0};
+    for (double lon : lons) {
+        for (double lat : lats) {
+            const CylCoord p{lon, lat, 0.0};
+            const float c_bake = ctrl.evaluate_bake(p);
+            const float c_rt = ctrl.evaluate_runtime(p);
+            const float c_full = ctrl.evaluate_full_stack(p);
+
+            const float e_bake = ev.evaluate_bake(p);
+            const float e_rt = ev.evaluate_runtime(p);
+            const float e_full = ev.evaluate_full_stack(p);
+
+            // Control: no runtime layer in the platform range (micro_detail
+            // is masked out as in the base fixture) => runtime == 0 and
+            // full == bake exactly.
+            CHECK(c_rt == 0.0f);
+            CHECK(c_full == c_bake);
+
+            // Same base + ridge_boost bake layers => identical bake height.
+            CHECK(e_bake == c_bake);
+
+            // B16: bake + runtime == full (up to final float rounding).
+            CHECK(approxEq(static_cast<double>(e_bake) + static_cast<double>(e_rt),
+                           static_cast<double>(e_full), 1e-5));
+            // The runtime contribution equals full(europa) - full(control),
+            // i.e. it is exactly the new_ice_detail layer.
+            CHECK(approxEq(static_cast<double>(e_rt),
+                           static_cast<double>(e_full) - static_cast<double>(c_full),
+                           1e-5));
+            if (std::fabs(static_cast<double>(e_rt)) > 1e-6) ++detail_nonzero;
+            if (e_full != c_full) ++full_differs;
+        }
+    }
+    CHECK(detail_nonzero > 0);
+    CHECK(full_differs > 0);
 }
 
 // ===========================================================================
@@ -1695,4 +1956,17 @@ TEST_CASE("determinism: compile twice equal; yaml_hash sensitive; generator_seed
         REQUIRE(c.ok());
         CHECK(c.value().yaml_hash != e1.value().yaml_hash);
     }
+}
+
+// Custom main (instead of DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN) so argv[0] can
+// be captured before doctest consumes the arguments; fixtureRoot() uses the
+// executable directory as one of its search candidates.
+int main(int argc, char** argv) {
+    if (argc > 0 && argv[0] != nullptr && argv[0][0] != '\0') {
+        std::error_code ec;
+        fs::path exe = fs::absolute(fs::path(argv[0]), ec);
+        if (!ec) gArgv0Dir = exe.parent_path();
+    }
+    doctest::Context ctx(argc, argv);
+    return ctx.run();
 }

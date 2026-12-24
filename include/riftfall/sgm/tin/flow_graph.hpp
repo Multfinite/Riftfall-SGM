@@ -41,16 +41,25 @@
 //    Sinks are processed in ascending id until none remain. Every node on a
 //    breach path reaches Ocean, so replacing its flow-next cannot create a
 //    cycle; the built graph is additionally checked with topoSort().
-//    PONOR EXCLUSION (Stage 3 "Ponor is not breaching"): a Ponor node is never
-//    an intermediate or target of the minimax sea path (skipped during
-//    relaxation) and reorient never assigns a flow-next to it. Rationale: a
-//    Ponor is already a sink transition (W9 subterranean outlet); in the W8
-//    surface-only graph it has no route to Ocean, so breaching through it
-//    would both invent a surface breached edge out of a Ponor and route a
-//    sink into a dead end. A depression whose only TIN-adjacency route to
-//    Ocean passes through a Ponor has no valid sea path and fails honestly
-//    under [G]4 (unreachable Ocean); an alternate TIN path that avoids the
-//    Ponor is still found. W9 subterranean edges will give Ponor its outlet.
+//    PONOR EXCLUSION (Stage 3 "Ponor is not breaching"): breaching never
+//    touches a Ponor node - it is never an intermediate or target of the
+//    minimax sea path (skipped during relaxation) and reorient never assigns
+//    a flow-next to it. This is NOT a claim that a TIN-kind Ponor can have no
+//    outgoing surface edge: step 1 (steepest descent) still assigns `next`
+//    to every non-Ocean vertex, so a TIN-kind Ponor with a strictly lower TIN
+//    neighbour gets an ordinary surface edge (breached = false). Only a
+//    Ponor that is also a surface sink (steepestDescent(v) == v) stays
+//    without an outgoing edge. Rationale: a Ponor is a sink transition (W9
+//    subterranean outlet); in the W8 surface-only graph a Ponor sink has no
+//    route to Ocean, so breaching through it would both invent a surface
+//    breached edge out of the Ponor and route a sink into a dead end. A
+//    depression whose only TIN-adjacency route to Ocean passes through a
+//    Ponor has no valid sea path and fails honestly under [G]4 (unreachable
+//    Ocean); an alternate TIN path that avoids the Ponor is still found. W9
+//    subterranean edges give Ponor its outlet; the W9 mixed builder
+//    (flow/connect_flow.hpp [G] 5) classifies a Ponor only when it is a
+//    surface sink with >= 1 Subterranean out-edge and otherwise keeps the
+//    TIN kind.
 //
 // 4. No ocean / unreachable ocean. If seaLevel or any elevation is non-finite
 //    -> failure. If no vertex has elevation <= seaLevel ("seaLevel below all
@@ -394,7 +403,11 @@ inline core::Result<FlowGraph> buildFlowGraph(const Tin& tin, float seaLevel) {
             "flow_graph.build: no Ocean node (seaLevel below all elevations)");
     }
 
-    // Step 1: steepest-descent surface next pointers.
+    // Step 1: steepest-descent surface next pointers. Every non-Ocean vertex
+    // with a strictly lower TIN neighbour is routed here - including a
+    // TIN-kind Ponor, which then gets an ordinary surface edge (breached =
+    // false). A Ponor with no lower neighbour stays a surface sink
+    // (next == kNone) and is excluded from breaching in step 2 (header [G]3).
     std::vector<std::uint32_t> next(n, kNone);
     for (std::size_t i = 0; i < n; ++i) {
         if (g.nodes[i].kind == core::NodeKind::Ocean) continue;
@@ -409,6 +422,8 @@ inline core::Result<FlowGraph> buildFlowGraph(const Tin& tin, float seaLevel) {
     }
 
     // Step 2: breach every remaining non-Ocean, non-Ponor sink (ascending id).
+    // A Ponor sink is never breached or reoriented; breaching also never
+    // replaces a Ponor's step-1 surface edge (it is never on a breach path).
     for (std::size_t s = 0; s < n; ++s) {
         std::size_t idx = s;
         for (;;) {
