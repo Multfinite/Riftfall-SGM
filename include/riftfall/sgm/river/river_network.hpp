@@ -129,12 +129,24 @@
 namespace riftfall::sgm::river {
 
 // One river reach (spec §4.1 / §4.3 RIVER_REACH with materialized polyline).
+//
+// W15/M8 additive metadata (trailing fields with defaults, §Stage 9):
+//   channelWidth      W ~ A^0.5 (radians, lon/lat metric)
+//   floodplainWidth   ~2-3 W (radians; spec "плоская область шириной ~2-3 W")
+//   meanderAmplitude  meander amplitude ~ A^(-1/2) (radians)
+// They are filled by river/streamlines.hpp (streamlinesRefine) and default to
+// 0 for a network produced by the W13 extractor before refinement. Appending
+// defaulted members keeps existing 5-field aggregate initialization and all
+// W13/W11 comparisons source-compatible.
 struct RiverReach {
     std::uint32_t upstream = 0;
     std::uint32_t downstream = 0;
     std::vector<core::CylCoord> polyline;
     std::int32_t strahler = 0;
     core::FlowEdgeKind kind = core::FlowEdgeKind::Surface;
+    float channelWidth = 0.0f;      // W15/M8: W ~ A^0.5 (rad)
+    float floodplainWidth = 0.0f;   // W15/M8: floodplainFactor * W (rad)
+    float meanderAmplitude = 0.0f;  // W15/M8: meanderBaseAmplitude * A^-0.5 (rad)
 };
 
 // Extraction options. aCrit default 32.0 is the middle of the spec Stage 5
