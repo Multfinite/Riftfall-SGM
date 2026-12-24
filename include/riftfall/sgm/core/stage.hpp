@@ -2,9 +2,9 @@
 
 // Bake/runtime stage model (spec v2.0 §6.2, §6.7 rules 8-9).
 //
-// Self-contained core definitions. The existing noise_plugin.hpp carries its
-// own NoiseStage enum for the current noise core; this header does not include
-// or change noise/** (W2 aligns the plugin interface with StageMask).
+// Self-contained core definitions. Since W2, noise_plugin.hpp uses
+// core::StageMask; this header does not include or change noise/** and
+// provides the self-contained Stage/StageMask model.
 //
 // StageMask is a capability bitmask:
 //   bit 0 (Bake)       - usable as a layer in evaluate_bake
