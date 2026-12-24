@@ -15,34 +15,53 @@
 //   (SHM PLATE.motionX/motionY are float).
 // - baseElev: uniform in [baseElevMin, baseElevMax] from a hash stream,
 //   stored as float.
+// - Boundary records are PER COMPONENT [G]: boundaries() holds one
+//   PlateBoundary per Voronoi edge arc between plateA < plateB (a
+//   near-antipodal pair may have two). Each component computes its own
+//   normal, convergence and h_tect contribution independently.
 // - Boundary normal: unit vector from plateA to plateB on the universal
-//   cover, evaluated at the mean of the boundary polyline points; both sites
-//   are lifted to the periodic image nearest to that midpoint. plateA < plateB
-//   is canonical, so "from A to B" is unambiguous.
+//   cover, evaluated at the mean of THIS component's polyline points; both
+//   sites are lifted to the periodic image nearest to that midpoint.
+//   plateA < plateB is canonical, so "from A to B" is unambiguous.
 // - Convergence sign (spec line 247): dm = motion_A - motion_B;
 //   proj = dot(dm, normal A->B); proj > +convergenceEps => Convergent,
 //   proj < -convergenceEps => Divergent, otherwise Transform. A moving toward
 //   B is convergence (synthetic: A=(+1,0), B=(-1,0), n=(+1,0) => proj=+2).
 // - distToBoundary(p, boundary): minimum cylindrical (wrap-aware) distance
 //   from p to the polyline segments. p.lon is wrapped into [0, 2*pi) and the
-//   segment is tested against the three periodic images k in {-1, 0, +1};
-//   this is exact because polyline longitudes stay within one seam span
-//   (first point canonical, consecutive |dlon| < pi, total span < 5.44 rad).
+//   segment is tested against the three periodic images k in {-1, 0, +1}.
+//   The stored polyline is one continuous lift: first point canonical in
+//   [0, 2*pi), consecutive |dlon| < pi, and every sample lies inside the
+//   cell of plateA (width 2*pi), so stored longitudes stay within
+//   (-2*pi, 4*pi). With p.lon in [0, 2*pi) the images k in {-1, 0, +1} cover
+//   every seam crossing (verified against a k in [-2, 2] oracle on the test
+//   grid; observed stored range (-0.86*pi, 2.70*pi) over 2640 builds).
 // - h_tect(p) (spec line 248):
 //     w = warpPoint(p)
 //     pid = plateAt(w)  (voronoi nearest site of the warped point)
-//     h = baseElev(pid) + max over CONVERGENT boundaries incident to pid of
-//           ridged(d) * |dm| * K_tect,  d = distToBoundary(w, boundary),
+//     h = baseElev(pid) + max over CONVERGENT boundary components incident
+//           to pid of ridged(d) * |dm| * K_tect,
+//           d = distToBoundary(w, boundary),
 //           ridged(d) = (1 - d/dMax)^2 when d < dMax else 0.
-//   |dm| = hypot(motionA.x - motionB.x, motionA.y - motionB.y).
-//   Multiple convergent boundaries on one plate: MAX (not sum) [G] - a single
+//   |dm| = hypot(motionA.x - motionB.x, motionA.y - motionB.y), bounded by
+//   2 * motionScale (|motion| in [0.5, 1] * motionScale); a ridge peak adds
+//   at most 2 * motionScale * K_tect (2 * K_tect at default scale, with
+//   base elev in [-0.5, 0.5]) - balance to be revisited before h1_bake [G].
+//   Multiple convergent components on one plate: MAX (not sum) [G] - a single
 //   tallest ridge dominates and triple junctions are not double-counted.
-//   Divergent and Transform boundaries never contribute.
+//   This generalizes spec line 248's singular dist_to_convergent_boundary to
+//   the nearest CONVERGENT component [G]. Divergent and Transform components
+//   never contribute.
 // - Warp hook: warp(point) is applied FIRST; its result is normalized with
 //   CylCoord::wrap() (lon -> [0, 2*pi), lat clamped to [-pi/2, pi/2]) and all
 //   Voronoi / h_tect evaluation happens in warped coordinates. A non-finite
 //   warp result falls back to identity (the wrapped input) [G]. Default warp
 //   is identity; clearWarp() restores identity.
+//   NOTE [G] / OPEN for W11: PlateBoundary.polyline stays in UNWARPED site
+//   geometry; warp is applied to the query point only. With a non-trivial
+//   curl warp the stored boundary contours (W11/SHM) and the plateAt
+//   regions can diverge; whether to warp polyline points at write time is
+//   left as an open W11/SHM decision (see plate_types.hpp).
 // - Return types: hTect returns float (elevations are float in SHM TIN_VERTEX);
 //   distanceToBoundary / boundaryNormal return double.
 

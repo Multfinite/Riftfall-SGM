@@ -33,6 +33,31 @@
 //   unwrapped continuous value; lat lies in [-pi/2, pi/2] because bisector
 //   segments are clipped to the physical cylinder strip at the poles
 //   (cylinder_voronoi.hpp). Queries wrap lon modulo 2*pi.
+// - Boundary records are PER COMPONENT [G]: one PlateBoundaryGeometry /
+//   PlateBoundary per Voronoi edge arc. A pair of plates near antipodal
+//   longitudes can own two arcs (one per relative lift); both are emitted
+//   with plateA < plateB and their own polyline, so boundaries().size() may
+//   exceed the number of unique Delaunay pairs in edges(). Each component is
+//   classified independently (its own midpoint normal and convergence), and
+//   h_tect takes the MAX over all incident CONVERGENT components [G].
+// - h_tect amplitude [G]: |motion| lies in [0.5, 1] * motionScale, so
+//   |dm| = |motionA - motionB| <= 2 * motionScale (<= 2 for the default
+//   motionScale = 1). With the default baseElev range [-0.5, 0.5] a ridge
+//   peak adds up to 2 * kTect, so elevation can reach 0.5 + 2*kTect; this
+//   balance is accepted for W10 and must be revisited before h1_bake.
+// - Spec line 248 names dist_to_convergent_boundary (singular); this
+//   implementation generalizes to the minimum distance over all CONVERGENT
+//   boundary components incident to the plate and takes the tallest ridge
+//   (MAX, not sum) [G].
+// - Warp and boundary geometry [G]: warp(p) is applied to the query point
+//   only - plateAt and hTect evaluate in warped coordinates, which is
+//   internally consistent. PlateBoundary.polyline is stored in UNWARPED
+//   site geometry (Voronoi edges of the site coordinates). Spec line 246
+//   mentions warp(p) curvature of boundaries; with a non-trivial curl warp
+//   the stored W11 contours and the plateAt regions would diverge. OPEN
+//   DECISION for W11/SHM: whether to write warp(polyline points) into the
+//   plate boundary buffer. Behaviour is unchanged in W10; the translational
+//   fake warp in tests does not observe this.
 // - Configuration defaults [G]:
 //     plateCount          = 12   (valid 3..24)
 //     generatorSeed       = 0
@@ -168,15 +193,18 @@ struct Plate {
     float baseElev = 0.0f;  // base elevation h0 of the plate
 };
 
-// Geometry of a Voronoi edge between two Delaunay-adjacent plates, before
-// tectonics classifies convergence (cylinder_voronoi.hpp). plateA < plateB.
+// Geometry of one Voronoi edge component between two Delaunay-adjacent
+// plates, before tectonics classifies convergence (cylinder_voronoi.hpp).
+// plateA < plateB. A near-antipodal pair emits two records (one per arc);
+// each has its own polyline.
 struct PlateBoundaryGeometry {
     std::uint32_t plateA = 0;
     std::uint32_t plateB = 0;
     std::vector<core::CylCoord> polyline;  // continuous through the seam
 };
 
-// Matches SHM PLATE_BOUNDARY (spec 4.3) with the polyline materialized.
+// Matches SHM PLATE_BOUNDARY (spec 4.3) with the polyline materialized; one
+// record per boundary component (a pair may have two, both plateA < plateB).
 // Invariants: plateA < plateB; polyline.size() >= 2; consecutive
 // |dlon| < pi; point 0 lon in [0, 2*pi).
 struct PlateBoundary {

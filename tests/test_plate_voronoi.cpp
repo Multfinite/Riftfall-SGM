@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <map>
 #include <set>
 #include <utility>
 #include <vector>
@@ -50,6 +51,128 @@ bool samePolyline(const std::vector<CylCoord>& a, const std::vector<CylCoord>& b
         if (a[i].lon != b[i].lon || a[i].lat != b[i].lat) return false;
     }
     return true;
+}
+
+// ---------------------------------------------------------------------------
+// Independent wide-lift oracle (B1):
+// for every unordered pair and every relative lift k in {-1, 0, 1}, clip the
+// bisector against ALL lifted copies of all sites with shift m in
+// [-window, window] (window = 4, wider than the library's {-1,0,1}), clip to
+// the lat strip, and keep every component with length > 1e-9.
+// ---------------------------------------------------------------------------
+
+struct OracleComponent {
+    std::uint32_t plateA = 0;
+    std::uint32_t plateB = 0;
+    int lift = 0;
+    CylCoord p0;
+    CylCoord p1;
+    CylCoord mid;
+    double length = 0.0;
+};
+
+std::vector<OracleComponent> wideLiftComponents(const CylinderVoronoi& v,
+                                                int window = 4) {
+    const auto& sites = v.sites();
+    const std::uint32_t n = static_cast<std::uint32_t>(sites.size());
+    std::vector<OracleComponent> out;
+    for (std::uint32_t i = 0; i < n; ++i) {
+        for (std::uint32_t j = i + 1; j < n; ++j) {
+            const double ax = sites[i].lon;
+            const double ay = sites[i].lat;
+            for (int kb = -1; kb <= 1; ++kb) {
+                const double bx = sites[j].lon + static_cast<double>(kb) * kTwoPi;
+                const double by = sites[j].lat;
+                const double ddx = bx - ax;
+                const double ddy = by - ay;
+                const double dlen = std::sqrt(ddx * ddx + ddy * ddy);
+                if (!(dlen > 0.0) || !std::isfinite(dlen)) continue;
+                const double mx = 0.5 * (ax + bx);
+                const double my = 0.5 * (ay + by);
+                const double ux = -ddy / dlen;
+                const double uy = ddx / dlen;
+                const double aNorm2 = ax * ax + ay * ay;
+                double t0 = -std::numeric_limits<double>::infinity();
+                double t1 = std::numeric_limits<double>::infinity();
+                bool feasible = true;
+                for (std::uint32_t s = 0; s < n && feasible; ++s) {
+                    for (int m = -window; m <= window; ++m) {
+                        if (s == i && m == 0) continue;
+                        if (s == j && m == kb) continue;
+                        const double cx =
+                            sites[s].lon + static_cast<double>(m) * kTwoPi;
+                        const double cy = sites[s].lat;
+                        const double vx = cx - ax;
+                        const double vy = cy - ay;
+                        const double aCoef = 2.0 * (ux * vx + uy * vy);
+                        const double bCoef =
+                            (cx * cx + cy * cy - aNorm2) -
+                            2.0 * (mx * vx + my * vy);
+                        if (std::abs(aCoef) < 1e-14) {
+                            if (bCoef < 0.0) {
+                                feasible = false;
+                                break;
+                            }
+                        } else if (aCoef > 0.0) {
+                            const double tb = bCoef / aCoef;
+                            if (tb < t1) t1 = tb;
+                        } else {
+                            const double tb = bCoef / aCoef;
+                            if (tb > t0) t0 = tb;
+                        }
+                    }
+                }
+                if (!feasible) continue;
+                if (std::abs(uy) < 1e-14) {
+                    if (my < -kHalfPi || my > kHalfPi) continue;
+                } else {
+                    double ta = (-kHalfPi - my) / uy;
+                    double tb = (kHalfPi - my) / uy;
+                    if (ta > tb) std::swap(ta, tb);
+                    if (ta > t0) t0 = ta;
+                    if (tb < t1) t1 = tb;
+                }
+                if (!std::isfinite(t0) || !std::isfinite(t1)) continue;
+                if (!(t1 - t0 > kMinBoundaryLength)) continue;
+                const double tm = 0.5 * (t0 + t1);
+                OracleComponent c;
+                c.plateA = i;
+                c.plateB = j;
+                c.lift = kb;
+                c.p0 = CylCoord{mx + t0 * ux, my + t0 * uy, 0.0};
+                c.p1 = CylCoord{mx + t1 * ux, my + t1 * uy, 0.0};
+                c.mid = CylCoord{mx + tm * ux, my + tm * uy, 0.0};
+                c.length = t1 - t0;
+                out.push_back(c);
+            }
+        }
+    }
+    return out;
+}
+
+// Dense lon/lat sampling oracle: set of unordered plate pairs that touch
+// across 4-neighbour grid cells.
+std::set<std::pair<std::uint32_t, std::uint32_t>>
+sampledEdges(const CylinderVoronoi& v, int nLon, int nLat) {
+    auto at = [&](int i, int j) {
+        const CylCoord p{kTwoPi * (static_cast<double>(i) + 0.5) / nLon,
+                         -kHalfPi + kPi * (static_cast<double>(j) + 0.5) / nLat,
+                         0.0};
+        return v.plateAt(p);
+    };
+    std::set<std::pair<std::uint32_t, std::uint32_t>> sampled;
+    for (int i = 0; i < nLon; ++i) {
+        for (int j = 0; j < nLat; ++j) {
+            const std::uint32_t a = at(i, j);
+            const std::uint32_t b = at((i + 1) % nLon, j);
+            if (a != b) sampled.emplace(std::min(a, b), std::max(a, b));
+            if (j + 1 < nLat) {
+                const std::uint32_t c = at(i, j + 1);
+                if (a != c) sampled.emplace(std::min(a, c), std::max(a, c));
+            }
+        }
+    }
+    return sampled;
 }
 
 // Independent re-computation of the documented h_tect formula using only
@@ -341,7 +464,9 @@ TEST_CASE("sites: full N range 3..24 builds a connected graph") {
         CHECK(v.sites().size() == n);
         CHECK(v.edges().size() >= static_cast<std::size_t>(n));
         CHECK(v.edges().size() <= static_cast<std::size_t>(3 * n));
-        CHECK(v.boundaries().size() == v.edges().size());
+        // One boundary record per Voronoi component: a near-antipodal pair
+        // may contribute two records, so boundaries >= unique edges.
+        CHECK(v.boundaries().size() >= v.edges().size());
         for (std::uint32_t i = 0; i < n; ++i) {
             CHECK(!v.neighbors(i).empty());
         }
@@ -414,7 +539,8 @@ TEST_CASE("Delaunay: canonical edges, unique, sorted, adjacency consistent") {
     auto r = CylinderVoronoi::build(cfg);
     REQUIRE(r.ok());
     const auto& v = r.value();
-    CHECK(v.edges().size() == v.boundaries().size());
+    // Unique edges; boundaries() is per component (>= edges, one per arc).
+    CHECK(v.boundaries().size() >= v.edges().size());
     CHECK(v.edges().size() > 0);
     for (std::size_t k = 0; k < v.edges().size(); ++k) {
         const auto [a, b] = v.edges()[k];
@@ -424,10 +550,25 @@ TEST_CASE("Delaunay: canonical edges, unique, sorted, adjacency consistent") {
         if (k > 0) {
             CHECK(v.edges()[k - 1] < v.edges()[k]);
         }
-        CHECK(v.boundaries()[k].plateA == a);
-        CHECK(v.boundaries()[k].plateB == b);
+        bool hasBoundary = false;
+        for (const auto& g : v.boundaries()) {
+            if (g.plateA == a && g.plateB == b) hasBoundary = true;
+        }
+        CHECK(hasBoundary);
         CHECK(hasNeighbor(v, a, b));
         CHECK(hasNeighbor(v, b, a));
+    }
+    // Every boundary component belongs to a unique edge; component records
+    // are ordered by (plateA, plateB) non-decreasing.
+    for (std::size_t k = 0; k < v.boundaries().size(); ++k) {
+        const auto& g = v.boundaries()[k];
+        CHECK(g.plateA < g.plateB);
+        CHECK(hasEdge(v, g.plateA, g.plateB));
+        if (k > 0) {
+            const auto& prev = v.boundaries()[k - 1];
+            CHECK(std::make_pair(prev.plateA, prev.plateB) <=
+                  std::make_pair(g.plateA, g.plateB));
+        }
     }
     for (std::uint32_t p = 0; p < v.plateCount(); ++p) {
         const auto& nb = v.neighbors(p);
@@ -547,6 +688,311 @@ TEST_CASE("Delaunay: edge set matches dense Voronoi sampling oracle") {
     }
 }
 
+TEST_CASE("Delaunay: B1 near-antipodal seeds build connected graphs (N=3, N=12)") {
+    auto checkBuild = [](std::uint32_t n, std::uint64_t seed) {
+        PlateTectonicsConfig cfg;
+        cfg.plateCount = n;
+        cfg.generatorSeed = seed;
+        auto r = CylinderVoronoi::build(cfg);
+        REQUIRE(r.ok());
+        const auto& v = r.value();
+        CHECK(v.sites().size() == n);
+        CHECK(v.edges().size() >= static_cast<std::size_t>(n));
+        CHECK(v.boundaries().size() >= v.edges().size());
+        CHECK(!v.boundaries().empty());
+        // BFS connectivity over unique neighbours.
+        std::vector<bool> seen(n, false);
+        std::vector<std::uint32_t> stack{0};
+        seen[0] = true;
+        std::size_t count = 0;
+        while (!stack.empty()) {
+            const std::uint32_t cur = stack.back();
+            stack.pop_back();
+            ++count;
+            for (std::uint32_t nb : v.neighbors(cur)) {
+                if (!seen[nb]) {
+                    seen[nb] = true;
+                    stack.push_back(nb);
+                }
+            }
+        }
+        CHECK(count == n);
+        // PlateTectonics uses the same Delaunay build and must succeed too.
+        auto pt = PlateTectonics::build(cfg);
+        CHECK(pt.ok());
+    };
+    // Seeds where the old single-lift code returned "fewer edges than
+    // vertices" for N=3 (reproduced by rev-p0-r8).
+    for (std::uint64_t seed :
+         {18ULL, 23ULL, 64ULL, 70ULL, 83ULL, 97ULL, 106ULL}) {
+        checkBuild(3, seed);
+    }
+    // Dense-grid / near-antipodal regression seeds for N=12.
+    for (std::uint64_t seed : {7ULL, 20ULL, 72ULL, 106ULL}) {
+        checkBuild(12, seed);
+    }
+}
+
+TEST_CASE("Delaunay: B1 wide-lift oracle matches unique pairs and components 1:1") {
+    auto verify = [](std::uint32_t n, std::uint64_t seed) {
+        PlateTectonicsConfig cfg;
+        cfg.plateCount = n;
+        cfg.generatorSeed = seed;
+        auto r = CylinderVoronoi::build(cfg);
+        REQUIRE(r.ok());
+        const auto& v = r.value();
+        const auto comps = wideLiftComponents(v, 4);
+
+        std::set<std::pair<std::uint32_t, std::uint32_t>> oraclePairs;
+        for (const auto& c : comps) oraclePairs.emplace(c.plateA, c.plateB);
+        std::set<std::pair<std::uint32_t, std::uint32_t>> libPairs(
+            v.edges().begin(), v.edges().end());
+        CHECK(oraclePairs == libPairs);
+        CHECK(v.boundaries().size() == comps.size());
+
+        std::map<std::pair<std::uint32_t, std::uint32_t>,
+                 std::vector<OracleComponent>>
+            oracleByPair;
+        for (const auto& c : comps) {
+            oracleByPair[{c.plateA, c.plateB}].push_back(c);
+        }
+        std::map<std::pair<std::uint32_t, std::uint32_t>,
+                 std::vector<const PlateBoundaryGeometry*>>
+            libByPair;
+        for (const auto& g : v.boundaries()) {
+            libByPair[{g.plateA, g.plateB}].push_back(&g);
+        }
+        CHECK(oracleByPair.size() == libByPair.size());
+        for (const auto& entry : oracleByPair) {
+            const auto& key = entry.first;
+            const auto& olist = entry.second;
+            auto it = libByPair.find(key);
+            REQUIRE(it != libByPair.end());
+            const auto& llist = it->second;
+            REQUIRE(llist.size() == olist.size());
+            std::vector<bool> used(llist.size(), false);
+            for (const auto& oc : olist) {
+                bool matched = false;
+                for (std::size_t li = 0; li < llist.size(); ++li) {
+                    if (used[li]) continue;
+                    const auto& poly = llist[li]->polyline;
+                    if (poly.size() < 2) continue;
+                    const CylCoord& l0 = poly.front();
+                    const CylCoord& l1 = poly.back();
+                    const CylCoord& lm = poly[poly.size() / 2];
+                    if (lm.distanceTo(oc.mid) > 1e-6) continue;
+                    const bool fwd =
+                        l0.distanceTo(oc.p0) < 1e-6 && l1.distanceTo(oc.p1) < 1e-6;
+                    const bool rev =
+                        l0.distanceTo(oc.p1) < 1e-6 && l1.distanceTo(oc.p0) < 1e-6;
+                    if (!fwd && !rev) continue;
+                    used[li] = true;
+                    matched = true;
+                    break;
+                }
+                CHECK(matched);
+            }
+        }
+    };
+
+    for (std::uint32_t n = 3; n <= 8; ++n) {
+        for (std::uint64_t seed = 0; seed < 10; ++seed) verify(n, seed);
+    }
+    for (std::uint64_t seed = 0; seed < 10; ++seed) verify(10, seed);
+    for (std::uint64_t seed = 0; seed < 10; ++seed) verify(12, seed);
+    // Reviewer-reproduced failing seeds.
+    for (std::uint64_t seed :
+         {18ULL, 23ULL, 64ULL, 70ULL, 83ULL, 97ULL, 106ULL}) {
+        verify(3, seed);
+    }
+    for (std::uint64_t seed : {20ULL, 72ULL, 106ULL}) verify(12, seed);
+}
+
+TEST_CASE("Delaunay: B1 dense-grid transitions match edges (N=3..6, N=12 seeds)") {
+    auto check = [](std::uint32_t n, std::uint64_t seed, int nLon, int nLat) {
+        PlateTectonicsConfig cfg;
+        cfg.plateCount = n;
+        cfg.generatorSeed = seed;
+        auto r = CylinderVoronoi::build(cfg);
+        REQUIRE(r.ok());
+        const auto& v = r.value();
+        const auto sampled = sampledEdges(v, nLon, nLat);
+        std::set<std::pair<std::uint32_t, std::uint32_t>> edges(
+            v.edges().begin(), v.edges().end());
+        CHECK(sampled == edges);
+    };
+    for (std::uint32_t n = 3; n <= 6; ++n) {
+        for (std::uint64_t seed : {0ULL, 1ULL, 2ULL}) {
+            check(n, seed, 120, 60);
+        }
+    }
+    for (std::uint64_t seed : {0ULL, 42ULL, 7ULL, 20ULL, 72ULL, 106ULL}) {
+        check(12, seed, 160, 60);
+    }
+}
+
+TEST_CASE("Delaunay: B1 multi-component pair - two arcs, unique edge, per-component tectonics") {
+    PlateTectonicsConfig cfg;
+    cfg.plateCount = 3;
+    cfg.generatorSeed = 0;
+    auto rb = PlateTectonics::build(cfg);
+    REQUIRE(rb.ok());
+    const auto& pt = rb.value();
+    const auto& v = pt.voronoi();
+    const auto& sites = v.sites();
+
+    // N=3 seed 0 pair (1,2) has two real bisector arcs, one convergent and
+    // one divergent. Locate it by property (deterministic fixture).
+    std::pair<std::uint32_t, std::uint32_t> pairAB{0, 0};
+    bool found = false;
+    for (const auto& e : v.edges()) {
+        std::vector<const PlateBoundary*> recs;
+        for (const auto& r : pt.boundaries()) {
+            if (r.plateA == e.first && r.plateB == e.second) recs.push_back(&r);
+        }
+        if (recs.size() == 2) {
+            bool conv = false;
+            bool nonConv = false;
+            for (auto* r : recs) {
+                if (r->convergence == Convergence::Convergent) conv = true;
+                else nonConv = true;
+            }
+            if (conv && nonConv) {
+                pairAB = e;
+                found = true;
+                break;
+            }
+        }
+    }
+    REQUIRE(found);
+    const std::uint32_t a = pairAB.first;
+    const std::uint32_t b = pairAB.second;
+
+    // Unique edge and neighbors: the pair appears exactly once.
+    int edgeCount = 0;
+    for (const auto& e : v.edges()) {
+        if (e.first == a && e.second == b) ++edgeCount;
+    }
+    CHECK(edgeCount == 1);
+    CHECK(static_cast<int>(std::count(v.neighbors(a).begin(),
+                                      v.neighbors(a).end(), b)) == 1);
+    CHECK(static_cast<int>(std::count(v.neighbors(b).begin(),
+                                      v.neighbors(b).end(), a)) == 1);
+    CHECK(std::is_sorted(v.neighbors(a).begin(), v.neighbors(a).end()));
+    CHECK(std::adjacent_find(v.neighbors(a).begin(), v.neighbors(a).end()) ==
+          v.neighbors(a).end());
+
+    // Two geometry components and two PlateBoundary records, same order.
+    std::vector<const PlateBoundaryGeometry*> geoms;
+    std::vector<const PlateBoundary*> recs;
+    for (const auto& g : v.boundaries()) {
+        if (g.plateA == a && g.plateB == b) geoms.push_back(&g);
+    }
+    for (const auto& r : pt.boundaries()) {
+        if (r.plateA == a && r.plateB == b) recs.push_back(&r);
+    }
+    REQUIRE(geoms.size() == 2);
+    REQUIRE(recs.size() == 2);
+
+    CylCoord mids[2];
+    for (std::size_t c = 0; c < 2; ++c) {
+        const auto& g = *geoms[c];
+        const auto& r = *recs[c];
+        CHECK(samePolyline(g.polyline, r.polyline));
+        CHECK(r.plateA == a);
+        CHECK(r.plateB == b);
+        REQUIRE(g.polyline.size() == cfg.boundarySamples);
+        for (std::size_t k = 0; k < g.polyline.size(); ++k) {
+            const auto& p = g.polyline[k];
+            CHECK(std::isfinite(p.lon));
+            CHECK(std::isfinite(p.lat));
+            CHECK(std::abs(p.lat) <= kHalfPi + 1e-9);
+            if (k == 0) {
+                CHECK(p.lon >= 0.0);
+                CHECK(p.lon < kTwoPi);
+            } else {
+                CHECK(std::abs(p.lon - g.polyline[k - 1].lon) < kPi);
+            }
+            // Equidistant to A and B; no other site closer.
+            const double dA = distToSite(p.lon, p.lat, sites[a]);
+            const double dB = distToSite(p.lon, p.lat, sites[b]);
+            CHECK(std::abs(dA - dB) < 1e-8);
+            for (std::uint32_t s = 0; s < v.plateCount(); ++s) {
+                CHECK(distToSite(p.lon, p.lat, sites[s]) >= dA - 1e-7);
+            }
+        }
+        mids[c] = g.polyline[g.polyline.size() / 2];
+        // Per-component classification uses this component's normal.
+        const auto nrm = pt.boundaryNormal(r);
+        CHECK(std::abs(std::hypot(nrm.first, nrm.second) - 1.0) < 1e-12);
+        const Plate& pa = pt.plates()[r.plateA];
+        const Plate& pb = pt.plates()[r.plateB];
+        const double dmx =
+            static_cast<double>(pa.motionX) - static_cast<double>(pb.motionX);
+        const double dmy =
+            static_cast<double>(pa.motionY) - static_cast<double>(pb.motionY);
+        CHECK(r.convergence == PlateTectonics::classifyConvergence(
+                                   dmx, dmy, nrm.first, nrm.second,
+                                   cfg.convergenceEps));
+    }
+    // The two arcs are distinct polygonals on the cylinder.
+    CHECK(mids[0].distanceTo(mids[1]) > 1e-3);
+    CHECK(mids[0].lon != mids[1].lon);
+    int convCount = 0;
+    int divCount = 0;
+    for (auto* r : recs) {
+        if (r->convergence == Convergence::Convergent) ++convCount;
+        if (r->convergence == Convergence::Divergent) ++divCount;
+    }
+    CHECK(convCount == 1);
+    CHECK(divCount == 1);
+
+    // h_tect accounts for the CONVERGENT component even though the divergent
+    // arc shares the same unordered pair.
+    const PlateBoundary* convRec = nullptr;
+    for (auto* r : recs) {
+        if (r->convergence == Convergence::Convergent) convRec = r;
+    }
+    REQUIRE(convRec != nullptr);
+    const auto& cm = convRec->polyline[convRec->polyline.size() / 2];
+    const CylCoord cp{cm.lon, cm.lat, 0.0};
+    const std::uint32_t pid = pt.plateAt(cp);
+    REQUIRE((pid == a || pid == b));
+    const Plate& pa = pt.plates()[a];
+    const Plate& pb = pt.plates()[b];
+    const double dm =
+        std::hypot(static_cast<double>(pa.motionX) - static_cast<double>(pb.motionX),
+                   static_cast<double>(pa.motionY) - static_cast<double>(pb.motionY));
+    CHECK(dm > 0.0);
+    CHECK(pt.distanceToBoundary(cp, *convRec) < 1e-9);
+    const double base = static_cast<double>(pt.baseElev(pid));
+    const double got = static_cast<double>(pt.hTect(cp));
+    CHECK(got >= base + dm * cfg.kTect - 1e-4);
+    CHECK(got == doctest::Approx(expectedHTect(pt, cp)).epsilon(1e-6));
+
+    // Grid cross-check of h_tect against max-over-convergent-components.
+    for (int i = 0; i < 17; ++i) {
+        for (int j = 0; j < 9; ++j) {
+            const CylCoord p{kTwoPi * (static_cast<double>(i) + 0.21) / 17.0,
+                             -kHalfPi + kPi * (static_cast<double>(j) + 0.33) / 9.0,
+                             0.0};
+            CHECK(static_cast<double>(pt.hTect(p)) ==
+                  doctest::Approx(expectedHTect(pt, p)).epsilon(1e-6));
+        }
+    }
+
+    // Ordinary (non near-antipodal) N=12 maps keep exactly one component
+    // per unique edge.
+    for (std::uint64_t seed : {0ULL, 42ULL, 7ULL, 20ULL, 72ULL, 106ULL}) {
+        PlateTectonicsConfig c;
+        c.plateCount = 12;
+        c.generatorSeed = seed;
+        auto r = CylinderVoronoi::build(c);
+        REQUIRE(r.ok());
+        CHECK(r.value().boundaries().size() == r.value().edges().size());
+    }
+}
+
 TEST_CASE("Delaunay: seam-straddling pairs are edges and handled across the seam") {
     int seamMaps = 0;
     for (std::uint64_t seed = 0; seed < 16; ++seed) {
@@ -564,13 +1010,19 @@ TEST_CASE("Delaunay: seam-straddling pairs are edges and handled across the seam
                 anySeam = true;
                 CHECK(hasNeighbor(v, e.first, e.second));
                 CHECK(hasNeighbor(v, e.second, e.first));
-                // Its boundary polyline is continuous (|dlon| < pi).
-                const auto& b = v.boundaries()[&e - v.edges().data()];
-                CHECK(b.plateA == e.first);
-                CHECK(b.plateB == e.second);
-                for (std::size_t k = 1; k < b.polyline.size(); ++k) {
-                    CHECK(std::abs(b.polyline[k].lon - b.polyline[k - 1].lon) < kPi);
+                // Every boundary component of this pair is continuous
+                // (|dlon| < pi). boundaries() is indexed per component, so
+                // look up all records by pair instead of by edge index.
+                int records = 0;
+                for (const auto& b : v.boundaries()) {
+                    if (b.plateA != e.first || b.plateB != e.second) continue;
+                    ++records;
+                    for (std::size_t k = 1; k < b.polyline.size(); ++k) {
+                        CHECK(std::abs(b.polyline[k].lon -
+                                       b.polyline[k - 1].lon) < kPi);
+                    }
                 }
+                CHECK(records >= 1);
             }
         }
         if (anySeam) ++seamMaps;
@@ -718,9 +1170,16 @@ TEST_CASE("boundaries: seam-crossing polyline stays continuous (B6)") {
                 const double dB = distToSite(wl, p.lat, sites[b.plateB]);
                 CHECK(std::abs(dA - dB) < 1e-8);
             }
-            // And the wrapped seam crossing is visible: at least one point
-            // maps to the other side of the seam.
-            CHECK(found > 0);
+            // Wrapped values must jump across the seam between consecutive
+            // samples (a |dlon| < pi stored step cannot otherwise leave
+            // [0, 2*pi)).
+            bool wrappedJump = false;
+            for (std::size_t k = 1; k < b.polyline.size(); ++k) {
+                const double w0 = wrapLon(b.polyline[k - 1].lon);
+                const double w1 = wrapLon(b.polyline[k].lon);
+                if (std::abs(w1 - w0) > kPi) wrappedJump = true;
+            }
+            CHECK(wrappedJump);
         }
     }
     CHECK(found > 0);
