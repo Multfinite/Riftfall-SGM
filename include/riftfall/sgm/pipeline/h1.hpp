@@ -1,0 +1,373 @@
+#pragma once
+
+// M2/M3 integration: h1(p) = h_tect(p) + noise_stack(p) (spec v2.0 Stage 1,
+// lines 252-263) backed by REAL PlateTectonics providers for the W2/W6/W10
+// interfaces (MaskContext, SpatialMaskProvider, OrientationProvider).
+//
+// HEADER-ONLY / std-only: no .cpp, no flecs, no YAML. This is the pipeline
+// glue layer where plate/** and noise/** are allowed to meet; neither
+// subpackage depends on this header.
+//
+// ---------------------------------------------------------------------------
+// Decisions [G] (documented; spec leaves room or is ambiguous)
+// ---------------------------------------------------------------------------
+//
+// PlateNoiseContext (multiple inheritance from noise::MaskContext,
+// noise::SpatialMaskProvider, noise::OrientationProvider; all methods const;
+// holds a non-owning pointer to PlateTectonics that must outlive it):
+//
+//   MaskContext (W2 seed_resolver.hpp):
+//     plateIdAt(p)        = tect.plateAt(p) as uint64 (warp-aware, W10).
+//                           Constant inside a plate, jumps across a boundary.
+//                           SeedResolver applies the mask salt itself
+//                           (value XOR salt); the provider returns the raw id.
+//     plateMotionHashAt(p)= deterministic splitmix64 hash of (plate id,
+//                           motionX bits, motionY bits) of plateAt(p). Constant
+//                           within a plate, changes with motion. Never returns
+//                           NO_SEED_MASK (collision remapped to 0).
+//     chunkCoordHashAt(p) = hash of quantized (lon,lat) chunk indices
+//                           qx = floor(wrapLon(lon) / chunkSizeRad),
+//                           qy = floor(clampLat(lat) / chunkSizeRad).
+//                           chunkSizeRad <= 0 or non-finite disables the hash
+//                           (returns 0). Non-finite p => 0. Never
+//                           NO_SEED_MASK.
+//     fieldHashAt(f,p)    = 0 (no field resolver in M2; documented stub).
+//     regionIdAt(p)       = plateIdAt(p) (region := plate in M2).
+//
+//   SpatialMaskProvider (W6 noise_evaluator.hpp):
+//     plateIdAt(p)        same override satisfies both bases.
+//     plateTypeAt(p)      = "oceanic" if plate.baseElev < mid, otherwise
+//                           "continental"; mid = options.plateTypeMidElev when
+//                           finite, else 0.5*(baseElevMin + baseElevMax) from
+//                           tect.config(). Never empty for a valid plate.
+//     distanceToBoundary(p, target): target is matched case-insensitively:
+//                           "" | "any"   -> all boundary components;
+//                           "convergent" -> Convergence::Convergent only;
+//                           "divergent"  -> Convergence::Divergent only;
+//                           "transform"  -> Convergence::Transform only.
+//                           Result = minimum wrap-aware distance over matching
+//                           components of tect.boundaries(), measured from
+//                           tect.warpPoint(p) (matches hTect/plateAt when a
+//                           warp is set; with the identity warp it is p).
+//                           Unknown target OR no matching component =>
+//                           +infinity (W6 treats a non-finite distance as
+//                           mask weight 0; an absent boundary class gives no
+//                           contribution).
+//     distanceToCoast(p)  = distanceToBoundary(p, "any") PROXY: M2 has no ocean
+//                           / coast until h1 + seaLevel, so the nearest plate
+//                           boundary is the only honest coast proxy; no ocean
+//                           is invented. +infinity when no boundaries exist.
+//     biomeAt(p)          = "" (biomes unavailable in M2; biome masks match
+//                           nothing).
+//     chunkCoordHashAt(p) same as MaskContext::chunkCoordHashAt.
+//     fieldValueAt(f,p)   = 0.0 (no fields in M2).
+//
+//   OrientationProvider (W2 noise_plugin.hpp):
+//     orientationAt(p, source), source matched case-insensitively:
+//       "from_plates" | "connects_land" | "plate_motion"
+//           -> atan2(motionY, motionX) of plateAt(p) (radians, finite; W10
+//              plate motion magnitude is always >= 0.5*motionScale > 0).
+//       "boundary" | "plate_boundary"
+//           -> atan2(ny, nx) of the normal (from plateA to plateB, W10
+//              boundaryNormal) of the boundary component nearest to
+//              warpPoint(p); ties resolved by first in boundaries() order.
+//              NaN when no boundaries exist.
+//       "default" -> 0.0.
+//       anything else / empty -> quiet NaN (plugins apply their configured
+//              fallback, e.g. Gabor orientation.fallback; see gabor.hpp).
+//
+// H1Field (h1 = h_tect + noise_stack, spec lines 257-263):
+//   evaluateBake(p)    = finite_float(hTect(p) + eval.evaluate_bake(p))
+//   evaluateRuntime(p) = eval.evaluate_runtime(p)   (W6: full - bake)
+//   evaluateFull(p)    = finite_float(hTect(p) + eval.evaluate_full_stack(p))
+//   sampleBake(p)      = double(hTect(p)) + double(eval.evaluate_bake(p)) —
+//                        the double-precision h1_bake sum used as the adaptive
+//                        TIN height callback. evaluateBake(p) is this sum
+//                        saturated/cast to float, so for finite inputs the two
+//                        agree to float rounding.
+//   B16 analog: evaluateBake + evaluateRuntime == evaluateFull up to float
+//   rounding (hTect is added to the stack total in both; runtime is full-bake
+//   computed in double by W6). stack.post is NOT applied here: call
+//   eval.apply_stack_post(h) once on the final height (W12 convention).
+//   Lifetime: H1Field holds non-owning pointers; tect and eval must outlive
+//   it. H1Field does not own a PlateNoiseContext — pass the same context into
+//   EvaluatorOptions (makeH1EvaluatorOptions does this; the context and the
+//   resolved warp params must outlive the evaluator).
+
+#include <bit>
+#include <cmath>
+#include <cstdint>
+#include <limits>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include "riftfall/sgm/core/cyl_coord.hpp"
+#include "riftfall/sgm/noise/noise_evaluator.hpp"
+#include "riftfall/sgm/noise/noise_plugin.hpp"
+#include "riftfall/sgm/noise/seed_resolver.hpp"
+#include "riftfall/sgm/plate/plate_tectonics.hpp"
+#include "riftfall/sgm/plate/plate_types.hpp"
+
+namespace riftfall::sgm::pipeline {
+
+namespace detail {
+
+inline std::uint64_t h1SplitMix64(std::uint64_t x) noexcept {
+    x += 0x9E3779B97F4A7C15ULL;
+    x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    x = (x ^ (x >> 27)) * 0x94D049BB133111EBULL;
+    return x ^ (x >> 31);
+}
+
+inline std::string h1LowerCase(std::string_view s) {
+    std::string out;
+    out.reserve(s.size());
+    for (char c : s) {
+        if (c >= 'A' && c <= 'Z') {
+            out.push_back(static_cast<char>(c - 'A' + 'a'));
+        } else {
+            out.push_back(c);
+        }
+    }
+    return out;
+}
+
+inline float h1FiniteFloat(double v) noexcept {
+    if (!std::isfinite(v)) return 0.0f;
+    constexpr double kMaxFloat =
+        static_cast<double>(std::numeric_limits<float>::max());
+    if (v > kMaxFloat) return std::numeric_limits<float>::max();
+    if (v < -kMaxFloat) return -std::numeric_limits<float>::max();
+    return static_cast<float>(v);
+}
+
+} // namespace detail
+
+struct PlateNoiseContextOptions {
+    // Chunk grid step in radians for chunkCoordHashAt; <= 0 or non-finite
+    // disables chunk hashing (hash returns 0).
+    double chunkSizeRad = 0.25;
+    // Threshold between "oceanic" (baseElev < threshold) and "continental"
+    // (baseElev >= threshold). NaN => midpoint of tect.config().baseElevMin/Max.
+    double plateTypeMidElev = std::numeric_limits<double>::quiet_NaN();
+};
+
+class PlateNoiseContext final : public noise::MaskContext,
+                                public noise::SpatialMaskProvider,
+                                public noise::OrientationProvider {
+public:
+    explicit PlateNoiseContext(const plate::PlateTectonics& tect,
+                               PlateNoiseContextOptions options = {})
+        : tect_(&tect), options_(options) {}
+
+    const plate::PlateTectonics& tectonics() const noexcept { return *tect_; }
+    const PlateNoiseContextOptions& options() const noexcept { return options_; }
+
+    // --- MaskContext ------------------------------------------------------
+
+    std::uint64_t plateIdAt(const core::CylCoord& p) const override {
+        return static_cast<std::uint64_t>(tect_->plateAt(p));
+    }
+
+    std::uint64_t plateMotionHashAt(const core::CylCoord& p) const override {
+        const std::uint32_t pid = tect_->plateAt(p);
+        const auto& plates = tect_->plates();
+        if (pid >= plates.size()) return 0;
+        const plate::Plate& pl = plates[pid];
+        std::uint64_t h =
+            detail::h1SplitMix64(0x504C4D4F54494FULL ^ static_cast<std::uint64_t>(pid));
+        h = detail::h1SplitMix64(
+            h ^ static_cast<std::uint64_t>(std::bit_cast<std::uint32_t>(pl.motionX)));
+        h = detail::h1SplitMix64(
+            h ^ static_cast<std::uint64_t>(std::bit_cast<std::uint32_t>(pl.motionY)));
+        if (h == noise::NO_SEED_MASK) h = 0;
+        return h;
+    }
+
+    std::uint64_t chunkCoordHashAt(const core::CylCoord& p) const override {
+        return chunkHash(p);
+    }
+
+    std::uint64_t fieldHashAt(std::string_view /*field*/,
+                              const core::CylCoord& /*p*/) const override {
+        return 0;
+    }
+
+    std::uint64_t regionIdAt(const core::CylCoord& p) const override {
+        return plateIdAt(p);
+    }
+
+    // --- SpatialMaskProvider ---------------------------------------------
+
+    std::string plateTypeAt(const core::CylCoord& p) const override {
+        const std::uint32_t pid = tect_->plateAt(p);
+        const auto& plates = tect_->plates();
+        if (pid >= plates.size()) return {};
+        const double mid = midElev();
+        return static_cast<double>(plates[pid].baseElev) < mid ? "oceanic"
+                                                               : "continental";
+    }
+
+    double distanceToBoundary(const core::CylCoord& p,
+                              std::string_view target) const override {
+        const std::string t = detail::h1LowerCase(target);
+        bool all = false;
+        plate::Convergence want = plate::Convergence::Transform;
+        if (t.empty() || t == "any") {
+            all = true;
+        } else if (t == "convergent") {
+            want = plate::Convergence::Convergent;
+        } else if (t == "divergent") {
+            want = plate::Convergence::Divergent;
+        } else if (t == "transform") {
+            want = plate::Convergence::Transform;
+        } else {
+            // Unknown target: no contribution (W6 maps non-finite distance to
+            // mask weight 0) [G].
+            return std::numeric_limits<double>::infinity();
+        }
+        const core::CylCoord w = tect_->warpPoint(p);
+        double best = std::numeric_limits<double>::infinity();
+        for (const auto& b : tect_->boundaries()) {
+            if (!all && b.convergence != want) continue;
+            const double d = tect_->distanceToBoundary(w, b);
+            if (d < best) best = d;
+        }
+        return best;
+    }
+
+    // M2 proxy: nearest plate boundary (no ocean/coast exists yet) [G].
+    double distanceToCoast(const core::CylCoord& p) const override {
+        return distanceToBoundary(p, "any");
+    }
+
+    std::string biomeAt(const core::CylCoord& /*p*/) const override { return {}; }
+
+    double fieldValueAt(std::string_view /*field*/,
+                        const core::CylCoord& /*p*/) const override {
+        return 0.0;
+    }
+
+    // --- OrientationProvider ---------------------------------------------
+
+    double orientationAt(const core::CylCoord& p,
+                         std::string_view source) const override {
+        const std::string s = detail::h1LowerCase(source);
+        const double kNaN = std::numeric_limits<double>::quiet_NaN();
+        if (s == "from_plates" || s == "connects_land" || s == "plate_motion") {
+            const std::uint32_t pid = tect_->plateAt(p);
+            const auto& plates = tect_->plates();
+            if (pid >= plates.size()) return kNaN;
+            const double mx = static_cast<double>(plates[pid].motionX);
+            const double my = static_cast<double>(plates[pid].motionY);
+            if (!std::isfinite(mx) || !std::isfinite(my)) return kNaN;
+            return std::atan2(my, mx);
+        }
+        if (s == "boundary" || s == "plate_boundary") {
+            const core::CylCoord w = tect_->warpPoint(p);
+            double best = std::numeric_limits<double>::infinity();
+            const plate::PlateBoundary* bestB = nullptr;
+            for (const auto& b : tect_->boundaries()) {
+                const double d = tect_->distanceToBoundary(w, b);
+                if (d < best) {
+                    best = d;
+                    bestB = &b;
+                }
+            }
+            if (bestB == nullptr || !std::isfinite(best)) return kNaN;
+            const auto n = tect_->boundaryNormal(*bestB);
+            if (!std::isfinite(n.first) || !std::isfinite(n.second)) return kNaN;
+            return std::atan2(n.second, n.first);
+        }
+        if (s == "default") return 0.0;
+        return kNaN;
+    }
+
+private:
+    double midElev() const noexcept {
+        if (std::isfinite(options_.plateTypeMidElev)) return options_.plateTypeMidElev;
+        const auto& c = tect_->config();
+        return 0.5 * (static_cast<double>(c.baseElevMin) +
+                      static_cast<double>(c.baseElevMax));
+    }
+
+    std::uint64_t chunkHash(const core::CylCoord& p) const noexcept {
+        const double cs = options_.chunkSizeRad;
+        if (!std::isfinite(cs) || !(cs > 0.0)) return 0;
+        if (!std::isfinite(p.lon) || !std::isfinite(p.lat)) return 0;
+        const double qx = std::floor(core::wrapLon(p.lon) / cs);
+        const double qy = std::floor(core::clampLat(p.lat) / cs);
+        constexpr double kLimit = 9.0e18;
+        if (!std::isfinite(qx) || !std::isfinite(qy) || std::fabs(qx) > kLimit ||
+            std::fabs(qy) > kLimit) {
+            return 0;
+        }
+        const std::int64_t ix = static_cast<std::int64_t>(qx);
+        const std::int64_t iy = static_cast<std::int64_t>(qy);
+        std::uint64_t h = detail::h1SplitMix64(0x4348554E4BULL);
+        h = detail::h1SplitMix64(h ^ static_cast<std::uint64_t>(ix));
+        h = detail::h1SplitMix64(h ^ static_cast<std::uint64_t>(iy));
+        if (h == noise::NO_SEED_MASK) h = 0;
+        return h;
+    }
+
+    const plate::PlateTectonics* tect_ = nullptr;
+    PlateNoiseContextOptions options_{};
+};
+
+// h1(p) = h_tect(p) + noise_stack(p) (spec Stage 1, lines 252-263).
+// Non-owning: `tect` and `eval` must outlive this object.
+class H1Field {
+public:
+    H1Field(const plate::PlateTectonics& tect,
+            const noise::NoiseStackEvaluator& eval)
+        : tect_(&tect), eval_(&eval) {}
+
+    const plate::PlateTectonics& tectonics() const noexcept { return *tect_; }
+    const noise::NoiseStackEvaluator& evaluator() const noexcept { return *eval_; }
+
+    // h1_bake(p) = h_tect(p) + bake-stage layers (float).
+    float evaluateBake(const core::CylCoord& p) const {
+        return detail::h1FiniteFloat(sampleBake(p));
+    }
+
+    // Runtime stack contribution (W6: full - bake; no h_tect here).
+    float evaluateRuntime(const core::CylCoord& p) const {
+        return eval_->evaluate_runtime(p);
+    }
+
+    // h1(p) + detail(p) = h_tect(p) + full stack (float).
+    float evaluateFull(const core::CylCoord& p) const {
+        const double sum = static_cast<double>(tect_->hTect(p)) +
+                           static_cast<double>(eval_->evaluate_full_stack(p));
+        return detail::h1FiniteFloat(sum);
+    }
+
+    // Double-precision h1_bake sum, used as the adaptive TIN height callback.
+    double sampleBake(const core::CylCoord& p) const {
+        return static_cast<double>(tect_->hTect(p)) +
+               static_cast<double>(eval_->evaluate_bake(p));
+    }
+
+private:
+    const plate::PlateTectonics* tect_ = nullptr;
+    const noise::NoiseStackEvaluator* eval_ = nullptr;
+};
+
+// Convenience: EvaluatorOptions wired to a single PlateNoiseContext for seed
+// masks, spatial masks and orientation. `ctx` (and any resolved warp params)
+// must outlive the created evaluator.
+inline noise::EvaluatorOptions makeH1EvaluatorOptions(
+    const PlateNoiseContext& ctx,
+    std::vector<noise::ResolvedWarp> resolved_warps = {}) {
+    noise::EvaluatorOptions o;
+    o.seed_ctx = &ctx;
+    o.orientation = &ctx;
+    o.masks = &ctx;
+    o.resolved_warps = std::move(resolved_warps);
+    return o;
+}
+
+} // namespace riftfall::sgm::pipeline
