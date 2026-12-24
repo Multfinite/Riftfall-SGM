@@ -19,6 +19,15 @@
 //   - a single-octave 3D gradient noise (hash-lattice gradients from
 //     fnv1a64(domain) + splitmix64, quintic fade, trilinear lerp) with the
 //     curl-specific domain separator, normalized to [-1, 1];
+//   - cylindrical embedding, so psi is 2*pi-periodic and continuous across
+//     the lon seam (Fix-R4 M2; spec §2 cylinder):
+//       x = cos(lon) * frequency
+//       y = sin(lon) * frequency
+//       z_axial = (lat + z) * frequency
+//     i.e. lon wraps around a circle of radius `frequency` (arc length
+//     matches the old lon*frequency scale), lat is the axial coordinate and
+//     the auxiliary height z is folded additively into that axial
+//     coordinate (both keep the previous *frequency scale);
 //   - finite float in [-1, 1]; non-finite lon/lat/z coordinates return 0.0f.
 // The curl displacement vector (e.g. perpendicular gradient of psi) and the
 // application of `amplitude` (displacement scale in coordinate units) are the
@@ -176,8 +185,10 @@ public:
         const double frequency =
             (cp && std::isfinite(cp->frequency) && cp->frequency > 0.0)
                 ? cp->frequency : detail::kCurlDefaultFrequency;
+        // Cylindrical embedding: periodic in lon (2*pi), lat axial, z aux.
         const double psi = detail::curlPotential3D(
-            p.lon * frequency, p.lat * frequency, p.z * frequency, seed);
+            std::cos(p.lon) * frequency, std::sin(p.lon) * frequency,
+            (p.lat + p.z) * frequency, seed);
         const double value = psi * 0.5;
         if (!std::isfinite(value)) return 0.0f;
         return static_cast<float>(std::clamp(value, -1.0, 1.0));

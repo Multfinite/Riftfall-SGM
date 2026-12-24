@@ -27,10 +27,11 @@
 //   plugin is accepted on either layer stage (rule 8). evaluate_bake runs
 //   layers with stage == Bake; evaluate_full_stack runs every layer in plan
 //   order; evaluate_runtime(p) := evaluate_full_stack(p) - evaluate_bake(p)
-//   (computed in double, returned as float). This makes B16 exact by
-//   construction even when runtime layers use mul/blend/max/min/overlay which
-//   depend on the accumulated bake base. For pure add-detail runtime layers
-//   (§6.3) this is the ordinary additive detail.
+//   (computed in double, returned as float). This makes B16 hold up to the
+//   final float rounding of each returned contribution even when runtime
+//   layers use mul/blend/max/min/overlay which depend on the accumulated bake
+//   base. For pure add-detail runtime layers (§6.3) this is the ordinary
+//   additive detail.
 //
 // stack.post (§6.6 "noise_stack.post — после всех слоёв"):
 //   evaluate_bake / evaluate_runtime / evaluate_full_stack do NOT apply
@@ -69,9 +70,13 @@
 //   clamp      : op(x) = clamp(x, min, max)  (min/max required, min <= max)
 //   terrace    : op(x) = lo + floor((x-lo)/span * steps)/steps * span,
 //                span = hi - lo; steps required (finite, >= 1);
-//                lo = params.min (default 0), hi = params.max (default 1),
-//                hi > lo required. (Default range [0,1] is documented; pass
-//                min/max for height terraces.)
+//                lo = params.min and hi = params.max REQUIRED (finite,
+//                hi > lo). [G] spec errata: the §6.3 example
+//                {op: terrace, steps: 8, weight: 0.3} omits the range, which
+//                would imply a [0,1] default and make terraces effectively
+//                inert on height values 0..4000 (step 0.125). There is NO
+//                default range: min/max are mandatory (height-scale) and
+//                terrace without min/max is a create() failure.
 //   bump       : op(x) = x + amp*exp(-0.5*((x-center)/width)^2);
 //                center, width required (width > 0); optional amplitude
 //                (default 1.0)
@@ -148,7 +153,10 @@
 //     lon' = wrapLon(lon + dlon), lat' = clampLat(lat + dlat), z unchanged.
 //   Warps are applied in plan.warps order to BOTH bake and runtime evaluation
 //   (same p_eval in full and bake runs). Non-finite gradient => zero
-//   displacement for that warp. amplitude == 0 is a pure wrap/clamp no-op.
+//   displacement for that warp. amplitude == 0 is a pure no-op: the warp
+//   plugin is NOT called and the coordinate is passed through unchanged (no
+//   wrapLon/clampLat, exactly like the no-warp path; coordinates are
+//   expected canonical when a caller relies on canonical values).
 //
 // OrientationProvider:
 //   options.orientation may be null; the default provider returns quiet NaN
@@ -171,10 +179,12 @@
 //   plan.layers non-empty; per layer: type_name non-empty, plugin non-null,
 //   params parsed (has_value && get() != null; never default_params), plugin
 //   allowed_stages().contains(stage), plugin.validate ok, apply.weight finite
-//   in [0,1], every layer.post op known + valid, apply.mask known + valid;
-//   every plan.post op known + valid; every plan.warps entry resolved with
-//   non-null plugin/params, contains_warp(), finite amplitude, validate ok.
-//   Unknown mask/post/falloff/warp => failure (Fix-R3 F7).
+//   in [0,1], SeedSourceKind::Mask op in {xor, add, mul}, every layer.post op
+//   known + valid, apply.mask known + valid; every plan.post op known +
+//   valid; every plan.warps entry resolved with non-null plugin/params,
+//   contains_warp(), finite amplitude, validate ok.
+//   Unknown mask/post/falloff/warp or seed mask op => failure (Fix-R3 F7,
+//   Fix-R4 L5).
 
 #include "riftfall/sgm/core/cyl_coord.hpp"
 #include "riftfall/sgm/core/result.hpp"
@@ -443,6 +453,14 @@ inline core::Result<EvalMask> eval_compile_mask(const MaskSpec& spec,
             return R::failure(ctx + ": param '" + std::string(key) +
                               "' must be finite and >= 0");
         }
+        if (std::floor(d) != d) {
+            return R::failure(ctx + ": param '" + std::string(key) +
+                              "' must be an integer");
+        }
+        if (d >= 18446744073709551616.0) {  // 2^64
+            return R::failure(ctx + ": param '" + std::string(key) +
+                              "' must be < 2^64");
+        }
         out.id = static_cast<std::uint64_t>(d);
         return R::success(std::move(out));
     }
@@ -453,7 +471,11 @@ inline core::Result<EvalMask> eval_compile_mask(const MaskSpec& spec,
             if (!tv->is_string()) {
                 return R::failure(ctx + ": param 'type' must be a string");
             }
-            out.strs.push_back(tv->as_string());
+            const std::string& s = tv->as_string();
+            if (s.empty()) {
+                return R::failure(ctx + ": param 'type' must be a non-empty string");
+            }
+            out.strs.push_back(s);
         }
         const ParamValue* tsv = spec.params.find("types");
         if (tsv != nullptr) {
@@ -463,6 +485,10 @@ inline core::Result<EvalMask> eval_compile_mask(const MaskSpec& spec,
             for (const auto& item : tsv->as_sequence()) {
                 if (!item.is_string()) {
                     return R::failure(ctx + ": param 'types' must contain only strings");
+                }
+                if (item.as_string().empty()) {
+                    return R::failure(
+                        ctx + ": param 'types' must contain only non-empty strings");
                 }
                 out.strs.push_back(item.as_string());
             }
@@ -539,6 +565,9 @@ inline core::Result<EvalMask> eval_compile_mask(const MaskSpec& spec,
             if (!bv->is_string()) {
                 return R::failure(ctx + ": param 'biome' must be a string");
             }
+            if (bv->as_string().empty()) {
+                return R::failure(ctx + ": param 'biome' must be a non-empty string");
+            }
             out.str0 = bv->as_string();
         }
         const ParamValue* bsv = spec.params.find("biomes");
@@ -549,6 +578,10 @@ inline core::Result<EvalMask> eval_compile_mask(const MaskSpec& spec,
             for (const auto& item : bsv->as_sequence()) {
                 if (!item.is_string()) {
                     return R::failure(ctx + ": param 'biomes' must contain only strings");
+                }
+                if (item.as_string().empty()) {
+                    return R::failure(
+                        ctx + ": param 'biomes' must contain only non-empty strings");
                 }
                 out.strs.push_back(item.as_string());
             }
@@ -706,9 +739,10 @@ inline core::Result<EvalPostOp> eval_compile_post(const PostOpSpec& spec,
         if (!(st.value() >= 1.0)) {
             return R::failure(ctx + ": param 'steps' must be >= 1");
         }
-        auto lo = eval_optional_param_num(spec.params, "min", 0.0, ctx, "post 'terrace'");
+        // [G] spec errata: range is mandatory for terrace (height-scale).
+        auto lo = eval_require_param_num(spec.params, "min", ctx, "post 'terrace'");
         if (!lo.ok()) return R::failure(lo.error());
-        auto hi = eval_optional_param_num(spec.params, "max", 1.0, ctx, "post 'terrace'");
+        auto hi = eval_require_param_num(spec.params, "max", ctx, "post 'terrace'");
         if (!hi.ok()) return R::failure(hi.error());
         if (!(hi.value() > lo.value())) {
             return R::failure(ctx + ": 'max' must be > 'min'");
@@ -948,6 +982,14 @@ public:
                 return R::failure("noise_evaluator: " + where +
                                   ": apply.weight must be finite and in [0,1]");
             }
+            if (layer.seed_source.kind == SeedSourceKind::Mask) {
+                const std::string& op = layer.seed_source.mask.op;
+                if (op != "xor" && op != "add" && op != "mul") {
+                    return R::failure("noise_evaluator: " + where +
+                                      ": seed_mask op '" + op +
+                                      "' is invalid (expected xor|add|mul)");
+                }
+            }
             if (layer.apply.mask.has_value()) {
                 auto cm = detail::eval_compile_mask(*layer.apply.mask,
                                                     where + " apply.mask");
@@ -1048,8 +1090,9 @@ public:
         return finite_float_(eval_stack_double_(p, true));
     }
 
-    // Runtime contribution: full - bake, so bake + runtime == full exactly
-    // for any apply.mode (B16).
+    // Runtime contribution: full - bake (computed in double, returned as
+    // float), so bake + runtime matches full up to final float rounding for
+    // any apply.mode (B16).
     float evaluate_runtime(const core::CylCoord& p) const {
         const double full = eval_stack_double_(p, true);
         const double bake = eval_stack_double_(p, false);
@@ -1077,8 +1120,13 @@ private:
 
     static float finite_float_(double v) noexcept {
         if (!std::isfinite(v)) return 0.0f;
-        const float f = static_cast<float>(v);
-        return std::isfinite(f) ? f : 0.0f;
+        // A finite double above FLT_MAX saturates to +-FLT_MAX instead of
+        // turning into 0.0f (which would silently drop large finite results).
+        constexpr double kMaxFloat =
+            static_cast<double>(std::numeric_limits<float>::max());
+        if (v > kMaxFloat) return std::numeric_limits<float>::max();
+        if (v < -kMaxFloat) return -std::numeric_limits<float>::max();
+        return static_cast<float>(v);
     }
 
     const OrientationProvider& orientation_ref_() const noexcept {
@@ -1095,6 +1143,9 @@ private:
         core::CylCoord c = p;
         const OrientationProvider& orient = orientation_ref_();
         for (const auto& w : warps_) {
+            // amplitude == 0: pure no-op, no plugin call, coordinate untouched
+            // (no wrapLon/clampLat) [G].
+            if (w.amplitude == 0.0) continue;
             const double eps = detail::kEvalWarpEpsilon;
             auto psiAt = [&](const core::CylCoord& q) -> double {
                 const float v = w.plugin->evaluate(*w.params, q,

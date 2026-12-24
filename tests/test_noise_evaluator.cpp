@@ -181,6 +181,38 @@ ParamsPtr probeParams(double v) {
     return p;
 }
 
+// Domain-warp-only probe plugin: counts evaluate() calls so tests can assert
+// that amplitude == 0 skips the warp entirely (Fix-R4 L3).
+struct WarpProbeParams : NoiseParams {
+    double value = 0.0;
+};
+
+class WarpProbePlugin final : public NoisePlugin {
+public:
+    std::string_view id() const noexcept override { return "warp_probe"; }
+    StageMask allowed_stages() const noexcept override {
+        return StageMask::DomainWarpOnly;
+    }
+    Result<ParamsPtr> parse_params(const YAML::Node&) const override {
+        return Result<ParamsPtr>::failure("warp_probe: no yaml adapter");
+    }
+    Result<void> validate(const Params& p) const override {
+        if (dynamic_cast<const WarpProbeParams*>(&p) == nullptr)
+            return Result<void>::failure("warp_probe: params type mismatch");
+        return Result<void>::success();
+    }
+    ParamsPtr default_params() const override {
+        return std::make_unique<WarpProbeParams>();
+    }
+    float evaluate(const Params& p, const CylCoord&, std::uint64_t,
+                   const OrientationProvider&) const override {
+        ++calls;
+        const auto* wp = dynamic_cast<const WarpProbeParams*>(&p);
+        return wp ? static_cast<float>(wp->value) : 0.25f;
+    }
+    mutable int calls = 0;
+};
+
 // ---------------------------------------------------------------------------
 // Fake seed/mask/orientation providers
 // ---------------------------------------------------------------------------
@@ -497,7 +529,11 @@ MapConfig makeBaseConfig() {
 
     cfg.layers = {base_folds, ridge_boost, micro_detail};
 
-    cfg.post = {makePost("terrace", 0.3, pmap({{"steps", pnum(8.0)}})),
+    // §6.3 example range is mandatory (spec errata [G], Fix-R4 M1): terrace
+    // works on height values 0..4000, so min/max must be explicit.
+    cfg.post = {makePost("terrace", 0.3,
+                         pmap({{"steps", pnum(8.0)}, {"min", pnum(0.0)},
+                               {"max", pnum(4000.0)}})),
                 makePost("clamp", 1.0,
                          pmap({{"min", pnum(0.0)}, {"max", pnum(4000.0)}}))};
     return cfg;
@@ -567,6 +603,8 @@ TEST_CASE("evaluator e2e: 6.3 base compiles, validates, evaluates deterministica
     CHECK(bake1 == bake2);
     CHECK(rt1 == rt2);
     CHECK(full1 == full2);
+    // B16 holds up to final float rounding: runtime is full - bake computed
+    // in double, each contribution is rounded to float separately.
     CHECK(near(static_cast<double>(bake1) + static_cast<double>(rt1),
                static_cast<double>(full1), 1e-5));
     CHECK(std::isfinite(ev.apply_stack_post(full1)));
@@ -599,6 +637,7 @@ TEST_CASE("evaluator e2e: tier masks work at more points (B16 across grid)") {
             CHECK(std::isfinite(bake));
             CHECK(std::isfinite(rt));
             CHECK(std::isfinite(full));
+            // B16 up to final float rounding of bake/runtime/full.
             CHECK(near(static_cast<double>(bake) + static_cast<double>(rt),
                        static_cast<double>(full), 1e-4));
             if (std::fabs(static_cast<double>(rt)) > 1e-6) ++runtime_nonzero;
@@ -724,6 +763,94 @@ TEST_CASE("evaluator warp: deterministic and keeps lon in [0, 2pi), lat clamped"
         }
     }
     CHECK(changed > 0);
+}
+
+TEST_CASE("evaluator warp: amplitude 0 skips warp plugin and preserves coordinates") {
+    ProbePlugin layerProbe;
+    WarpProbePlugin warpProbe;
+    WarpProbeParams wp;
+    wp.value = 0.5;
+
+    DomainWarpSpec w;
+    w.type = "warp_probe";
+    auto plan = makePlan(0, layerList(makeLayer("probe", &layerProbe, Stage::Bake,
+                                       probeParams(1.0), ApplyMode::Set, 1.0)),
+                         {}, {w});
+
+    EvaluatorOptions eo;
+    ResolvedWarp rw;
+    rw.type = "warp_probe";
+    rw.plugin = &warpProbe;
+    rw.params = &wp;
+    rw.amplitude = 0.0;
+    eo.resolved_warps = {rw};
+    auto ev = mustCreate(std::move(plan), eo);
+
+    // Non-canonical lon: amplitude 0 must neither call the warp plugin nor
+    // wrap/clamp the coordinate passed to layers.
+    const CylCoord p{7.0, 0.2, 0.0};
+    (void)ev.evaluate_bake(p);
+    CHECK(warpProbe.calls == 0);
+    CHECK(layerProbe.last_coord.lon == 7.0);
+    CHECK(layerProbe.last_coord.lat == 0.2);
+    CHECK(layerProbe.last_coord.z == 0.0);
+}
+
+TEST_CASE("evaluator warp: curl seam at lon 0/2pi is continuous and not saturated") {
+    ProbePlugin probe;
+    DomainWarpSpec w;
+    w.type = "curl_warp";
+    auto plan = makePlan(7, layerList(makeLayer("probe", &probe, Stage::Bake,
+                                       probeParams(1.0), ApplyMode::Set, 1.0)),
+                         {}, {w});
+    CurlParams cp;
+    cp.frequency = 0.005;
+    cp.amplitude = 50.0;
+    auto ev = mustCreate(std::move(plan), baseWarpOptions(cp, 50.0));
+
+    const double twoPi = 2.0 * kPi;
+    const double eps = 1e-6;
+    auto wrapSigned = [&](double d) {
+        d = std::fmod(d, twoPi);
+        if (d > kPi) d -= twoPi;
+        if (d < -kPi) d += twoPi;
+        return d;
+    };
+
+    for (double lat : {0.0, 0.4, -0.7}) {
+        // Exactly at the seam: lon 0 and 2pi map to the same warped point.
+        (void)ev.evaluate_bake(CylCoord{0.0, lat, 0.0});
+        const CylCoord c0 = probe.last_coord;
+        (void)ev.evaluate_bake(CylCoord{twoPi, lat, 0.0});
+        const CylCoord c2 = probe.last_coord;
+        CHECK(c0.lon >= 0.0);
+        CHECK(c0.lon < twoPi);
+        CHECK(c2.lon >= 0.0);
+        CHECK(c2.lon < twoPi);
+        CHECK(std::fabs(c0.lon - c2.lon) < 1e-5);
+        CHECK(std::fabs(c0.lat - c2.lat) < 1e-5);
+
+        // Approaching the seam from both sides stays continuous.
+        (void)ev.evaluate_bake(CylCoord{eps, lat, 0.0});
+        const CylCoord ca = probe.last_coord;
+        (void)ev.evaluate_bake(CylCoord{twoPi - eps, lat, 0.0});
+        const CylCoord cb = probe.last_coord;
+        const double seam_dlon = std::fabs(wrapSigned(ca.lon - cb.lon));
+        CHECK(seam_dlon < 1e-3);
+        CHECK(std::fabs(ca.lat - cb.lat) < 1e-3);
+
+        // Displacement is bounded but strictly below the +-0.5 rad clamp:
+        // the seam does not saturate into a full-clamp band.
+        const double dispLonA = wrapSigned(ca.lon - eps);
+        const double dispLonB = wrapSigned(cb.lon - (twoPi - eps));
+        const double dispLatA = ca.lat - lat;
+        const double dispLatB = cb.lat - lat;
+        CHECK(std::fabs(dispLonA) < 0.49);
+        CHECK(std::fabs(dispLonB) < 0.49);
+        CHECK(std::fabs(dispLatA) < 0.49);
+        CHECK(std::fabs(dispLatB) < 0.49);
+        CHECK(std::fabs(dispLonA - dispLonB) < 1e-3);
+    }
 }
 
 TEST_CASE("evaluator warp: resolve_warp callback and resolution failures") {
@@ -979,6 +1106,29 @@ TEST_CASE("evaluator seeds: plate_id discontinuity at original geological positi
     CHECK(probe.last_seed == 2u);
 }
 
+TEST_CASE("evaluator seeds: create rejects invalid seed_mask op") {
+    ProbePlugin probe;
+    auto makeMaskPlan = [&](const std::string& op) {
+        auto layer = makeLayer("probe", &probe, Stage::Bake, probeParams(1.0),
+                               ApplyMode::Set, 1.0);
+        layer.seed_source.kind = SeedSourceKind::Mask;
+        layer.seed_source.mask.type = SeedMaskType::PlateId;
+        layer.seed_source.mask.op = op;
+        layer.seed_source.mask.salt = 0xCAFE;
+        return makePlan(0, layerList(std::move(layer)));
+    };
+
+    const std::string err = createError(makeMaskPlan("bogus"));
+    CHECK(err.find("seed_mask op") != std::string::npos);
+    CHECK(err.find("bogus") != std::string::npos);
+    CHECK(createError(makeMaskPlan("")).find("seed_mask op") != std::string::npos);
+
+    for (const char* op : {"xor", "add", "mul"}) {
+        auto ev = NoiseStackEvaluator::create(makeMaskPlan(op));
+        CHECK(ev.ok());
+    }
+}
+
 // ===========================================================================
 // OrientationProvider
 // ===========================================================================
@@ -1202,9 +1352,14 @@ TEST_CASE("evaluator post clamp: min/max and weight lerp") {
     CHECK(near(evalPost(5.0, {clh}), 3.0));
 }
 
-TEST_CASE("evaluator post terrace: default [0,1] and explicit range") {
-    auto t4 = makePost("terrace", 1.0, pmap({{"steps", pnum(4.0)}}));
-    auto t4h = makePost("terrace", 0.5, pmap({{"steps", pnum(4.0)}}));
+TEST_CASE("evaluator post terrace: range mandatory, height-scale steps visible") {
+    // Explicit unitary range (former default [0,1], now mandatory).
+    auto t4 = makePost("terrace", 1.0,
+                       pmap({{"steps", pnum(4.0)}, {"min", pnum(0.0)},
+                             {"max", pnum(1.0)}}));
+    auto t4h = makePost("terrace", 0.5,
+                        pmap({{"steps", pnum(4.0)}, {"min", pnum(0.0)},
+                              {"max", pnum(1.0)}}));
     CHECK(near(evalPost(0.6, {t4}), 0.5));
     CHECK(near(evalPost(0.3, {t4}), 0.25));
     CHECK(near(evalPost(1.0, {t4}), 1.0));
@@ -1217,6 +1372,38 @@ TEST_CASE("evaluator post terrace: default [0,1] and explicit range") {
     CHECK(near(evalPost(7.0, {tr}), 6.0));
     CHECK(near(evalPost(3.0, {tr}), 2.0));
     CHECK(near(evalPost(10.0, {tr}), 10.0));
+
+    // §6.3 height-scale terrace: steps 8 over 0..4000 => 500 m steps. Two
+    // nearby heights inside one step collapse to the same terrace value, while
+    // the op is visibly active (|x - terraced| is order 100, not inert).
+    auto ht = makePost("terrace", 1.0,
+                       pmap({{"steps", pnum(8.0)}, {"min", pnum(0.0)},
+                             {"max", pnum(4000.0)}}));
+    CHECK(near(evalPost(600.0, {ht}), 500.0));
+    CHECK(near(evalPost(620.0, {ht}), 500.0));
+    CHECK(near(evalPost(900.0, {ht}), 500.0));
+    CHECK(near(evalPost(1000.0, {ht}), 1000.0));
+    CHECK(std::fabs(evalPost(600.0, {ht}) - 600.0) > 50.0);
+
+    // Weighted 0.3 form from §6.3 example (lerp keeps the step visible).
+    auto htw = makePost("terrace", 0.3,
+                        pmap({{"steps", pnum(8.0)}, {"min", pnum(0.0)},
+                              {"max", pnum(4000.0)}}));
+    CHECK(near(evalPost(600.0, {htw}), 600.0 * 0.7 + 500.0 * 0.3));
+    CHECK(near(evalPost(620.0, {htw}), 620.0 * 0.7 + 500.0 * 0.3));
+    CHECK(std::fabs(evalPost(600.0, {htw}) - 600.0) > 20.0);
+
+    // Same terrace as stack.post on final heights: plateau at 500 for both
+    // 600 and 620, next step at 1000.
+    FakePlugin fake;
+    auto ev = mustCreate(makePlan(
+        0, layerList(makeLayer("l", &fake, Stage::Bake, fakeParams(1.0),
+                               ApplyMode::Set, 1.0)),
+        {makePost("terrace", 1.0, pmap({{"steps", pnum(8.0)}, {"min", pnum(0.0)},
+                                        {"max", pnum(4000.0)}}))}));
+    CHECK(near(ev.apply_stack_post(600.0f), 500.0, 1e-3));
+    CHECK(near(ev.apply_stack_post(620.0f), 500.0, 1e-3));
+    CHECK(near(ev.apply_stack_post(1000.0f), 1000.0, 1e-3));
 }
 
 TEST_CASE("evaluator post bump: gaussian with amplitude and weight") {
@@ -1264,7 +1451,8 @@ TEST_CASE("evaluator post: weight 0 identity / weight 0.5 midpoint for all 10 op
         {"ridge", ParamValue::map(), 0.25},
         {"pow", pmap({{"exponent", pnum(2.0)}}), 2.0},
         {"clamp", pmap({{"min", pnum(0.0)}, {"max", pnum(1.0)}}), 5.0},
-        {"terrace", pmap({{"steps", pnum(4.0)}}), 0.6},
+        {"terrace", pmap({{"steps", pnum(4.0)}, {"min", pnum(0.0)},
+                          {"max", pnum(1.0)}}), 0.6},
         {"bump", pmap({{"center", pnum(0.0)}, {"width", pnum(1.0)}}), 0.0},
         {"smoothstep", pmap({{"edge0", pnum(0.0)}, {"edge1", pnum(2.0)}}), 1.5},
         {"scale", pmap({{"factor", pnum(3.0)}}), 2.0},
@@ -1919,6 +2107,13 @@ TEST_CASE("evaluator create rejects missing/invalid post params") {
           std::string::npos);
     CHECK(postErr("terrace", 1.0, pmap({{"steps", pnum(0.0)}})).find("must be >= 1") !=
           std::string::npos);
+    // [G] spec errata: terrace must reject a missing range (no [0,1] default).
+    CHECK(postErr("terrace", 1.0, pmap({{"steps", pnum(8.0)}}))
+              .find("requires numeric param 'min'") != std::string::npos);
+    CHECK(postErr("terrace", 1.0, pmap({{"steps", pnum(8.0)}, {"min", pnum(0.0)}}))
+              .find("requires numeric param 'max'") != std::string::npos);
+    CHECK(postErr("terrace", 1.0, pmap({{"min", pnum(0.0)}, {"max", pnum(4000.0)}}))
+              .find("requires numeric param 'steps'") != std::string::npos);
     CHECK(postErr("terrace", 1.0, pmap({{"steps", pnum(4.0)}, {"min", pnum(5.0)},
                                         {"max", pnum(5.0)}}))
               .find("'max' must be > 'min'") != std::string::npos);
@@ -1957,8 +2152,24 @@ TEST_CASE("evaluator create rejects missing/invalid mask params and composites")
               .find("must be a number") != std::string::npos);
     CHECK(maskErr(makeMask("plate_id", pmap({{"plate_id", pnum(-1.0)}})))
               .find(">= 0") != std::string::npos);
+    // Fix-R4 L1: plate_id must be an integer < 2^64 (no UB static_cast).
+    CHECK(maskErr(makeMask("plate_id", pmap({{"plate_id", pnum(1e30)}})))
+              .find("< 2^64") != std::string::npos);
+    CHECK(maskErr(makeMask("plate_id", pmap({{"plate_id", pnum(18446744073709551616.0)}})))
+              .find("< 2^64") != std::string::npos);
+    CHECK(maskErr(makeMask("plate_id", pmap({{"plate_id", pnum(1.5)}})))
+              .find("integer") != std::string::npos);
     CHECK(maskErr(makeMask("plate_type")).find("requires string param 'type'") !=
           std::string::npos);
+    // Fix-R4 L6: empty plate_type/biome strings are rejected.
+    CHECK(maskErr(makeMask("plate_type", pmap({{"type", pstr("")}})))
+              .find("non-empty") != std::string::npos);
+    CHECK(maskErr(makeMask("plate_type", pmap({{"types", pseq({pstr("a"), pstr("")})}})))
+              .find("non-empty") != std::string::npos);
+    CHECK(maskErr(makeMask("biome", pmap({{"biome", pstr("")}})))
+              .find("non-empty") != std::string::npos);
+    CHECK(maskErr(makeMask("biome", pmap({{"biomes", pseq({pstr("desert"), pstr("")})}})))
+              .find("non-empty") != std::string::npos);
     CHECK(maskErr(makeMask("distance_to_boundary")).find("requires numeric param 'max_distance'") !=
           std::string::npos);
     CHECK(maskErr(makeMask("distance_to_boundary", pmap({{"max_distance", pnum(0.0)}})))
@@ -2079,6 +2290,36 @@ TEST_CASE("evaluator post-op non-finite result falls back to input; huge outputs
     const double vp = evalPost(1e10, {makePost("pow", 1.0, pmap({{"exponent", pnum(1e9)}}))});
     CHECK(std::isfinite(vp));
     CHECK(near(vp, 1e10, 1e9));
+}
+
+TEST_CASE("evaluator finite double above FLT_MAX saturates to +-FLT_MAX") {
+    const float maxF = std::numeric_limits<float>::max();
+    // 1e30 * 1e10 = 1e40: a finite double that overflows float.
+    const float pos = evalPost(1e30, {makePost("scale", 1.0, pmap({{"factor", pnum(1e10)}}))});
+    const float neg = evalPost(-1e30, {makePost("scale", 1.0, pmap({{"factor", pnum(1e10)}}))});
+    CHECK(pos == maxF);
+    CHECK(neg == -maxF);
+
+    // A finite double inside float range is converted normally (not clamped).
+    const float inside = evalPost(1e30, {makePost("scale", 1.0, pmap({{"factor", pnum(1e8)}}))});
+    CHECK(std::isfinite(inside));
+    CHECK(inside == static_cast<float>(1e30 * 1e8));
+    CHECK(inside < maxF);
+
+    // Non-finite inputs still map to 0.0f.
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const double inf = std::numeric_limits<double>::infinity();
+    FakePlugin fake;
+    auto evInf = mustCreate(makePlan(
+        0, layerList(makeLayer("l", &fake, Stage::Bake, fakeParams(inf),
+                               ApplyMode::Set, 1.0))));
+    CHECK(evInf.evaluate_bake(testPoint()) == 0.0f);
+    CHECK(evInf.apply_stack_post(std::numeric_limits<float>::infinity()) == 0.0f);
+    auto evNan = mustCreate(makePlan(
+        0, layerList(makeLayer("l", &fake, Stage::Bake, fakeParams(nan),
+                               ApplyMode::Set, 1.0))));
+    CHECK(evNan.evaluate_bake(testPoint()) == 0.0f);
+    CHECK(evNan.apply_stack_post(std::numeric_limits<float>::quiet_NaN()) == 0.0f);
 }
 
 }  // namespace

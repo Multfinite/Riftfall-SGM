@@ -745,3 +745,48 @@ TEST_CASE("curl evaluate: deterministic, seed/coord sensitive, bounded [-1,1]") 
     CHECK(v3 >= -1.0f);
     CHECK(v3 <= 1.0f);
 }
+
+TEST_CASE("curl evaluate: periodic in lon across the 2pi seam and continuous") {
+    const auto* plugin = NoisePluginRegistry::instance().find("curl");
+    REQUIRE(plugin != nullptr);
+    FakeOrientation ori;
+    const double twoPi = 2.0 * 3.14159265358979323846;
+    const std::uint64_t seed = 0x5EEDULL;
+
+    // Default frequency 0.005: psi(lon=0) == psi(lon=2pi) within float.
+    const CurlParams params;
+    for (double lat : {0.0, 0.4, -0.7, 1.2}) {
+        for (double z : {0.0, 0.13, 1.75}) {
+            const float at0 = plugin->evaluate(params, CylCoord{0.0, lat, z}, seed, ori);
+            const float at2pi =
+                plugin->evaluate(params, CylCoord{twoPi, lat, z}, seed, ori);
+            // 2*pi periodicity within fp (sin(2pi) is ~-2.4e-16 in double).
+            CHECK(std::fabs(static_cast<double>(at0) -
+                            static_cast<double>(at2pi)) < 1e-5);
+        }
+    }
+
+    // Frequency 1.0: exact seam match and continuous approach from both sides.
+    CurlParams unit;
+    unit.frequency = 1.0;
+    for (double lat : {0.0, 0.4, -0.7}) {
+        const float at0 = plugin->evaluate(unit, CylCoord{0.0, lat, 0.0}, seed, ori);
+        const float at2pi =
+            plugin->evaluate(unit, CylCoord{twoPi, lat, 0.0}, seed, ori);
+        CHECK(std::fabs(static_cast<double>(at0) -
+                        static_cast<double>(at2pi)) < 1e-5);
+
+        const float nearRight =
+            plugin->evaluate(unit, CylCoord{1e-6, lat, 0.0}, seed, ori);
+        const float nearLeft =
+            plugin->evaluate(unit, CylCoord{twoPi - 1e-6, lat, 0.0}, seed, ori);
+        CHECK(std::isfinite(nearRight));
+        CHECK(std::isfinite(nearLeft));
+        CHECK(nearRight >= -1.0f);
+        CHECK(nearRight <= 1.0f);
+        CHECK(nearLeft >= -1.0f);
+        CHECK(nearLeft <= 1.0f);
+        CHECK(std::fabs(static_cast<double>(nearRight) -
+                        static_cast<double>(nearLeft)) < 1e-4);
+    }
+}
