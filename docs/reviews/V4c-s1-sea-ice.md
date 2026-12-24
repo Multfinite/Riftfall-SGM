@@ -84,3 +84,28 @@ Verdict: **доработать** (fail).
 - Дефолтный прогон: все SST > -1.9 → ice все нули (физически верно), но код всё равно строит zero ice block и state_export показывает proxy=False (вместо baseline proxy=True) — это и есть blocker.
 - Дифф ограничен: только vector_regions/vector_pipeline.py (Stage 6b), vector_regions/vector_cli.py (проекция + climate ice block), tests/test_vector_pipeline.py (stage set +sea_ice), отчёт. domain_ocean.py, climate/ice.py, climate/ocean.py, state_export.py, field_export.py не менялись.
 - Тесты (foreground, W:\Python\Python311, PYTHONIOENCODING=utf-8): tests/test_vector_pipeline.py (4) RC=0; tests/test_state_export_ice.py — все ok; tests/test_field_export_ice.py — все passed; tests/test_vector_climate_export.py — ALL VEC-V3b-4 TESTS OK; tools/world-sim tests/test_plan_export_contract.py, test_map_l1_l3.py, test_real_climate_gen_to_sim_e2e.py — rc=0.
+
+## V4c-s1-R1R review (подтверждение 2b13641)
+
+Verdict: **принято** (pass).
+
+Строка: V4c-s1 real vector sea-ice + F1 ACCEPTED (existing V3b-5d hooks orchestrated with honest no-ice normalization; monthly/flow-coupled ice deferred).
+
+### Blockers
+
+Нет.
+
+### Minors (не блокирующие)
+
+- tools/planet-gen/planetgen/vector_cli.py:101-106 — non-gate annual ключи (ice_thickness_annual, ice_bridge_mask_annual, flow_mask_annual) с длиной != n_dom молча отбрасываются (`_proj1` возвращает None, ключ не попадает в ice_block), при этом валидный ice_fraction_annual оставляет блок частичным. Требование R1R задаёт поведение только для ice_fraction_annual (invalid annual -> ice_block=None целиком) и monthly (bad skipped, валидный annual/thickness сохраняются); для остальных annual не специфицировано.
+- tools/planet-gen/planetgen/vector_pipeline.py:567 — edge n_domains == 0: `np.max` на пустом `_check` упадёт, исключение перехватится, diag станет error. Не воспроизводимо в реальных прогонах (n_domains >= 1).
+
+### Verified
+
+- Stage 6b нормализация (vector_pipeline.py:540-600): отсутствие annual / size != n_domains / non-finite / all-zero по water-доменам (eps 1e-9) нормализуются в sea_ice_result=None; diag: fallback `no_sea_ice` (note `no ice_fraction_annual`), `shape_mismatch` (+ `ice_fraction_annual_size`), `non_finite` (note `ice_fraction_annual_non_finite`), `all_zero` (+ stats min/max/mean). stages['sea_ice'] и diagnostics['sea_ice'] ключ сохранён (None/diag); result['sea_ice']=None; fields['sea_ice_fraction'] остаётся placeholder zeros.
+- vector_cli (vector_cli.py:101-151): invalid annual (missing/wrong len) -> ice_block=None, climate['ice']=None, climate.climate.ice=None; _proj1 строг (длина != n_dom -> None, без resize/truncation); _proj12 принимает (12,n_dom) и однозначный (n_dom,12) (n_dom != 12), иначе None; битый monthly пропускается, валидный annual/thickness сохраняются.
+- Прогон тёплого сценария (дефолтный, все SST > freeze_temp_c=-1.9): climate['ice'] None, state_export на temperature proxy (proxy=True), bridge отсутствует.
+- Прогон холодного сценария (один water-доман SST=-5.0): реальный ice block (ice_fraction_annual shape (ny,nx), значения в [0,1] с nonzero; monthly (12,ny,nx); thickness >= 0), state_export proxy=False.
+- Тесты (foreground, W:\Python\Python311, PYTHONIOENCODING=utf-8): test_sea_ice_normalization.py (RC=0; all-zero -> None + proxy=true/no bridge; nonzero -> ice block + proxy=false; bad monthly skipped, annual kept; cli wrong annual len -> ice None), test_vector_pipeline.py (4) RC=0, test_state_export_ice.py, test_field_export_ice.py, test_vector_climate_export.py, test_cli_vector_engine.py — RC=0; world-sim test_plan_export_contract.py, test_map_l1_l3.py — rc=0.
+- Дополнительно независимый зонд (probe_r1r_e2e.py) подтвердил pipeline-у: wrong-shape annual -> diag shape_mismatch + sea_ice None; non-finite (NaN) -> diag non_finite + sea_ice None; dict без ice_fraction_annual -> diag note no ice_fraction_annual + sea_ice None; _proj12: (n_dom,12) принят (проецируется в (12,ny,nx)), (11,n_dom) пропускается.
+- Скоуп: изменены только vector_regions/vector_pipeline.py, vector_regions/vector_cli.py, tests/test_sea_ice_normalization.py, отчёты (docs/reviews/V4c-s1-F1-fixes.md, docs/reviews/V4c-s1-sea-ice.md). domain_ocean.py, climate/ice.py, climate/ocean.py, state_export.py, field_export.py, wind/solver/moisture/ebalance/classify, artifacts/currents_lines, regions/terrain_flow/point/physics/mesh/polygons/vector.py — без изменений. Мод Riftfall-Topology-Planet чист; нет commit/push ревьюером.
