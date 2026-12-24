@@ -24,8 +24,11 @@ def export_plans(state, out_dir, *, world_id="earth-0", source_data_version=1,
     imported = import_state_to_l1(state, world_id=world_id, source_data_version=source_data_version)
     l1 = imported["l1"]
     elev_g = (state.get("layers", {}).get("static", {}) or {}).get("elevation_m", {}).get("data")
-    ny = len(elev_g)
-    nx = len(elev_g[0]) if ny else 0
+    from .map_import import cell_grid_shape
+    ny, nx = cell_grid_shape(state, elev_g)
+    if ny == 0 or nx == 0:
+        ny = len(elev_g) if elev_g else 0
+        nx = len(elev_g[0]) if (ny and elev_g) else 0
     written = 0
     for cz in range(ny):
         for cx in range(nx):

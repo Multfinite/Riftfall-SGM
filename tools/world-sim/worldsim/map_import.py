@@ -42,6 +42,60 @@ def _shape(g):
     return (len(g), len(g[0])) if g else (0, 0)
 
 
+def cell_grid_shape(state, elev_raw=None):
+    """Return (ny, nx) cell-grid size for a planet.state/1.
+
+    Elevation may be stored on a (ny+1, nx+1) node grid (nodeGrid=True) while
+    all other fields are on the (ny, nx) cell grid. Prefer an explicit state grid
+    or a cell-based field; fall back to the elevation shape for legacy states.
+    """
+    g = state.get("grid") if isinstance(state.get("grid"), dict) else None
+    if g is not None:
+        try:
+            nx = int(g.get("nx"))
+            ny = int(g.get("ny"))
+            if nx > 0 and ny > 0:
+                return (ny, nx)
+        except (TypeError, ValueError):
+            pass
+    for layer, field in (("static", "ocean_mask"), ("static", "land_mask"),
+                         ("static", "hydrosphere.river_mask"),
+                         ("diagnostic", "climate.koppen"),
+                         ("diagnostic", "climate.biome_id")):
+        raw = _grid(state, layer, field)
+        if raw is not None:
+            sh = _shape(raw)
+            if sh[0] > 0 and sh[1] > 0:
+                return sh
+    if elev_raw is not None:
+        sh = _shape(elev_raw)
+        if sh[0] > 0 and sh[1] > 0:
+            return sh
+    return (0, 0)
+
+
+def _elev_cell_grid(state, ny, nx):
+    """Return elevation as a (ny, nx) cell grid, converting node grids."""
+    raw = _grid(state, "static", "elevation_m")
+    if raw is None:
+        return None
+    sh = _shape(raw)
+    if sh == (ny, nx):
+        return _numeric_grid(state, "static", "elevation_m", ny, nx)
+    if sh == (ny + 1, nx + 1):
+        out = []
+        for j in range(ny):
+            row = []
+            for i in range(nx):
+                vals = (float(raw[j][i]) + float(raw[j + 1][i]) +
+                        float(raw[j][i + 1]) + float(raw[j + 1][i + 1]))
+                row.append(vals / 4.0)
+            out.append(row)
+        return out
+    # Fallback: try numeric grid (will default if shape mismatches).
+    return _numeric_grid(state, "static", "elevation_m", ny, nx)
+
+
 def _numeric_grid_raw(state, layer, field, ny, nx, default=-1):
     """Сетка чисел из state; отсутствующее поле даёт сетку из default."""
     g = _grid(state, layer, field)
@@ -129,9 +183,14 @@ def import_state_to_l1(state, *, world_id="earth-0", world_name="Imported Planet
     elev_g = _grid(state, "static", "elevation_m")
     if elev_g is None:
         raise ValueError("state has no static.elevation_m grid")
-    ny, nx = _shape(elev_g)
-    elev = _numeric_grid(state, "static", "elevation_m", ny, nx)
-    ocean_g = _numeric_grid(state, "static", "ocean_mask", ny, nx, 0.0) if _grid(state, "static", "ocean_mask") else None
+    ny, nx = cell_grid_shape(state, elev_g)
+    if ny == 0 or nx == 0:
+        ny, nx = _shape(elev_g)
+    elev = _elev_cell_grid(state, ny, nx)
+    if elev is None:
+        raise ValueError("state has no static.elevation_m grid")
+    _ocean_raw = _grid(state, "static", "ocean_mask")
+    ocean_g = _numeric_grid(state, "static", "ocean_mask", ny, nx, 0.0) if (_ocean_raw is not None and _shape(_ocean_raw) == (ny, nx)) else None
     ocean = [[(ocean_g[j][i] > 0.5) if ocean_g else (elev[j][i] < 0.0) for i in range(nx)] for j in range(ny)]
     land = [[not ocean[j][i] for i in range(nx)] for j in range(ny)]
 
@@ -399,7 +458,9 @@ def build_chunk_plan(state, l1, *, world_id, cx, cz, source_data_version=1,
     elev_g = _grid(state, "static", "elevation_m")
     if elev_g is None:
         raise ValueError("state has no static.elevation_m grid")
-    ny, nx = _shape(elev_g)
+    ny, nx = cell_grid_shape(state, elev_g)
+    if ny == 0 or nx == 0:
+        ny, nx = _shape(elev_g)
     if not (0 <= cx < nx and 0 <= cz < ny):
         return None
     key = None
@@ -409,21 +470,27 @@ def build_chunk_plan(state, l1, *, world_id, cx, cz, source_data_version=1,
         if hit is not None:
             return hit
 
-    elev = _numeric_grid(state, "static", "elevation_m", ny, nx)
+    elev = _elev_cell_grid(state, ny, nx)
+    if elev is None:
+        raise ValueError("state has no static.elevation_m grid")
     diag_cls = _grid(state, "diagnostic", "terrain.class")
     tcls = diag_cls if (diag_cls is not None and _shape(diag_cls) == (ny, nx)) else terrain_classes(elev, ny, nx)
+    _raw_temp = _grid(state, "initial", "atmosphere.surface_temp_c")
     temp_g = _numeric_grid(state, "initial", "atmosphere.surface_temp_c", ny, nx, 15.0) \
-        if _grid(state, "initial", "atmosphere.surface_temp_c") else None
-    ocean_g = _grid(state, "static", "ocean_mask")
-    river_g = _grid(state, "static", "hydrosphere.river_mask")
+        if (_raw_temp is not None and _shape(_raw_temp) == (ny, nx)) else None
+    _raw_ocean = _grid(state, "static", "ocean_mask")
+    ocean_g = _raw_ocean if (_raw_ocean is not None and _shape(_raw_ocean) == (ny, nx)) else None
+    _raw_river = _grid(state, "static", "hydrosphere.river_mask")
+    river_g = _raw_river if (_raw_river is not None and _shape(_raw_river) == (ny, nx)) else None
     koppen_g = _numeric_grid_raw(state, "diagnostic", "climate.koppen", ny, nx, -1)
     biome_g = _numeric_grid_raw(state, "diagnostic", "climate.biome_id", ny, nx, -1)
-    # Новые поля климат-конвейера (орбита/сезоны/лёд, контракты planet.orbit/1,
-    # planet.sea-ice/1): дробь морского льда, ледовые перемычки, маска течения.
+    _raw_ice = _grid(state, "initial", "cryosphere.sea_ice_fraction")
     ice_g = _numeric_grid(state, "initial", "cryosphere.sea_ice_fraction", ny, nx, 0.0) \
-        if _grid(state, "initial", "cryosphere.sea_ice_fraction") else None
-    bridge_g = _grid(state, "initial", "cryosphere.ice_bridge_mask")
-    flow_g = _grid(state, "initial", "cryosphere.flow_mask")
+        if (_raw_ice is not None and _shape(_raw_ice) == (ny, nx)) else None
+    _raw_bridge = _grid(state, "initial", "cryosphere.ice_bridge_mask")
+    bridge_g = _raw_bridge if (_raw_bridge is not None and _shape(_raw_bridge) == (ny, nx)) else None
+    _raw_flow = _grid(state, "initial", "cryosphere.flow_mask")
+    flow_g = _raw_flow if (_raw_flow is not None and _shape(_raw_flow) == (ny, nx)) else None
     orbit_meta = (state.get("meta") or {}).get("orbit") if isinstance(state.get("meta"), dict) else None
 
     # Registered river reaches override sampling along their path cells.
