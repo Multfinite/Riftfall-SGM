@@ -92,6 +92,8 @@ def run_small(nx: int = 48, ny: int = 24, seed: int = 0x5EED):
         "precip_month": p_month,
         "diagnostics": {"source": "test"},
         "config": {"periodSeconds": 86400.0, "radiusKm": 6371.0, "pressurePa": 101325.0, "gravityMs2": 9.81},
+        "climate_engine": "vector",
+        "vector": {"graph": {"domains": [], "n_domains": 0, "radius_m": 1.0}},
     }
 
 
@@ -190,10 +192,9 @@ def main() -> int:
     import planetgen.vector_regions.vector_cli as _vp
     se = __import__('planetgen.state_export', fromlist=['build_budget_report'])
     _orig = _vp.run_pipeline_vector_cli
-    _orig_art = _cli.write_pipeline_artifacts
-    _orig_poly = _cli.write_climate_polygon_layers
-    _orig_cur = _cli.write_currents_lines
     _orig_ov = _cli.write_overlays
+    import planetgen.vector_regions.vector_writers as _vw
+    _orig_vw = _vw.write_vector_pipeline_artifacts
     _orig_budget = se.build_budget_report
     _orig_t0 = se.build_t0_state
     _orig_wt0 = se.write_t0_state
@@ -201,10 +202,9 @@ def main() -> int:
         p = kwargs['params']
         return run_small(nx=p.grid[0], ny=p.grid[1], seed=kwargs.get('seed', 0x5EED))
     _vp.run_pipeline_vector_cli = _fake_vcli
-    _cli.write_pipeline_artifacts = lambda *a, **k: ({}, {}, [])
-    _cli.write_climate_polygon_layers = lambda *a, **k: ({"ok": True}, [])
-    _cli.write_currents_lines = lambda *a, **k: ({"ok": True}, None)
     _cli.write_overlays = lambda *a, **k: {"ok": True, "layers": []}
+    import planetgen.vector_regions.vector_writers as _vw
+    _vw.write_vector_pipeline_artifacts = lambda *a, **k: {"windField": {}, "climatePolygons": [], "currentsLines": {}, "temperatureField": None, "overlays": {"layers": []}, "layers": []}
     se.build_budget_report = lambda **kw: {"schema": "planet.budget-report/1", "status": "ok", "checks": []}
     se.build_t0_state = lambda **kw: {"schema": "planet.state/1", "provenance": {}}
     se.write_t0_state = lambda path, state: Path(path).write_text('{"schema":"planet.state/1"}', encoding='utf-8')
@@ -236,10 +236,9 @@ def main() -> int:
                   not (tmp_gen_none / "maps" / "fields").exists())
     finally:
         _vp.run_pipeline_vector_cli = _orig
-        _cli.write_pipeline_artifacts = _orig_art
-        _cli.write_climate_polygon_layers = _orig_poly
-        _cli.write_currents_lines = _orig_cur
         _cli.write_overlays = _orig_ov
+        import planetgen.vector_regions.vector_writers as _vw
+        _vw.write_vector_pipeline_artifacts = _orig_vw
         se.build_budget_report = _orig_budget
         se.build_t0_state = _orig_t0
         se.write_t0_state = _orig_wt0

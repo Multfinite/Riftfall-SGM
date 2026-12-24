@@ -40,11 +40,8 @@ from .spin import write_spin_json
 from .temperature import CLIMATE_MONTHS
 from .palette import palette_from_params
 from .velocity import write_velocity_artifacts
-from .climate.artifacts import write_pipeline_artifacts
-from .climate.currents_lines import (SEED_STEP_DEG, validate_seed_step_deg,
-                                     write_currents_lines,
-                                     write_currents_overlay)
-from .climate.polygons import write_climate_polygons as write_climate_polygon_layers
+# V4c-b2c1: legacy grid/mesh climate writers removed; vector_writers is the only artifact path.
+# (climate.polygons module kept; write_climate_polygons no longer called from cli artifact stage)
 from . import field_export
 from .overlays import write_overlays
 from .rng import DEFAULT_ALGORITHM, algorithms
@@ -67,26 +64,6 @@ from .checkpoint import (
 
 DEFAULT_WIDTH = 360.0
 DEFAULT_HEIGHT = 180.0
-
-
-def _positive_finite_float(raw: str) -> float:
-    """argparse-тип: конечное число > 0 (для --currents-seed-step)."""
-    try:
-        value = float(raw)
-    except ValueError as err:
-        raise argparse.ArgumentTypeError(
-            f"ожидается число (градусы), получено {raw!r}") from err
-    if not math.isfinite(value) or value <= 0.0:
-        raise argparse.ArgumentTypeError(
-            f"ожидается конечное число > 0 (градусы), получено {raw!r}")
-    return value
-
-
-def _resolve_currents_seed_step(value: float | None) -> float:
-    """T14: шаг сетки затравок течений; None → константа SEED_STEP_DEG (25°)."""
-    if value is None:
-        return float(SEED_STEP_DEG)
-    return validate_seed_step_deg(value)
 
 
 def parse_seed(text: str) -> int:
@@ -642,11 +619,8 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
              mesh_steps_moisture: int | None = None,
              mesh_steps_ebalance: int | None = None,
              mesh_steps_ocean: int | None = None,
-             mesh_steps: int | None = None,
-             currents_seed_step: float | None = None) -> dict:
+             mesh_steps: int | None = None) -> dict:
     params.validate()
-    # T14: шаг сетки затравок линий течений (None -> 25 deg); проверяем до расчёта.
-    currents_seed_step = _resolve_currents_seed_step(currents_seed_step)
     # VEC-V4c-b1: reference mesh/grid climate engines removed; vector is the only engine.
     engine = str(climate_engine).strip().lower() if climate_engine is not None else "vector"
     if engine == "auto":
@@ -1149,27 +1123,24 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
         climate_layers = climate
         _stage_start("artifacts", message="write climate artifacts/export/report")
         t_art = time.monotonic()
-        wind_block, temp_block, climate_layers_list = write_pipeline_artifacts(
-            maps, params, climate_outputs, palette_from_params(params))
-        # Полигональные карты климата (Кёппен, биомы, осадки): polygon-режим —
-        # регионы Mesh (нативные полигоны, без изополос); grid — изополосы.
-        climate_polygons, climate_polygon_layers = write_climate_polygon_layers(
-            maps, params, climate_layers)
-        climate_layers_list = climate_layers_list + climate_polygon_layers
-        # T13: векторная карта течений — линии токов из годовых ocean.u/v и
-        # ocean.current_kind (grid — native срезы, polygon — report_view
-        # nearest-center nx×ny). Пишется и при --export-fields none.
-        currents_block, currents_layer = write_currents_lines(
-            maps, params, climate_outputs,
-            seed_step_deg=currents_seed_step)
-        if currents_layer is not None:
-            climate_layers_list = climate_layers_list + [currents_layer]
-        report["currentsLines"] = currents_block
-        report["climatePolygons"] = climate_polygons
-        report["windField"] = wind_block
-        report["temperatureField"] = temp_block
+        # V4c-b2c1: vector-native artifact/export path is the only path.
+        # Legacy grid/mesh writers (write_pipeline_artifacts, write_climate_polygon_layers,
+        # write_currents_lines) removed; vector_writers owns maps/overlays.
+        from .vector_regions import vector_writers as _vector_writers
+        _vector_result = climate.get("vector") if isinstance(climate, dict) else None
+        if not isinstance(_vector_result, dict) or _vector_result.get("graph") is None:
+            raise ValueError("vector climate result with graph is required for artifact stage")
+        _vw_result = _vector_writers.write_vector_pipeline_artifacts(
+            maps, vector_result=_vector_result,
+            seed=report.get("seed", seed), rng=report.get("rng", algorithm))
+        report["currentsLines"] = _vw_result.get("currentsLines")
+        report["climatePolygons"] = _vw_result.get("climatePolygons")
+        report["windField"] = _vw_result.get("windField")
+        report["temperatureField"] = _vw_result.get("temperatureField")
         report["climate"] = climate_months_block()
         report["climatePipeline"] = climate["diagnostics"]
+        # layer ids produced by vector writer (used only for bookkeeping; overlays already written)
+        climate_layers_list = [l for l in (_vw_result.get("layers") or [])]
         # R3: planet.orbit/1 и planet.sea-ice/1 в report.json из готовых
         # climate["orbit"]/climate["ice"] (без пересчёта; старые кэши — null+причина).
         fill_orbit_ice_report(report, climate_outputs, params)
@@ -1194,16 +1165,17 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
                 "note": "Domain-native vector result projected to grid for CLI artifact compatibility.",
             }
         try:
+            # overlays already written by vector_writers; keep best-effort re-write for contract compat.
             report["overlays"] = write_overlays(maps, report.get("seed", "?"),
                                                 report.get("rng", "?"),
-                                                extra=climate_layers_list)
+                                                extra=[])
         except Exception as _ov_err:
             # Не теряем структуру/прочие результаты; фиксируем ошибку в report.
             # Best-effort: пишем манифест без валидации, чтобы overlays.json и
             # слои (в т.ч. currentsLines) не терялись из-за одного невалидного слоя.
             try:
                 from .overlays import build_manifest as _build_manifest
-                _manifest = _build_manifest(report.get("seed", "?"), report.get("rng", "?"), maps, extra=climate_layers_list)
+                _manifest = _build_manifest(report.get("seed", "?"), report.get("rng", "?"), maps, extra=[])
                 _target = maps / "overlays.json"
                 _text = json.dumps(_manifest, ensure_ascii=False, indent=2) + "\n"
                 _target.write_text(_text, encoding="utf-8", newline="\n")
@@ -1214,7 +1186,8 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
             report["overlaysError"] = str(_ov_err)
         overlays_block = report.setdefault("overlays", {"layers": []})
         if isinstance(overlays_block, dict):
-            overlays_block["currentsLines"] = currents_block.get("overlay")
+            _cl = report.get("currentsLines")
+            overlays_block["currentsLines"] = (_cl.get("overlay") if isinstance(_cl, dict) else None)
         # GEN-0 / C0: стартовое состояние мира (t=0) + бюджетный отчёт.
         # Строим state ДО экспорта срезов: geo/water-поля planet.field/1 читают
         # реальные значения из t0_state через FieldContext.state (W2-GEN).
@@ -1420,14 +1393,10 @@ def _apply_set_args(parser: argparse.ArgumentParser, params: PlanetParams,
 
 
 def export_only(out_dir: Path, *, source_dir: Path, export_fields: str,
-                 field_format: str, export_on_ready: bool = False,
-                 currents_seed_step: float | None = None) -> int:
+                 field_format: str, export_on_ready: bool = False) -> int:
     """Экспорт полей из готового cache.pkl без пересчёта конвейера (MVP)."""
     from .cache_store import CacheLoadError, load_export_source
 
-    # T14: шаг сетки затравок линий течений (None → 25°) проверяем сразу;
-    # невалидный аргумент даёт ValueError до чтения кэша.
-    currents_seed_step = _resolve_currents_seed_step(currents_seed_step)
     out_dir = Path(out_dir)
     source_dir = Path(source_dir)
     try:
@@ -1521,64 +1490,20 @@ def export_only(out_dir: Path, *, source_dir: Path, export_fields: str,
     fields_block = field_export.build_fields_block(written)
     report["fields"] = fields_block
 
-    # T13: векторная карта течений и запись слоя currents.lines в манифесте
-    # (экспорт из кэша даёт те же байты, что generate; --export-fields none
-    # не отменяет карту).
-    ocean = (climate or {}).get("ocean") or {}
-    if ("current_kind" not in ocean and "u" in ocean and "v" in ocean
-            and "t_anomaly" in ocean):
-        # Старые кэши могут не содержать current_kind (export-only трейсбекал
-        # ValueError). Восстанавливаем по тому же правилу, что в ocean.py.
-        import numpy as _np
-        ocean = dict(ocean)
-        _is_water = climate.get("is_water")
-        if _is_water is None:
-            _is_water = _np.ones(_np.asarray(ocean["u"]).shape, dtype=bool)
-        else:
-            _is_water = _np.asarray(_is_water, dtype=bool)
-        from .climate.ocean import classify_current_kind as _classify_kind
-        _speed = _np.hypot(_np.asarray(ocean["u"], dtype=float),
-                           _np.asarray(ocean["v"], dtype=float))
-        ocean["current_kind"] = _classify_kind(
-            _speed, _np.asarray(ocean["t_anomaly"], dtype=float), _is_water)
-        climate = dict(climate)
-        climate["ocean"] = ocean
-        report["currentsLinesRecovered"] = "current_kind"
-    currents_block, currents_layer = write_currents_lines(
-        maps, params, climate, seed_step_deg=currents_seed_step)
-    report["currentsLines"] = currents_block
-    # Best-effort: при ошибке валидации overlays (напр. пустые non-currents
-    # слои) всё равно пишем манифест, чтобы export-only не терял currentsLines.
-    try:
-        report["overlays"] = write_currents_overlay(
-            maps, currents_layer, seed=f"{seed:#x}", rng=rng_algorithm)
-    except Exception as _ov_err:
-        try:
-            from .overlays import build_manifest as _build_manifest
-            _manifest = _build_manifest(f"{seed:#x}", rng_algorithm, maps, extra=[currents_layer] if currents_layer else None)
-            _target = maps / "overlays.json"
-            _text = json.dumps(_manifest, ensure_ascii=False, indent=2) + "\n"
-            _target.write_text(_text, encoding="utf-8", newline="\n")
-            report["overlays"] = {"file": str(_target), "bytes": len(_text.encode("utf-8")),
-                                  "layers": len(_manifest.get("layers", [])), "error": str(_ov_err)}
-        except Exception:
-            report["overlays"] = {"error": str(_ov_err), "layers": [], "file": None}
-        report["overlaysError"] = str(_ov_err)
-    # Если currents_layer is None, write_currents_overlay мог не создать файл.
-    # Для export-only сохраняем overlays.json (без currents.lines) для стабильности.
-    if isinstance(report.get("overlays"), dict) and not (maps / "overlays.json").exists():
-        try:
-            from .overlays import build_manifest as _build_manifest
-            _manifest = _build_manifest(f"{seed:#x}", rng_algorithm, maps, extra=None)
-            _target = maps / "overlays.json"
-            _text = json.dumps(_manifest, ensure_ascii=False, indent=2) + "\n"
-            _target.write_text(_text, encoding="utf-8", newline="\n")
-            report["overlays"] = {"file": str(_target), "bytes": len(_text.encode("utf-8")),
-                                  "layers": len(_manifest.get("layers", []))}
-        except Exception:
-            pass
+    # V4c-b2c1: legacy map/currents re-export from export-only cache removed.
+    # Vector maps are produced only by the generate path (write_vector_pipeline_artifacts).
+    # export-only keeps cache load, field/state export and world-sim export; it does not
+    # fabricate currents lines or rewrite overlays maps. If a vector result/graph is
+    # present in the cache, note it but still skip re-write (single source of truth).
+    _vresult = (climate or {}).get("vector") if isinstance(climate, dict) else None
+    _has_vector_graph = isinstance(_vresult, dict) and _vresult.get("graph") is not None
+    report["currentsLines"] = None
+    report["exportOnlyLegacyMapRewrite"] = "skipped"
+    report["exportOnlyVectorGraphAvailable"] = bool(_has_vector_graph)
+    report["exportOnlyNote"] = ("Legacy map/currents re-export removed (V4c-b2c1); "
+                                "field/state export performed; full maps require vector generate path.")
     if isinstance(report.get("overlays"), dict):
-        report["overlays"]["currentsLines"] = currents_block.get("overlay")
+        report["overlays"]["currentsLines"] = None
 
     # Полный манифест данных запуска (все данные запуска + перечень экспортированных слоёв).
     run_manifest = {
@@ -1680,9 +1605,6 @@ def main(argv: list[str] | None = None) -> int:
                         help="prepass облачности: full (2 прогона moisture, идентично) | fast/skip (1 прогон, быстрее, НЕ идентично)")
     parser.add_argument("--climate-engine", choices=["auto", "vector"], default=None,
                         help="Climate engine: vector (default). Reference mesh/grid engines were retired in V4c-b1; explicit mesh/grid is rejected.")
-    parser.add_argument("--currents-seed-step", type=_positive_finite_float, default=None,
-                        metavar="DEG",
-                        help="шаг сетки затравок линий течений, градусы (широта и долгота); default 25 deg; конечное число > 0")
     parser.add_argument("--mesh-steps", type=int, default=None,
                         help="переопределить число шагов итеративных стадий vector climate pipeline (для тестов/e2e)")
     parser.add_argument("--mesh-steps-moisture", type=int, default=None,
@@ -1741,7 +1663,6 @@ def main(argv: list[str] | None = None) -> int:
             export_fields=args.export_fields,
             field_format=args.field_format,
             export_on_ready=bool(getattr(args, 'export_on_ready', False)),
-            currents_seed_step=args.currents_seed_step,
         )
     if not args.seed or not args.out:
         parser.error("нужны --seed и --out (кроме --dump-params)")
@@ -1816,8 +1737,7 @@ def main(argv: list[str] | None = None) -> int:
                      mesh_steps_moisture=args.mesh_steps_moisture,
                      mesh_steps_ebalance=args.mesh_steps_ebalance,
                      mesh_steps_ocean=args.mesh_steps_ocean,
-                     mesh_steps=args.mesh_steps,
-                     currents_seed_step=args.currents_seed_step)
+                     mesh_steps=args.mesh_steps)
     check = report["coverage"]
     print(f"сид {report['seed']} ({report['rng']}): плит {len(report['plates'])}, "
           f"площадь {report['areaFraction']:.6f} от карты")

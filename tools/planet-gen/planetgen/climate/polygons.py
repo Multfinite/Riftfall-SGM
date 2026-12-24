@@ -42,7 +42,6 @@ import numpy as np
 
 from .. import isobands as _isobands
 from ..overlays import _sha256_file
-from .artifacts import node_grid
 from .classify import koppen_str, biome_name
 
 PALETTE = [
@@ -764,3 +763,31 @@ def write_climate_points(maps, climate: dict, *, land_mask=None) -> dict:
     target.write_text(payload, encoding="utf-8", newline="\n")
     return {"file": "maps/climate/climate-points.json", "bytes": len(payload.encode("utf-8")),
             "nx": int(nx), "ny": int(ny)}
+
+
+def _sample_points(field2d, lat_pts, lon_pts):
+    src = np.asarray(field2d, dtype=float)
+    ny, nx = src.shape
+    fy = np.clip((90.0 - np.asarray(lat_pts, dtype=float)) / 180.0 * ny - 0.5,
+                 0.0, ny - 1.0)
+    fx = ((np.asarray(lon_pts, dtype=float) + 180.0) / 360.0 * nx - 0.5) % nx
+    j0 = np.floor(fy).astype(np.int64)
+    i0 = np.floor(fx).astype(np.int64)
+    aj = (fy - j0)[:, None]
+    ai = (fx - i0)[None, :]
+    j1 = np.minimum(j0 + 1, ny - 1)
+    i1 = (i0 + 1) % nx
+    f00 = src[np.ix_(j0, i0)]
+    f10 = src[np.ix_(j1, i0)]
+    f01 = src[np.ix_(j0, i1)]
+    f11 = src[np.ix_(j1, i1)]
+    return ((1.0 - aj) * (1.0 - ai) * f00 + aj * (1.0 - ai) * f10
+            + (1.0 - aj) * ai * f01 + aj * ai * f11)
+
+
+def node_grid(field2d):
+    src = np.asarray(field2d)
+    ny, nx = src.shape
+    lats = np.array([90.0 - 180.0 * j / ny for j in range(ny + 1)])
+    lons = np.array([-180.0 + 360.0 * i / nx for i in range(nx + 1)])
+    return _sample_points(src, lats, lons).tolist()

@@ -63,7 +63,7 @@ def _minimal_vector_climate(params):
         "precip_month": t_month, "weather_model": model,
         "diagnostics": {"engine": "vector"}, "config": {"s0Wm2":1361.0,"s0Scale":1.0,"s0Source":"t","starLuminosityLSun":1.0,"starDistanceAU":1.0,"tiltDeg":23.5,"periodSeconds":86400.0,"eccentricity":0.0,"greenhouseForcingWm2":0.0,"pressurePa":101325.0,"gravityMs2":9.81,"salinityPpt":35.0,"landAlbedo":0.2,"oceanAlbedo":0.06,"iceAlbedo":0.6,"cloudinessDefault":0.5,"moisturePrepassMode":"t","computeBackend":"cpu","transportDWm2K":0.0,"transportBWm2K":4.0,"radiusKm":9556.5,"tidalLock":False,"retrograde":False},
         "climate": {"orbit": {}, "ice": None},
-        "vector": {"meta": {"pipeline":"vector-climate-pipeline","version":"v4b-3a","n_domains":1,"n_edges":0}, "provenance":{}, "config":{}},
+        "vector": {"graph": {"domains": [], "n_domains": 0, "radius_m": 1.0}, "meta": {"pipeline":"vector-climate-pipeline","version":"v4b-3a","n_domains":1,"n_edges":0}, "provenance":{}, "config":{}},
     }
 
 
@@ -88,18 +88,20 @@ def main() -> int:
 
     import planetgen.vector_regions.vector_cli as vp
     orig_v = vp.run_pipeline_vector_cli
-    orig_art = cli_mod.write_pipeline_artifacts
-    orig_poly = cli_mod.write_climate_polygon_layers
-    orig_cur = cli_mod.write_currents_lines
+    orig_vw = None
+    try:
+        import planetgen.vector_regions.vector_writers as _vw
+        orig_vw = _vw.write_vector_pipeline_artifacts
+    except Exception:
+        orig_vw = None
     orig_ov = cli_mod.write_overlays
     se = __import__('planetgen.state_export', fromlist=['build_budget_report'])
     orig_budget = se.build_budget_report
     orig_t0 = se.build_t0_state
     orig_wt0 = se.write_t0_state
     vp.run_pipeline_vector_cli = fake_run_pipeline_vector_cli
-    cli_mod.write_pipeline_artifacts = lambda *a, **k: ({}, {}, [])
-    cli_mod.write_climate_polygon_layers = lambda *a, **k: ({"ok": True}, [])
-    cli_mod.write_currents_lines = lambda *a, **k: ({"ok": True}, None)
+    import planetgen.vector_regions.vector_writers as _vw
+    _vw.write_vector_pipeline_artifacts = lambda *a, **k: {"windField": {}, "climatePolygons": [], "currentsLines": {}, "temperatureField": None, "overlays": {"layers": []}, "layers": []}
     cli_mod.write_overlays = lambda *a, **k: {"ok": True, "layers": []}
     se.build_budget_report = lambda **kw: {"schema":"planet.budget-report/1","status":"ok","checks":[]}
     se.build_t0_state = lambda **kw: {"schema":"planet.state/1","provenance":{}}
@@ -128,9 +130,9 @@ def main() -> int:
             shutil.rmtree(td, ignore_errors=True)
     finally:
         vp.run_pipeline_vector_cli = orig_v
-        cli_mod.write_pipeline_artifacts = orig_art
-        cli_mod.write_climate_polygon_layers = orig_poly
-        cli_mod.write_currents_lines = orig_cur
+        import planetgen.vector_regions.vector_writers as _vw
+        if orig_vw is not None:
+            _vw.write_vector_pipeline_artifacts = orig_vw
         cli_mod.write_overlays = orig_ov
         se.build_budget_report = orig_budget
         se.build_t0_state = orig_t0

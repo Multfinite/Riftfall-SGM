@@ -16,26 +16,100 @@ from pathlib import Path
 import numpy as np
 
 from .. import geojson as _geojson
-from ..climate.artifacts import WIND_ARROWS_FILE, WIND_FIELD_FILE, WIND_STAGE
-from ..climate.currents_lines import (
-    CURRENTS_FILE,
-    CURRENTS_LAYER_ID,
-    KIND_COLD,
-    KIND_COLOR,
-    KIND_NAME,
-    KIND_NEUTRAL,
-    KIND_WARM,
-    SPEED_NONE_MS,
-    SEED_STEP_DEG,
-    MAX_STEPS_PER_DIR,
-    SEED_LAT_MAX,
-    LAT_LIMIT_DEG,
-    MIN_LINE_LENGTH_DEG,
-    _kind_counts,
-    _round_coord,
-    currents_layer_entry,
-    validate_seed_step_deg,
-)
+# V4c-b2c1: migrated shared symbols from retired climate.artifacts / climate.currents_lines.
+# Wind file constants originally lived in climate/artifacts (re-export of temperature/wind MVP).
+from .. import wind as _mvp_wind
+
+WIND_SCHEMA = _mvp_wind.SCHEMA
+WIND_FIELD_FILE = _mvp_wind.FIELD_FILE      # wind-field.json
+WIND_ARROWS_FILE = _mvp_wind.ARROWS_FILE    # wind-arrows.geojson
+WIND_STAGE = "WIND"
+
+# Currents contract (migrated from climate/currents_lines.py).
+CURRENTS_FILE = "currents-lines.geojson"
+CURRENTS_LAYER_ID = "currents.lines"
+CURRENTS_STAGE = "OCEAN"
+CURRENTS_ORDER = 380
+
+KIND_NONE = 0
+KIND_WARM = 1
+KIND_COLD = 2
+KIND_NEUTRAL = 3
+
+KIND_NAME = {KIND_WARM: "warm", KIND_COLD: "cold", KIND_NEUTRAL: "neutral"}
+KIND_COLOR = {KIND_WARM: "#d62728", KIND_COLD: "#1f4fd8",
+              KIND_NEUTRAL: "#111111"}
+KIND_LABEL = {KIND_WARM: "Тёплое течение",
+              KIND_COLD: "Холодное течение",
+              KIND_NEUTRAL: "Нейтральное/смешанное течение"}
+
+SPEED_NONE_MS = 0.02
+
+STEP_DEG = 0.75
+MAX_STEPS_PER_DIR = 60
+SEED_STEP_DEG = 25.0
+SEED_LON_STEP = SEED_STEP_DEG
+SEED_LAT_STEP = SEED_STEP_DEG
+SEED_LAT_MAX = 75.0
+LAT_LIMIT_DEG = 85.0
+MIN_LINE_LENGTH_DEG = 0.75
+
+_COORD_DIGITS = 3
+
+
+def _round_coord(value):
+    return round(float(value), _COORD_DIGITS) + 0.0
+
+
+def validate_seed_step_deg(value):
+    try:
+        step = float(value)
+    except (TypeError, ValueError) as err:
+        raise ValueError(
+            "currents_seed_step: ожидается число (градусы), "
+            f"получено {value!r}") from err
+    if not math.isfinite(step) or step <= 0.0:
+        raise ValueError(
+            "currents_seed_step: шаг сетки затравок должен быть конечным "
+            f"числом > 0, получено {value!r}")
+    return step
+
+
+def _kind_counts(features):
+    counts = {name: 0 for name in ("warm", "cold", "neutral")}
+    for feature in features:
+        name = (feature.get("properties") or {}).get("kind")
+        if name in counts:
+            counts[name] += 1
+    return counts
+
+
+def currents_layer_entry(collection, *, file=CURRENTS_FILE, digest=None):
+    features = collection.get("features") or []
+    counts = _kind_counts(features)
+    present_codes = [code for code in (KIND_WARM, KIND_COLD, KIND_NEUTRAL)
+                     if counts[KIND_NAME[code]] > 0]
+    legend_codes = present_codes if present_codes else [KIND_WARM, KIND_COLD, KIND_NEUTRAL]
+    legend_items = [{"label": KIND_LABEL[code], "color": KIND_COLOR[code]}
+                    for code in legend_codes]
+    if digest is None:
+        digest = "sha256:"
+    return {
+        "id": CURRENTS_LAYER_ID,
+        "label": "Течения (тёплое/холодное/нейтральное)",
+        "group": "climate",
+        "order": CURRENTS_ORDER,
+        "file": file,
+        "style": {"type": "line", "colorProperty": "color",
+                  "width": 1.6, "opacity": 0.9},
+        "properties": {"color": "color", "level": "level", "kind": "kind"},
+        "button": {"kind": "toggle", "default": False},
+        "legend": {"kind": "categories", "items": legend_items},
+        "producer": {"stage": CURRENTS_STAGE,
+                     "inputsDigest": digest,
+                     "epoch": 0},
+    }
+
 from ..overlays import _sha256_file, build_manifest, validate_manifest, write_graticule_files
 from ..vector_regions import vector_export as _vexport
 

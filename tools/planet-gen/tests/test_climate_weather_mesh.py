@@ -48,7 +48,9 @@ if hasattr(sys.stdout, "reconfigure"):
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from planetgen.climate import artifacts, mesh, sampling, surface  # noqa: E402
+from planetgen.climate import mesh, sampling, surface  # noqa: E402
+from planetgen.climate.polygons import _sample_points as _polygon_sample_points
+from planetgen import temperature as _temp
 from planetgen.climate import weather, wind  # noqa: E402
 
 FAILURES = 0
@@ -265,8 +267,8 @@ def test_api_and_helpers() -> None:
 
     lat_a, lon_a = weather.mesh_artifacts_grid()
     check("mesh_artifacts_grid = artifacts._canonical_lats/lons (72×37, 5°)",
-          np.array_equal(lat_a, artifacts._canonical_lats())
-          and np.array_equal(lon_a, artifacts._canonical_lons())
+          np.array_equal(lat_a, _temp.LAT_MIN + np.arange(_temp.LAT_COUNT, dtype=float) * _temp.LAT_STEP)
+          and np.array_equal(lon_a, _temp.LON_MIN + np.arange(_temp.LON_COUNT, dtype=float) * _temp.LON_STEP)
           and lat_a.shape == (37,) and lon_a.shape == (72,),
           f"{lat_a.shape}/{lon_a.shape}")
     from planetgen import temperature as temp_mod
@@ -807,7 +809,7 @@ def test_cache_and_projection(w16: dict) -> None:
     # Зональное сравнение с растровым каноном artifacts._sample_points.
     rw = raster_world()
     raster_t = rw["model"].t_month.mean(axis=0)
-    art_raster = artifacts._sample_points(raster_t, lat_a, lon_a)
+    art_raster = _polygon_sample_points(raster_t, lat_a, lon_a)
     diff = float(np.max(np.abs(proj_t - art_raster)))
     mean_diff = abs(float(proj_t.mean()) - float(art_raster.mean()))
     print(f"  (в) artifacts 72×37: max |Δ| mesh−raster = {diff:.2f} K, "
