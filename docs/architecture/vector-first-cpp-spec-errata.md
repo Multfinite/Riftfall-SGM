@@ -163,6 +163,13 @@ owner decisions Q1–Q4; реализация — `include/riftfall/sgm/**`, т�
     округления. `stack.post` применяется один раз (не внутри `evaluate_*`).
     Последний член — точная per-vertex поправка из `TIN_VERTEX.erosionDelta`
     (в Sparse — по exception-записям, в Full — по совпадающему id, иначе 0).
+    `[G]` W12: `RBF(EROSION_POINT[])` входит в `h_pre` **до** `stack.post`, а
+    точный per-vertex `TIN_VERTEX.erosionDelta` добавляется **после** post
+    **один раз** (sparse per-vertex exact correction on top of the RBF field);
+    W11 хранит оба источника независимо (`EROSION_POINT[]` и
+    `TIN_VERTEX.erosionDelta` не выводятся один из другого). Открытый вопрос
+    q4 spec §7 (выбор ядра/радиуса RBF: Shepard/Гаусс/multiquadric) остаётся за
+    владельцем/ПВУ — см. §2.11.
 
 11. **RBF: Shepard IDW `[G]`.** Spec §7 допускает Shepard/Гаусс/мультиквадрику.
     Выбран нормированный inverse-distance weighting:
@@ -171,6 +178,11 @@ owner decisions Q1–Q4; реализация — `include/riftfall/sgm/**`, т�
     `supportRadius` 0 = без ограничения. Сэмплы сортируются канонически
     `(lon, lat, deltaZ)` — результат не зависит от порядка входа и бит-точен при
     перестановках; координаты нормализуются `CylCoord::wrap()` (B5).
+    Fix-R12 F1 `[G]`: `epsilon` ограничен диапазоном `[1e-150, 1e150]` (чтобы
+    `eps^2` и `1/eps^2` были конечными нормальными double; `1e-200`/`1e200`
+    отвергаются build); `supportRadius` не возводится в квадрат — допустим любой
+    конечный `>= 0` (0 = без ограничения). Выбор ядра/радиуса остаётся открытым
+    вопросом q4 spec §7 для владельца/ПВУ.
 
 12. **Stage 0 warp границ — OPEN.** `PlateBoundary.polyline` хранится в
     **unwarped** геометрии site'ов; `warp(p)` применяется только к query

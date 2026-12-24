@@ -30,9 +30,21 @@
 //
 // 3. Parameters (RbfOptions):
 //      - epsilon: finite > 0, default 1.0e-3 radians. Invalid -> build failure.
+//        [G] Accepted range is [kRbfEpsilonMin, kRbfEpsilonMax] =
+//        [1.0e-150, 1.0e150]: the bounds keep both eps^2 (stored as eps2_)
+//        and 1/eps^2 finite normal doubles. eps = 1e-200 underflows eps^2 to
+//        0 (every weight becomes +inf and is skipped, so a query at a sample
+//        point would return 0 instead of deltaZ); eps = 1e200 overflows
+//        eps^2 to +inf (finite weights underflow to 0: RBF always 0).
+//        build() rejects out-of-range eps with an error naming epsilon, and
+//        also double-checks isfinite(eps2) && eps2 > 0 && isfinite(1/eps2).
 //      - supportRadius: finite >= 0, default 0.0 = UNBOUNDED (all samples
 //        contribute). If > 0, samples with d_i > supportRadius are skipped; a
 //        query with no sample inside the radius evaluates to 0.0f.
+//        [G] The radius is never squared: evaluate() compares d > radius
+//        directly against a finite cylindrical distance d (max sqrt(2)*pi),
+//        so any finite radius >= 0 is safe (no square overflow/underflow
+//        guard needed beyond finiteness); 0 stays the unbounded sentinel.
 //
 // 4. Build-time normalization/validation: every point's lon/lat/deltaZ must
 //    be finite (non-finite -> build failure with the offending index). Point
@@ -68,6 +80,10 @@
 
 namespace riftfall::sgm::runtime {
 
+// [G] 3: accepted epsilon range; eps^2 and 1/eps^2 stay finite normal doubles.
+inline constexpr double kRbfEpsilonMin = 1.0e-150;
+inline constexpr double kRbfEpsilonMax = 1.0e150;
+
 struct RbfOptions {
     // Shepard IDW smoothing parameter (radians); finite > 0.
     double epsilon = 1.0e-3;
@@ -84,9 +100,11 @@ public:
     static BuildResult build(const std::vector<bake::ErosionPointRecord>& points,
                              const RbfOptions& options = {}) {
         using Res = BuildResult;
-        if (!std::isfinite(options.epsilon) || !(options.epsilon > 0.0)) {
+        if (!std::isfinite(options.epsilon) || !(options.epsilon > 0.0) ||
+            options.epsilon < kRbfEpsilonMin || options.epsilon > kRbfEpsilonMax) {
             return Res::failure(
-                "SparseRBF.build: epsilon must be finite and > 0 (got " +
+                "SparseRBF.build: epsilon must be finite and in [1e-150, 1e150] "
+                "(eps^2 and 1/eps^2 finite; got " +
                 std::to_string(options.epsilon) + ")");
         }
         if (!std::isfinite(options.supportRadius) || options.supportRadius < 0.0) {
@@ -98,6 +116,16 @@ public:
         SparseRBF rbf;
         rbf.options_ = options;
         rbf.eps2_ = options.epsilon * options.epsilon;
+        // Belt-and-braces guard for the documented range [G] 3: eps^2 and its
+        // reciprocal must both be finite positive doubles, otherwise the
+        // weight 1/(d^2 + eps^2) degenerates to 0/inf and evaluation breaks.
+        if (!std::isfinite(rbf.eps2_) || !(rbf.eps2_ > 0.0) ||
+            !std::isfinite(1.0 / rbf.eps2_) || !(1.0 / rbf.eps2_ > 0.0)) {
+            return Res::failure(
+                "SparseRBF.build: epsilon^2 (and 1/epsilon^2) must be finite and > 0 "
+                "(got epsilon=" +
+                std::to_string(options.epsilon) + ")");
+        }
         rbf.samples_.reserve(points.size());
         for (std::size_t i = 0; i < points.size(); ++i) {
             const bake::ErosionPointRecord& rec = points[i];

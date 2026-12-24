@@ -607,6 +607,57 @@ TEST_CASE("rbf: options validation and non-finite sample rejection") {
     CHECK_FALSE(runtime::SparseRBF::build(bad).ok());
 }
 
+TEST_CASE("rbf: epsilon range guard — eps^2/reciprocal finite (F1 fix)") {
+    std::vector<ErosionPointRecord> pts;
+    pts.push_back(ErosionPointRecord{1.0, 0.2, 2.5f});
+
+    runtime::RbfOptions opt;
+    // Underflow: eps = 1e-200 -> eps^2 == 0 -> must be rejected at build.
+    opt.epsilon = 1e-200;
+    auto tiny = runtime::SparseRBF::build(pts, opt);
+    REQUIRE_FALSE(tiny.ok());
+    CHECK(contains(tiny.error(), "epsilon"));
+    // Overflow: eps = 1e200 -> eps^2 == inf -> must be rejected at build.
+    opt.epsilon = 1e200;
+    auto huge = runtime::SparseRBF::build(pts, opt);
+    REQUIRE_FALSE(huge.ok());
+    CHECK(contains(huge.error(), "epsilon"));
+
+    // Documented [G] range boundaries are accepted and evaluate to deltaZ at
+    // the sample point (no weight underflow/overflow).
+    CHECK(runtime::kRbfEpsilonMin == 1e-150);
+    CHECK(runtime::kRbfEpsilonMax == 1e150);
+    opt.epsilon = runtime::kRbfEpsilonMin;
+    auto low = runtime::SparseRBF::build(pts, opt);
+    REQUIRE(low.ok());
+    CHECK(low.value().evaluate(CylCoord{1.0, 0.2, 0.0}) == 2.5f);
+    opt.epsilon = runtime::kRbfEpsilonMax;
+    auto high = runtime::SparseRBF::build(pts, opt);
+    REQUIRE(high.ok());
+    CHECK(high.value().evaluate(CylCoord{1.0, 0.2, 0.0}) == 2.5f);
+
+    // Just inside/outside the [1e-150, 1e150] range.
+    opt.epsilon = 1e-149;
+    CHECK(runtime::SparseRBF::build(pts, opt).ok());
+    opt.epsilon = 1e149;
+    CHECK(runtime::SparseRBF::build(pts, opt).ok());
+    opt.epsilon = 1e-151;
+    CHECK_FALSE(runtime::SparseRBF::build(pts, opt).ok());
+    opt.epsilon = 1e151;
+    CHECK_FALSE(runtime::SparseRBF::build(pts, opt).ok());
+
+    // supportRadius [G]: only finite >= 0 is required; the radius is never
+    // squared, so any finite positive value (tiny or huge) is accepted.
+    runtime::RbfOptions rad;
+    rad.epsilon = 1e-3;
+    rad.supportRadius = 1e-300;
+    CHECK(runtime::SparseRBF::build(pts, rad).ok());
+    rad.supportRadius = 1e300;
+    auto hugeRad = runtime::SparseRBF::build(pts, rad);
+    REQUIRE(hugeRad.ok());
+    CHECK(hugeRad.value().evaluate(CylCoord{1.0, 0.2, 0.0}) == 2.5f);
+}
+
 TEST_CASE("rbf: support radius limits influence, empty-neighborhood -> 0") {
     std::vector<ErosionPointRecord> pts;
     pts.push_back(ErosionPointRecord{1.0, 0.0, 5.0f});
@@ -743,6 +794,33 @@ TEST_CASE("chunkgen: valid sparse arena + rebuilder -> created, gate verified") 
     CHECK(&gen.arena() == &arena);
 
     auto generated = gen.generate();
+    REQUIRE(generated.ok());
+    const runtime::ChunkResult& r = generated.value();
+    CHECK(r.hash_verified == true);
+    CHECK(r.yaml_hash == s.yamlHash);
+    CHECK(r.generator_seed == s.genSeed);
+    CHECK(r.map_id == kMapId);
+    CHECK(r.tin_storage == kTinStorageSparse);
+    CHECK(r.vertices.size() == kVertexCount);
+    CHECK(r.faces.size() == kFaceCount);
+    CHECK(r.rivers.size() == 2);
+    CHECK(r.caves.size() == 2);
+}
+
+TEST_CASE("chunkgen: metadata cached at create; NOISE_STACK_HASH reset after create is harmless (F3 fix)") {
+    const Scene s = makeScene();
+    VectorArena arena = makeArena(s, TinStorage::Sparse);
+    noise::CompiledPlan plan = compileScenePlan(s, s.runtimeFreq);
+    RebuildProbe probe;
+    auto created = runtime::RuntimeChunkGen::create(
+        arena, std::move(plan), makeEvalOptions(s.curl, &s.orient), {},
+        makeRebuildPolicy(probe));
+    REQUIRE(created.ok());
+
+    // Mutate the non-const arena after create(): drop NOISE_STACK_HASH.
+    // generate() must use the metadata cached at create(), not arena.noiseHash.
+    arena.noiseHash.reset();
+    auto generated = created.value().generate();
     REQUIRE(generated.ok());
     const runtime::ChunkResult& r = generated.value();
     CHECK(r.hash_verified == true);
@@ -1146,6 +1224,95 @@ TEST_CASE("sparse: rebuild failure and wrong-count rebuild propagate as failures
     }
 }
 
+TEST_CASE("sparse: rebuild result is re-validated through Tin::build (F2 fix)") {
+    const Scene s = makeScene();
+    const VectorArena arena = makeArena(s, TinStorage::Sparse);
+
+    // (a) rebuilder returns a TIN with an out-of-range face index.
+    {
+        runtime::TinRebuildPolicy policy;
+        policy.rebuilder = [](const noise::NoiseStackEvaluator& ev,
+                              std::uint64_t) -> core::Result<tin_ns::Tin> {
+            auto r = tin_ns::buildSyntheticCylinderTin(
+                kLatBands, kLonBands, [&](const CylCoord& q) {
+                    return static_cast<double>(ev.evaluate_bake(q));
+                });
+            if (!r.ok()) return r;
+            tin_ns::Tin t = std::move(r.value());
+            t.faces[0].v2 = 9999;  // OOB face index
+            return core::Result<tin_ns::Tin>::success(std::move(t));
+        };
+        noise::CompiledPlan plan = compileScenePlan(s, s.runtimeFreq);
+        auto created = runtime::RuntimeChunkGen::create(
+            arena, std::move(plan), makeEvalOptions(s.curl, &s.orient), {}, policy);
+        REQUIRE_FALSE(created.ok());
+        CHECK(contains(created.error(), "TIN validation failed"));
+        CHECK(contains(created.error(), "out of range"));
+    }
+    // (b) rebuilder returns a TIN with a duplicate-vertex face.
+    {
+        runtime::TinRebuildPolicy policy;
+        policy.rebuilder = [](const noise::NoiseStackEvaluator& ev,
+                              std::uint64_t) -> core::Result<tin_ns::Tin> {
+            auto r = tin_ns::buildSyntheticCylinderTin(
+                kLatBands, kLonBands, [&](const CylCoord& q) {
+                    return static_cast<double>(ev.evaluate_bake(q));
+                });
+            if (!r.ok()) return r;
+            tin_ns::Tin t = std::move(r.value());
+            t.faces[0].v1 = t.faces[0].v0;  // duplicate vertex
+            return core::Result<tin_ns::Tin>::success(std::move(t));
+        };
+        noise::CompiledPlan plan = compileScenePlan(s, s.runtimeFreq);
+        auto created = runtime::RuntimeChunkGen::create(
+            arena, std::move(plan), makeEvalOptions(s.curl, &s.orient), {}, policy);
+        REQUIRE_FALSE(created.ok());
+        CHECK(contains(created.error(), "TIN validation failed"));
+        CHECK(contains(created.error(), "duplicate"));
+    }
+    // (c) rebuilder returns non-canonical ids (!= index) with vertices in
+    // position order: Tin::build normalizes id = index, the overlay by sparse
+    // record ids addresses the same positions, and the success path holds.
+    {
+        runtime::TinRebuildPolicy policy;
+        policy.rebuilder = [](const noise::NoiseStackEvaluator& ev,
+                              std::uint64_t) -> core::Result<tin_ns::Tin> {
+            auto r = tin_ns::buildSyntheticCylinderTin(
+                kLatBands, kLonBands, [&](const CylCoord& q) {
+                    return static_cast<double>(ev.evaluate_bake(q));
+                });
+            if (!r.ok()) return r;
+            tin_ns::Tin t = std::move(r.value());
+            const std::uint32_t n =
+                static_cast<std::uint32_t>(t.vertices.size());
+            for (std::size_t i = 0; i < t.vertices.size(); ++i) {
+                t.vertices[i].id = n - static_cast<std::uint32_t>(i);
+            }
+            return core::Result<tin_ns::Tin>::success(std::move(t));
+        };
+        noise::CompiledPlan plan = compileScenePlan(s, s.runtimeFreq);
+        auto created = runtime::RuntimeChunkGen::create(
+            arena, std::move(plan), makeEvalOptions(s.curl, &s.orient), {}, policy);
+        REQUIRE(created.ok());
+        auto generated = created.value().generate();
+        REQUIRE(generated.ok());
+        const runtime::ChunkResult& r = generated.value();
+        REQUIRE(r.vertices.size() == kVertexCount);
+        REQUIRE(r.faces.size() == kFaceCount);
+        for (std::uint32_t i = 0; i < kVertexCount; ++i) {
+            CHECK(r.vertices[i].id == i);  // normalized by Tin::build
+            if (i == 10 || i == 20) {
+                CHECK(r.vertices[i].kind == NodeKind::Confluence);
+            } else {
+                CHECK(r.vertices[i].kind == NodeKind::Regular);
+            }
+            if (i == 5) CHECK(r.vertices[i].erosionDelta == 0.25f);
+            else if (i == 51) CHECK(r.vertices[i].erosionDelta == -0.125f);
+            else CHECK(r.vertices[i].erosionDelta == 0.0f);
+        }
+    }
+}
+
 // ===========================================================================
 // §7 h composition / B17 / determinism
 // ===========================================================================
@@ -1286,6 +1453,113 @@ TEST_CASE("h: post ops bound heights; clamp/terrace active on final h") {
         CHECK(post >= -4.0001f);
         CHECK(post <= 4.0001f);
     }
+}
+
+TEST_CASE("h: stack.post terrace isolated [terrace w=1, clamp] — terrace visibly active (F4b)") {
+    const Scene s = makeScene();
+    const VectorArena base = makeArena(s, TinStorage::Sparse);
+    using PV = noise::ParamValue;
+
+    noise::MapConfig cfgTerrace = makePlanConfig(s.mapId, s.runtimeFreq);
+    {
+        noise::PostOpSpec terrace;
+        terrace.op = "terrace";
+        terrace.weight = 1.0;
+        terrace.params = PV::map({{"steps", PV::number(4.0)},
+                                  {"min", PV::number(-4.0)},
+                                  {"max", PV::number(4.0)}});
+        noise::PostOpSpec clamp;
+        clamp.op = "clamp";
+        clamp.weight = 1.0;
+        clamp.params = PV::map({{"min", PV::number(-4.0)},
+                                {"max", PV::number(4.0)}});
+        cfgTerrace.post = {terrace, clamp};
+    }
+    auto compiledTerrace =
+        noise::NoiseStackCompiler::compile(cfgTerrace, compileOpts(), kGenSeed);
+    REQUIRE(compiledTerrace.ok());
+    const std::uint64_t terraceHash = compiledTerrace.value().yaml_hash;
+
+    noise::MapConfig cfgClamp = makePlanConfig(s.mapId, s.runtimeFreq);
+    {
+        noise::PostOpSpec clamp;
+        clamp.op = "clamp";
+        clamp.weight = 1.0;
+        clamp.params = PV::map({{"min", PV::number(-4.0)},
+                                {"max", PV::number(4.0)}});
+        cfgClamp.post = {clamp};
+    }
+    auto compiledClamp =
+        noise::NoiseStackCompiler::compile(cfgClamp, compileOpts(), kGenSeed);
+    REQUIRE(compiledClamp.ok());
+    const std::uint64_t clampHash = compiledClamp.value().yaml_hash;
+    REQUIRE(terraceHash != clampHash);
+
+    VectorArena arenaT = base;
+    arenaT.noiseHash->yaml_hash = terraceHash;
+    REQUIRE(validateArenaInvariants(arenaT).ok());
+    RebuildProbe probeT;
+    auto genT = runtime::RuntimeChunkGen::create(
+        arenaT, std::move(compiledTerrace.value()),
+        makeEvalOptions(s.curl, &s.orient), {}, makeRebuildPolicy(probeT));
+    REQUIRE(genT.ok());
+    auto resT = genT.value().generate();
+    REQUIRE(resT.ok());
+
+    VectorArena arenaC = base;
+    arenaC.noiseHash->yaml_hash = clampHash;
+    REQUIRE(validateArenaInvariants(arenaC).ok());
+    RebuildProbe probeC;
+    auto genC = runtime::RuntimeChunkGen::create(
+        arenaC, std::move(compiledClamp.value()),
+        makeEvalOptions(s.curl, &s.orient), {}, makeRebuildPolicy(probeC));
+    REQUIRE(genC.ok());
+    auto resC = genC.value().generate();
+    REQUIRE(resC.ok());
+
+    const auto& vt = resT.value().vertices;
+    const auto& vc = resC.value().vertices;
+    REQUIRE(vt.size() == kVertexCount);
+    REQUIRE(vc.size() == kVertexCount);
+
+    int terraceActive = 0;
+    for (std::uint32_t i = 0; i < kVertexCount; ++i) {
+        const float pre = vt[i].h_bake + vt[i].h_rbf + vt[i].h_detail;
+        const float expT = genT.value().evaluator().apply_stack_post(pre);
+        const float expC = std::clamp(pre, -4.0f, 4.0f);
+        CHECK(approxEq(vt[i].height, expT + vt[i].erosionDelta, 1e-5));
+        CHECK(approxEq(vc[i].height, expC + vc[i].erosionDelta, 1e-5));
+        // Post is isolated: pre-post fields and sparse deltas are identical.
+        CHECK(vt[i].h_bake == vc[i].h_bake);
+        CHECK(vt[i].h_rbf == vc[i].h_rbf);
+        CHECK(vt[i].h_detail == vc[i].h_detail);
+        CHECK(vt[i].erosionDelta == vc[i].erosionDelta);
+        if (expT != expC) ++terraceActive;
+    }
+    // Terrace (steps 4 over [-4,4], weight 1) quantizes in 2-unit steps and
+    // must differ from the pure clamp on at least one vertex.
+    CHECK(terraceActive > 0);
+
+    // Independent explicit formula: terrace(-4..4, steps 4) then clamp.
+    int sawExplicit = 0;
+    for (std::uint32_t i = 0; i < kVertexCount; ++i) {
+        const double pre = static_cast<double>(vt[i].h_bake) +
+                           static_cast<double>(vt[i].h_rbf) +
+                           static_cast<double>(vt[i].h_detail);
+        const double u = (pre + 4.0) / 8.0;
+        const double terr = -4.0 + std::floor(u * 4.0) / 4.0 * 8.0;
+        const double expected = std::clamp(terr, -4.0, 4.0);
+        const double expectedNoTerrace = std::clamp(pre, -4.0, 4.0);
+        if (std::fabs(expected - expectedNoTerrace) > 1e-4) {
+            ++sawExplicit;
+            CHECK(approxEq(vt[i].height,
+                           static_cast<float>(expected) + vt[i].erosionDelta, 1e-5));
+            CHECK(approxEq(vc[i].height,
+                           static_cast<float>(expectedNoTerrace) + vc[i].erosionDelta,
+                           1e-5));
+        }
+    }
+    CHECK(sawExplicit > 0);
 }
 
 TEST_CASE("h: zero EROSION_POINT -> RBF 0, height = apply_stack_post(bake + runtime) + delta") {
@@ -1485,6 +1759,70 @@ TEST_CASE("caves: only Subterranean FLOW_EDGEs (medium 1 cave, 2 portal), surfac
             }
         }
         CHECK(found);
+    }
+}
+
+TEST_CASE("caves: Subterranean FLOW_EDGE with a non-empty B6 polyline is attached verbatim (F4a)") {
+    const Scene s = makeScene();
+    VectorArena arena = makeArena(s, TinStorage::Sparse);
+
+    // Append a 3-point B6-continuous polyline and attach it to the cave edge
+    // (kind Subterranean, medium_type 1).
+    std::size_t caveIdx = arena.flowEdges.size();
+    for (std::size_t i = 0; i < arena.flowEdges.size(); ++i) {
+        const FlowEdgeRecord& e = arena.flowEdges[i];
+        if (e.kind == static_cast<std::uint8_t>(FlowEdgeKind::Subterranean) &&
+            e.medium_type == 1) {
+            caveIdx = i;
+            break;
+        }
+    }
+    REQUIRE(caveIdx < arena.flowEdges.size());
+    const std::uint32_t off =
+        static_cast<std::uint32_t>(arena.polylinePoints.size());
+    arena.polylinePoints.push_back(PolylinePointRecord{1.00, 0.10});
+    arena.polylinePoints.push_back(PolylinePointRecord{1.15, 0.12});
+    arena.polylinePoints.push_back(PolylinePointRecord{1.30, 0.15});
+    arena.flowEdges[caveIdx].polylineOffset = off;
+    arena.flowEdges[caveIdx].polylineLen = 3;
+    REQUIRE(validateArenaInvariants(arena).ok());
+
+    noise::CompiledPlan plan = compileScenePlan(s, s.runtimeFreq);
+    RebuildProbe probe;
+    auto created = runtime::RuntimeChunkGen::create(
+        arena, std::move(plan), makeEvalOptions(s.curl, &s.orient), {},
+        makeRebuildPolicy(probe));
+    REQUIRE(created.ok());
+    auto generated = created.value().generate();
+    REQUIRE(generated.ok());
+    const runtime::ChunkResult& r = generated.value();
+    REQUIRE(r.caves.size() == 2);
+
+    int withPolyline = 0;
+    for (const runtime::SubterraneanEdge& c : r.caves) {
+        CHECK(c.connect_id != 0);
+        if (c.medium_type == 1) {
+            REQUIRE(c.polyline.size() == 3);
+            CHECK(c.polyline[0].lon == 1.00);
+            CHECK(c.polyline[0].lat == doctest::Approx(0.10).epsilon(1e-12));
+            CHECK(c.polyline[1].lon == 1.15);
+            CHECK(c.polyline[1].lat == doctest::Approx(0.12).epsilon(1e-12));
+            CHECK(c.polyline[2].lon == 1.30);
+            CHECK(c.polyline[2].lat == doctest::Approx(0.15).epsilon(1e-12));
+            ++withPolyline;
+        } else {
+            CHECK(c.polyline.empty());  // portal edge untouched
+        }
+    }
+    CHECK(withPolyline == 1);
+    // Rivers, TIN faces and surface edges are untouched by the cave polyline.
+    CHECK(r.rivers.size() == 2);
+    CHECK(r.faces.size() == kFaceCount);
+    for (const runtime::SubterraneanEdge& c : r.caves) {
+        const bool isSubEdge = (c.connect_id == s.subConnectId);
+        const bool isPortalEdge = (c.connect_id == s.portalConnectId);
+        CHECK(isSubEdge == (c.medium_type == 1));
+        CHECK(isPortalEdge == (c.medium_type == 2));
     }
 }
 

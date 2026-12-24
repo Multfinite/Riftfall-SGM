@@ -22,6 +22,15 @@
 //        the generator);
 //      - RbfOptions rbfOptions — see runtime/rbf.hpp;
 //      - TinRebuildPolicy tinPolicy — see [G] 4.
+//    Lifetime / caching contract [G] (cache): create() verifies the gates and
+//    CACHES the metadata used by generate() — yaml_hash, generator_seed,
+//    map_id and tin_storage — inside the generator. generate() never
+//    dereferences arena.noiseHash again, so resetting or mutating
+//    NOISE_STACK_HASH after create() cannot cause UB and the cached metadata
+//    is still reported. The arena must still stay alive and unchanged for
+//    the geometry sections read by generate(): riverReaches, flowEdges and
+//    the shared polylinePoints (POLYLINE_POINT slices). Mutating/clearing
+//    those sections after create() violates this lifetime contract.
 //
 // 2. NOISE_STACK_HASH gate (B8/B18, spec §7 line 764). BEFORE any evaluation:
 //      a) bake::validateArenaInvariants(arena) must pass (B3/B5/B6/B7/B8/B18 +
@@ -54,7 +63,16 @@
 //        called once as rebuilder(evaluator, generator_seed). [G] A missing
 //        callback or tin_vertex_total == 0 is a failure (no invented base
 //        triangulation). The callback result must have exactly
-//        tin_vertex_total vertices, otherwise failure.
+//        tin_vertex_total vertices (count checked first), otherwise failure;
+//        then it is re-validated/normalized through tin::Tin::build (finite
+//        vertex lon/lat/baseElevation, B5 wrap, face index bounds, no
+//        duplicate face vertices, < pi face lon span, non-degenerate area,
+//        finite edge lengths, adjacency rebuilt) — any failure fails create().
+//        Tin::build normalizes vertices[i].id = i [G]: sparse exception ids
+//        address rebuilt vertex POSITIONS (id == index after validation); a
+//        callback returning non-canonical ids still works as long as the
+//        vertices are in position order (positions are preserved, ids are
+//        rewritten), and the overlay below stays correct.
 //        Then each Sparse TIN_VERTEX exception record is overlaid on the
 //        rebuilt TIN by id [G]:
 //          * id must be within the rebuilt TIN (validator bounds it by
@@ -111,7 +129,8 @@
 //        separately (§7 line 782). A FLOW_EDGE polyline slice (future
 //        geometry) is carried when non-empty;
 //      - hash_verified = true, yaml_hash / generator_seed / map_id and
-//        tin_storage echoed from the verified gate/arena.
+//        tin_storage echoed from the values verified and cached at create()
+//        (generate() does not re-read arena.noiseHash; see [G] 1).
 //
 // 8. Chunk coordinates / partitioning are NOT defined by spec §7, so no
 //    chunkCoord/grid is invented [G]: generate() returns the full macro
@@ -344,6 +363,14 @@ public:
                 "' != arena NOISE_STACK_HASH.map_id '" + arenaMapId + "'");
         }
 
+        // Cache metadata at create() [G] 1: generate() must not dereference
+        // arena.noiseHash again (arena is non-const for the caller).
+        const std::uint64_t cachedYamlHash = arena.noiseHash.value().yaml_hash;
+        const std::uint64_t cachedGeneratorSeed =
+            arena.noiseHash.value().generator_seed;
+        const std::string cachedMapId = arenaMapId;
+        const std::uint8_t cachedTinStorage = arena.tin_storage;
+
         // 3. Sparse erosion RBF from EROSION_POINT[].
         auto rbfResult = SparseRBF::build(arena.erosionPoints, rbfOptions);
         if (!rbfResult.ok()) {
@@ -406,15 +433,27 @@ public:
                 return Res::failure("RuntimeChunkGen.create: TIN rebuild failed: " +
                                     rebuilt.error());
             }
-            tin = std::move(rebuilt.value());
-            if (tin.vertices.size() !=
+            tin::Tin rawRebuilt = std::move(rebuilt.value());
+            if (rawRebuilt.vertices.size() !=
                 static_cast<std::size_t>(arena.tinVertexTotal)) {
                 return Res::failure(
                     "RuntimeChunkGen.create: rebuilt TIN vertex count " +
-                    std::to_string(tin.vertices.size()) +
+                    std::to_string(rawRebuilt.vertices.size()) +
                     " != arena tin_vertex_total " +
                     std::to_string(arena.tinVertexTotal));
             }
+            // F2: do not trust callback Tin fields verbatim — re-validate and
+            // normalize through W8 Tin::build (faces bounds/duplicates/span/
+            // area, finite vertices, B5 wrap, adjacency). Tin::build sets
+            // vertices[i].id = i and preserves vertex positions [G] 4.
+            auto validated = tin::Tin::build(std::move(rawRebuilt.vertices),
+                                             std::move(rawRebuilt.faces));
+            if (!validated.ok()) {
+                return Res::failure(
+                    "RuntimeChunkGen.create: rebuilt TIN validation failed: " +
+                    validated.error());
+            }
+            tin = std::move(validated.value());
             erosionDelta.assign(tin.vertices.size(), 0.0f);
             for (std::size_t i = 0; i < arena.tinVertices.size(); ++i) {
                 const bake::TinVertexRecord& rec = arena.tinVertices[i];
@@ -451,9 +490,10 @@ public:
             }
         }
 
-        return Res::success(RuntimeChunkGen(arena, std::move(evaluator), std::move(rbf),
-                                            std::move(tin), std::move(erosionDelta),
-                                            arena.tin_storage));
+        return Res::success(RuntimeChunkGen(
+            arena, std::move(evaluator), std::move(rbf), std::move(tin),
+            std::move(erosionDelta), cachedYamlHash, cachedGeneratorSeed,
+            cachedMapId, cachedTinStorage));
     }
 
     // Generate the full macro ChunkResult. Const and deterministic. See
@@ -466,9 +506,10 @@ public:
 
         ChunkResult out;
         out.hash_verified = true;
-        out.yaml_hash = arena_->noiseHash.value().yaml_hash;
-        out.generator_seed = evaluator_.plan().generator_seed;
-        out.map_id = evaluator_.plan().map_id;
+        // Cached at create() [G] 1 — do not re-read arena.noiseHash here.
+        out.yaml_hash = yamlHash_;
+        out.generator_seed = generatorSeed_;
+        out.map_id = mapId_;
         out.tin_storage = tinStorage_;
 
         // --- vertices: §7 h composition (+ sparse exact correction) --------
@@ -574,12 +615,16 @@ private:
     RuntimeChunkGen(const bake::VectorArena& arena,
                     noise::NoiseStackEvaluator evaluator, SparseRBF rbf,
                     tin::Tin tin, std::vector<float> erosionDelta,
-                    std::uint8_t tinStorage)
+                    std::uint64_t yamlHash, std::uint64_t generatorSeed,
+                    std::string mapId, std::uint8_t tinStorage)
         : arena_(&arena),
           evaluator_(std::move(evaluator)),
           rbf_(std::move(rbf)),
           tin_(std::move(tin)),
           erosionDelta_(std::move(erosionDelta)),
+          yamlHash_(yamlHash),
+          generatorSeed_(generatorSeed),
+          mapId_(std::move(mapId)),
           tinStorage_(tinStorage) {}
 
     const bake::VectorArena* arena_ = nullptr;
@@ -587,6 +632,9 @@ private:
     SparseRBF rbf_;
     tin::Tin tin_;
     std::vector<float> erosionDelta_;
+    std::uint64_t yamlHash_ = 0;
+    std::uint64_t generatorSeed_ = 0;
+    std::string mapId_;
     std::uint8_t tinStorage_ = 0;
 };
 
