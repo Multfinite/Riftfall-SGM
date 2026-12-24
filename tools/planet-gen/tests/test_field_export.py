@@ -192,7 +192,6 @@ def main() -> int:
     import planetgen.vector_regions.vector_cli as _vp
     se = __import__('planetgen.state_export', fromlist=['build_budget_report'])
     _orig = _vp.run_pipeline_vector_cli
-    _orig_ov = _cli.write_overlays
     import planetgen.vector_regions.vector_writers as _vw
     _orig_vw = _vw.write_vector_pipeline_artifacts
     _orig_budget = se.build_budget_report
@@ -202,9 +201,8 @@ def main() -> int:
         p = kwargs['params']
         return run_small(nx=p.grid[0], ny=p.grid[1], seed=kwargs.get('seed', 0x5EED))
     _vp.run_pipeline_vector_cli = _fake_vcli
-    _cli.write_overlays = lambda *a, **k: {"ok": True, "layers": []}
-    import planetgen.vector_regions.vector_writers as _vw
-    _vw.write_vector_pipeline_artifacts = lambda *a, **k: {"windField": {}, "climatePolygons": [], "currentsLines": {}, "temperatureField": None, "overlays": {"layers": []}, "layers": []}
+    _vw_overlays = {"file": "maps/overlays.json", "bytes": 1, "layers": 9, "engine": "vector"}
+    _vw.write_vector_pipeline_artifacts = lambda *a, **k: {"windField": {}, "climatePolygons": [], "currentsLines": {}, "temperatureField": None, "overlays": _vw_overlays, "layers": []}
     se.build_budget_report = lambda **kw: {"schema": "planet.budget-report/1", "status": "ok", "checks": []}
     se.build_t0_state = lambda **kw: {"schema": "planet.state/1", "provenance": {}}
     se.write_t0_state = lambda path, state: Path(path).write_text('{"schema":"planet.state/1"}', encoding='utf-8')
@@ -236,7 +234,6 @@ def main() -> int:
                   not (tmp_gen_none / "maps" / "fields").exists())
     finally:
         _vp.run_pipeline_vector_cli = _orig
-        _cli.write_overlays = _orig_ov
         import planetgen.vector_regions.vector_writers as _vw
         _vw.write_vector_pipeline_artifacts = _orig_vw
         se.build_budget_report = _orig_budget

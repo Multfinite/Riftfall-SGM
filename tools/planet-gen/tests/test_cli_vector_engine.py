@@ -94,15 +94,14 @@ def main() -> int:
         orig_vw = _vw.write_vector_pipeline_artifacts
     except Exception:
         orig_vw = None
-    orig_ov = cli_mod.write_overlays
     se = __import__('planetgen.state_export', fromlist=['build_budget_report'])
     orig_budget = se.build_budget_report
     orig_t0 = se.build_t0_state
     orig_wt0 = se.write_t0_state
     vp.run_pipeline_vector_cli = fake_run_pipeline_vector_cli
     import planetgen.vector_regions.vector_writers as _vw
-    _vw.write_vector_pipeline_artifacts = lambda *a, **k: {"windField": {}, "climatePolygons": [], "currentsLines": {}, "temperatureField": None, "overlays": {"layers": []}, "layers": []}
-    cli_mod.write_overlays = lambda *a, **k: {"ok": True, "layers": []}
+    _vw_overlays = {"file": "maps/overlays.json", "bytes": 1, "layers": 9, "engine": "vector"}
+    _vw.write_vector_pipeline_artifacts = lambda *a, **k: {"windField": {}, "climatePolygons": [], "currentsLines": {}, "temperatureField": None, "overlays": _vw_overlays, "layers": []}
     se.build_budget_report = lambda **kw: {"schema":"planet.budget-report/1","status":"ok","checks":[]}
     se.build_t0_state = lambda **kw: {"schema":"planet.state/1","provenance":{}}
     def _fake_write_t0(path, state):
@@ -126,6 +125,7 @@ def main() -> int:
             check("report.climateEngine.defaultApplied is True", ce.get("defaultApplied") is True)
             check("report has climateVector", isinstance(report.get("climateVector"), dict))
             check("report has no climateMesh block", "climateMesh" not in report)
+            check("report.overlays comes from vector writer (not skeleton rewrite)", report.get("overlays") == _vw_overlays)
         finally:
             shutil.rmtree(td, ignore_errors=True)
     finally:
@@ -133,7 +133,6 @@ def main() -> int:
         import planetgen.vector_regions.vector_writers as _vw
         if orig_vw is not None:
             _vw.write_vector_pipeline_artifacts = orig_vw
-        cli_mod.write_overlays = orig_ov
         se.build_budget_report = orig_budget
         se.build_t0_state = orig_t0
         se.write_t0_state = orig_wt0

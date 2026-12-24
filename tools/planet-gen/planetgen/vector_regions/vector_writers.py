@@ -57,11 +57,13 @@ MIN_LINE_LENGTH_DEG = 0.75
 _COORD_DIGITS = 3
 
 
-def _round_coord(value):
+def _round_coord(value: float | int) -> float:
+    """Round a coordinate to the currents overlay precision."""
     return round(float(value), _COORD_DIGITS) + 0.0
 
 
-def validate_seed_step_deg(value):
+def validate_seed_step_deg(value: object) -> float:
+    """Validate and normalize currents seed-step spacing in degrees."""
     try:
         step = float(value)
     except (TypeError, ValueError) as err:
@@ -75,7 +77,8 @@ def validate_seed_step_deg(value):
     return step
 
 
-def _kind_counts(features):
+def _kind_counts(features: list[dict]) -> dict[str, int]:
+    """Count currents line features by kind name."""
     counts = {name: 0 for name in ("warm", "cold", "neutral")}
     for feature in features:
         name = (feature.get("properties") or {}).get("kind")
@@ -84,7 +87,8 @@ def _kind_counts(features):
     return counts
 
 
-def currents_layer_entry(collection, *, file=CURRENTS_FILE, digest=None):
+def currents_layer_entry(collection: dict, *, file: str = CURRENTS_FILE, digest: str | None = None) -> dict:
+    """Build the overlays.json layer entry for vector currents lines."""
     features = collection.get("features") or []
     counts = _kind_counts(features)
     present_codes = [code for code in (KIND_WARM, KIND_COLD, KIND_NEUTRAL)

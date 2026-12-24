@@ -56,11 +56,14 @@
 - `planetgen/vector_regions/vector_writers.py`, `vector_pipeline.py`, `vector_cli.py`, `vector_export.py`: финальный путь.
 - `planetgen/state_export.py`, `field_export.py`, `field_viewer.py`, `native_kernels.py`: финальный export.
 
-## P2 dead-module кандидаты (не удалены в этой волне)
-- `planetgen/climate/regions.py` — grep не показывает импортов модуля вне самого файла.
-- `planetgen/climate/terrain_flow.py` — grep не показывает импортов модуля вне самого файла.
-- `planetgen/climate/point.py` — используется только `tests/test_climate_polygons.py` и CLI-утилита; кандидат на вынос в tools, не в ядро.
-Решение по удалению — за лидом после ревью.
+## P2 dead-module ��������� (���४��஢��� V4c-b2c1-F1 / flint R1)
+
+**�� "zero external importer" �� ��६ �������.** ���ਠ� flint V4c-b2c1-R1 ������ ���४�� ������:
+- `planetgen/climate/regions.py` - **retained shared**: ����������� `planetgen/climate/polygons.py:316` (���४�� ������ ���� climate polygons/engine).
+- `planetgen/climate/terrain_flow.py` - **retained shared**: ����������� `planetgen/climate/wind.py:302,425,631,846` (���४�� ������ wind/flow).
+- `planetgen/climate/point.py` - **retained shared/test-utility**: ����������� `tests/test_climate_polygons.py:101`.
+
+��襭��: **�� 㤠����**. �� �� legacy-������� �� 㤠�����, � ���� ���४�� ����� ������/��⨫��. Zero-importer dead-module sweep �� �⮩ ��१�� �ᥥ� (�� 㤠��емых legacy reference ������ ��᫥ P1 �� ��⠫���; 䨧���/���� ᮤ��� � keep-list).
 
 ## Команды и RC
 - `python tests/test_cli_vector_engine.py` → OK (RC 0).
@@ -87,3 +90,35 @@
 
 ## Sea-ice wave S1 note
 - domain_ocean V3b-5d hooks -> vector_pipeline/state_export — следующая последовательная волна. В этой волне не трогались; sea-ice отчётные блоки (fill_orbit_ice_report) сохранены без изменений.
+
+## V4c-b2c1-R1 review (независимая проверка b1e9fad)
+
+Verdict: **доработать** (fail).
+
+### Blockers
+
+| Место | Дефект | Основание | Что исправить |
+| --- | --- | --- | --- |
+| tools/planet-gen/planetgen/cli.py:1168-1171 (fallback :1178) | generate-путь перезаписывает `maps/overlays.json`, уже записанный `vector_writers.write_vector_overlays` (`tools/planet-gen/planetgen/vector_regions/vector_writers.py:460,574`), манифестом только скелетных слоёв | `build_manifest` (`tools/planet-gen/planetgen/overlays.py:174-208`) собирает только skeleton-слои + `extra`; новый вызов передаёт `extra=[]` (cli.py:1171, fallback :1178), поэтому слои `temperature.annual`, `precipitation.annual`, `wind.stems`, `wind.heads`, `currents.lines` теряются из `maps/overlays.json` (проверено: после полного CLI generate в `overlays.json` только `hillshade/coast/meridians/parallels`; у vector writer до перезаписи — 9 слоёв; `layers.json` при этом содержит все 9) | Убрать дубльный `write_overlays`/fallback в generate-пути (vector writer уже пишет overlays.json через `write_vector_overlays`) либо передать в `extra` записи слоёв из результата vector writer (id из `_vw_result["layers"]`). Фиксер: beam (commandcode/beam-contributor:free). |
+
+### Verified (no finding)
+
+- Удаление `climate/artifacts.py`, `climate/currents_lines.py`, `tests/test_currents_lines.py` безопасно: grep по `*.py` не находит импортов удалённых модулей/функций (только пояснительные комментарии cli.py:1127-1128, vector_writers.py:19).
+- Импорты целы: `planetgen.cli`, `planetgen.vector_regions.vector_writers`, `planetgen.climate.polygons`, `planetgen.field_export`, `planetgen.state_export`, физика (ocean/ice/wind/solver/sampling/moisture/ebalance/classify/insolation/albedo/surface/weather/common), `planetgen.vector_regions.mesh_adapter`, `CLIMATE_VERSION` из `planetgen.climate`.
+- Миграция `node_grid`/`_sample_points` в `planetgen/climate/polygons.py`: код совпадает с retired `climate/artifacts.py` (билинейная выборка, узлы (ny+1)x(nx+1)); без циклических импортов; `node_grid` используется внутри polygons (polygons.py:101,169).
+- Константы/хелперы currents -> `vector_regions/vector_writers.py`: значения совпадают (CURRENTS_FILE/LAYER_ID/STAGE/ORDER=380, KIND_*, SPEED_NONE_MS=0.02, SEED_STEP_DEG=25.0, MAX_STEPS_PER_DIR=60, SEED_LAT_MAX=75.0, LAT_LIMIT_DEG=85.0, MIN_LINE_LENGTH_DEG=0.75, STEP_DEG=0.75, SEED_LON_STEP/SEED_LAT_STEP=25.0); логика `_round_coord`/`validate_seed_step_deg`/`_kind_counts`/`currents_layer_entry` идентична (докстринги/аннотации с потерей — cosmetic).
+- CLI generate: stage артефактов вызывает только `vector_writers.write_vector_pipeline_artifacts(climate["vector"])` (с check `vector.graph`); report блоки `currentsLines`/`climatePolygons`/`windField`/`temperatureField` заполнены из результата writer; orbit/ice/state/field экспорт сохранены.
+- CLI export_only: cache load + field/state export сохранены (проверено: экспорт полей с `--export-fields annual` rc=0, state.t000000.json/budget-report.json записаны); legacy currents/overlays rewrite удалён; report: `currentsLines: null`, `exportOnlyLegacyMapRewrite: "skipped"`, `exportOnlyVectorGraphAvailable`, `exportOnlyNote`. `--currents-seed-step`/`currents_seed_step` убраны.
+- Тесты миграции (test_cli_vector_engine, test_field_export, test_climate_weather_mesh) моки переведены на `vector_writers.write_vector_pipeline_artifacts`; фейковый vector climate имеет `vector.graph`; реальные ассерты сохранены.
+- Спот-прогон: `tests/test_climate_mesh.py`, `tests/test_climate_sampling.py`, `tests/test_climate_solver.py` (planet-gen) и `tests/test_real_climate_gen_to_sim_e2e.py` (world-sim) — rc=0; `tests/test_climate_polygons.py` — rc=0 (node_grid/_sample_points в polygons).
+
+### Minors
+
+| Место | Дефект | Основание | Что исправить |
+| --- | --- | --- | --- |
+| tools/planet-gen/planetgen/cli.py:1143 | `climate_layers_list` назначен, но нигде не используется | `_vw_result.get("layers")` больше список id, а не записей слоёв | Удалить переменную или восстановить список записей (если понадобится для extra). |
+| tools/planet-gen/planetgen/climate/polygons.py:766-793 | `node_grid`/`_sample_points` потеряли аннотации/докстринги (были в artifacts.py) | миграция сократила сигнатуру | Восстановить сигнатуры/докстринги при возможности. |
+| tools/planet-gen/planetgen/vector_regions/vector_writers.py:60-115 | `_round_coord`, `validate_seed_step_deg`, `_kind_counts`, `currents_layer_entry` потеряли аннотации/докстринги | миграция сократила сигнатуры | Восстановить сигнатуры/докстринги при возможности. |
+| Константы LOOP_CELL_DEG/LOOP_MIN_STEPS/LOOP_TOL_DEG и хелперы `_wrap_lon`/`_approx_dist_deg` из currents_lines.py не перенесены | grep по всему tools/planet-gen: нигде не используются | Удаление без потери поведения; не мигрировать. |
+| Утверждение отчёта "P2 dead-module кандидаты (zero external importer)" неточное | `regions.py` импортируется polygons.py:316, `terrain_flow.py` — climate/wind.py:302,425,631,846, `point.py` — tests/test_climate_polygons.py:101 | модули корректно оставлены, но claim неверна | Уточнить текст отчёта. |
+| Нет регрессионного теста, ловящего потерю слоёв в `maps/overlays.json` после CLI generate | тесты мокают `write_overlays`; реальный overlays.json проверялся только вручную | добавить smoke-тест: run CLI generate -> assert overlays.json layer ids == [hillshade, coast, meridians, parallels, temperature.annual, precipitation.annual, wind.stems, wind.heads, currents.lines] | добавить/поправить тест в fix. |

@@ -765,7 +765,17 @@ def write_climate_points(maps, climate: dict, *, land_mask=None) -> dict:
             "nx": int(nx), "ny": int(ny)}
 
 
-def _sample_points(field2d, lat_pts, lon_pts):
+def _sample_points(field2d: np.ndarray, lat_pts: np.ndarray, lon_pts: np.ndarray) -> np.ndarray:
+    """Bilinear-sample a regular lat/lon field at given latitude/longitude points.
+
+    Args:
+        field2d: 2D array shaped (ny, nx) on a regular equirectangular grid.
+        lat_pts: 1D latitudes in degrees.
+        lon_pts: 1D longitudes in degrees.
+
+    Returns:
+        2D array shaped (len(lat_pts), len(lon_pts)) with sampled values.
+    """
     src = np.asarray(field2d, dtype=float)
     ny, nx = src.shape
     fy = np.clip((90.0 - np.asarray(lat_pts, dtype=float)) / 180.0 * ny - 0.5,
@@ -785,7 +795,12 @@ def _sample_points(field2d, lat_pts, lon_pts):
             + (1.0 - aj) * ai * f01 + aj * ai * f11)
 
 
-def node_grid(field2d):
+def node_grid(field2d: np.ndarray) -> list[list[float]]:
+    """Return field values sampled at regular grid-node corners.
+
+    Produces an (ny+1) x (nx+1) node lattice aligned to the source field,
+    used by contour/mesh helpers that need cell-corner values.
+    """
     src = np.asarray(field2d)
     ny, nx = src.shape
     lats = np.array([90.0 - 180.0 * j / ny for j in range(ny + 1)])

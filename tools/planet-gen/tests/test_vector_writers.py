@@ -94,7 +94,52 @@ def test_vector_writers_currents_layer_present_even_when_empty():
         assert out["currentsLines"]["features"] == 0
 
 
+def test_vector_overlays_manifest_not_clobbered_by_skeleton_rewrite():
+    """Regression for V4c-b2c1-R1 blocker.
+
+    cli-level write_overlays(extra=[]) used to overwrite the full vector writer
+    manifest, dropping climate/wind/currents layers. The writer-owned overlays.json
+    must keep all vector layers; a skeleton-only manifest is the known-bad shape.
+    """
+    from planetgen.overlays import build_manifest
+
+    res = _run_small()
+    with tempfile.TemporaryDirectory() as td:
+        maps = Path(td) / "maps"
+        _make_skeleton_maps(maps)
+        out = write_vector_pipeline_artifacts(maps, vector_result=res, seed="0x7", rng="pcg32")
+
+        overlays = json.loads((maps / "overlays.json").read_text(encoding="utf-8"))
+        ids = [layer["id"] for layer in overlays["layers"]]
+        required = [
+            "hillshade", "coast", "meridians", "parallels",
+            "temperature.annual", "precipitation.annual",
+            "wind.stems", "wind.heads", "currents.lines",
+        ]
+        for rid in required:
+            assert rid in ids, f"missing overlay layer: {rid}"
+        assert len(ids) == len(required), ids
+
+        # Writer result must report the same full manifest (cli report source of truth).
+        assert out["overlays"]["layers"] == len(required)
+        assert out["layers"] == [
+            "temperature.annual", "precipitation.annual", "wind.stems", "wind.heads", "currents.lines"
+        ]
+
+        # Characterize the old bad behavior: skeleton-only manifest has only 4 layers.
+        skeleton = build_manifest("0x7", "pcg32", maps, extra=[])
+        skeleton_ids = [layer["id"] for layer in skeleton["layers"]]
+        assert skeleton_ids == ["hillshade", "coast", "meridians", "parallels"]
+        assert len(skeleton_ids) < len(ids)
+
+        # layers.json must stay consistent with the full overlays manifest.
+        layers = json.loads((maps / "layers.json").read_text(encoding="utf-8"))
+        layer_ids = [l["id"] for l in layers["layers"]]
+        assert layer_ids == ids
+
+
 if __name__ == "__main__":
     test_vector_writers_emit_contract_files_and_currents_layer()
     test_vector_writers_currents_layer_present_even_when_empty()
+    test_vector_overlays_manifest_not_clobbered_by_skeleton_rewrite()
     print("OK")

@@ -43,7 +43,6 @@ from .velocity import write_velocity_artifacts
 # V4c-b2c1: legacy grid/mesh climate writers removed; vector_writers is the only artifact path.
 # (climate.polygons module kept; write_climate_polygons no longer called from cli artifact stage)
 from . import field_export
-from .overlays import write_overlays
 from .rng import DEFAULT_ALGORITHM, algorithms
 from .torus import area, point_in_polygon
 
@@ -1139,10 +1138,8 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
         report["temperatureField"] = _vw_result.get("temperatureField")
         report["climate"] = climate_months_block()
         report["climatePipeline"] = climate["diagnostics"]
-        # layer ids produced by vector writer (used only for bookkeeping; overlays already written)
-        climate_layers_list = [l for l in (_vw_result.get("layers") or [])]
-        # R3: planet.orbit/1 и planet.sea-ice/1 в report.json из готовых
-        # climate["orbit"]/climate["ice"] (без пересчёта; старые кэши — null+причина).
+        # R3: planet.orbit/1 � planet.sea-ice/1 � report.json �� ��⮢��
+        # climate["orbit"]/climate["ice"] (��� �������; ���� ��� - null+��稭�).
         fill_orbit_ice_report(report, climate_outputs, params)
         # VEC-V4c-b1: vector-only ownership.
         default_applied = (climate_engine is None)
@@ -1164,26 +1161,11 @@ def generate(seed: int, out_dir: Path, params: PlanetParams,
                 "projection": "nearest-domain-centroid-to-grid",
                 "note": "Domain-native vector result projected to grid for CLI artifact compatibility.",
             }
-        try:
-            # overlays already written by vector_writers; keep best-effort re-write for contract compat.
-            report["overlays"] = write_overlays(maps, report.get("seed", "?"),
-                                                report.get("rng", "?"),
-                                                extra=[])
-        except Exception as _ov_err:
-            # Не теряем структуру/прочие результаты; фиксируем ошибку в report.
-            # Best-effort: пишем манифест без валидации, чтобы overlays.json и
-            # слои (в т.ч. currentsLines) не терялись из-за одного невалидного слоя.
-            try:
-                from .overlays import build_manifest as _build_manifest
-                _manifest = _build_manifest(report.get("seed", "?"), report.get("rng", "?"), maps, extra=[])
-                _target = maps / "overlays.json"
-                _text = json.dumps(_manifest, ensure_ascii=False, indent=2) + "\n"
-                _target.write_text(_text, encoding="utf-8", newline="\n")
-                report["overlays"] = {"file": str(_target), "bytes": len(_text.encode("utf-8")),
-                                      "layers": len(_manifest.get("layers", [])), "error": str(_ov_err)}
-            except Exception:
-                report["overlays"] = {"error": str(_ov_err), "layers": [], "file": None}
-            report["overlaysError"] = str(_ov_err)
+        # V4c-b2c1-F1: vector_writers is the single owner of maps/overlays.json (full manifest
+        # including climate/wind/currents layers). Do NOT rewrite overlays here with extra=[]
+        # because overlays.build_manifest would drop non-skeleton layers and clobber the writer's
+        # validated manifest. Writer already raises on validation errors (no silent masking).
+        report["overlays"] = _vw_result.get("overlays")
         overlays_block = report.setdefault("overlays", {"layers": []})
         if isinstance(overlays_block, dict):
             _cl = report.get("currentsLines")
