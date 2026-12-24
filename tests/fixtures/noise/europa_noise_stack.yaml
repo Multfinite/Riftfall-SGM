@@ -1,0 +1,50 @@
+# Riftfall SGM — noise stack fixture: europa map extending base (spec v2.0 §6.4).
+#
+# Canonical fixture for the C++ noise stack (W4/W5/W6). Data for now: the
+# std-only build has no YAML library yet (C1/B1 adapter lands later);
+# tests/test_noise_stack_fixtures.cpp builds an exact C++ MapConfig equivalent
+# of this file and resolves `extends: ../base/noise_stack.yaml` to the C++ base
+# fixture equivalent (tests/fixtures/noise/base_noise_stack.yaml).
+#
+# ERRATA (recorded, intentionally differs from the §6.4 spec example):
+# - The §6.4 spec example defines `europa_ice` as `gabor` (BakeOnly per §6.2)
+#   and uses it for `new_ice_detail` with `stage: runtime`, which violates
+#   §6.7 rule 8 (plugin is not allowed at that stage). This fixture adds
+#   `europa_detail` = `perlin` (Both: Bake + Runtime) and uses it for the
+#   runtime detail layer `new_ice_detail`, so the fixture compiles.
+#   The original spec variant (europa_ice at runtime) is kept as a C++ negative
+#   test in tests/test_noise_stack_fixtures.cpp ("spec errata: original §6.4").
+# - `extends: ../base/noise_stack.yaml` is the spec's logical path (base map
+#   file); the fixture tests map it to the base fixture without assuming the
+#   on-disk directory layout (base/noise_stack.yaml vs maps/europa.yaml).
+extends: ../base/noise_stack.yaml
+map_id: europa
+
+noise_types:
+  europa_ice:
+    plugin: gabor
+    params: { frequency: 0.06, anisotropy: 4.0, orientation: { source: from_plates } }
+
+  # [G] errata: runtime detail type must be allowed at stage runtime.
+  # perlin is Both; gabor (europa_ice) is BakeOnly (§6.2, §6.7 rule 8).
+  europa_detail:
+    plugin: perlin
+    params: { frequency: 0.05, octaves: 4, lacunarity: 2.0, gain: 0.5 }
+
+override_noise_types:
+  fold_gabor:
+    params: { frequency: 0.04 }        # merge with base params
+
+replace_noise_types:
+  micro_ridges:
+    plugin: ridged_simplex
+    params: { frequency: 0.02, octaves: 7, lacunarity: 2.0, gain: 0.5 }
+
+override_noise_stack:
+  layers:
+    - id: ridge_boost
+      type: europa_ice                  # replaced type (bake, defaults)
+    - id: new_ice_detail
+      type: europa_detail               # errata: perlin (Both) instead of BakeOnly gabor
+      stage: runtime
+      apply: { mode: add, weight: 0.05 }

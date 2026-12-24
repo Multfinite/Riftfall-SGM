@@ -1,0 +1,22 @@
+# Riftfall SGM — INVALID noise stack fixture (negative test).
+#
+# Violates §6.7 rule 5: `seed` and `seed_mask` on a layer are mutually
+# exclusive (§6.5). The only layer sets both.
+# Expected compiler failure: "seed and seed_mask are mutually exclusive".
+# Expected validate_merged failure: "rule 5: ... seed and seed_mask are mutually exclusive".
+noise_stack:
+  version: 2
+  map_id: invalid_seed_and_seed_mask
+
+  noise_types:
+    value_type:
+      plugin: value
+      params: { frequency: 0.01, octaves: 3, lacunarity: 2.0, gain: 0.5 }
+
+  layers:
+    - id: both_seeds
+      type: value_type
+      stage: bake
+      seed: 0x100
+      seed_mask: { type: plate_id, op: xor, salt: 0xCAFE }
+      apply: { mode: set }

@@ -1,0 +1,21 @@
+# Riftfall SGM — INVALID noise stack fixture (negative test).
+#
+# Violates §6.7 rule 8: the layer plugin must allow the layer stage
+# (allowed_stages().contains(stage)). `gabor` is BakeOnly (§6.2) while the
+# only layer uses `stage: runtime`.
+# Expected compiler failure: "plugin 'gabor' is not allowed at stage 'runtime'".
+# Expected validate_merged failure: "rule 8: ... not allowed at stage 'runtime'".
+noise_stack:
+  version: 2
+  map_id: invalid_gabor_runtime
+
+  noise_types:
+    gabor_type:
+      plugin: gabor
+      params: { frequency: 0.02, anisotropy: 2.5 }
+
+  layers:
+    - id: only_gabor
+      type: gabor_type
+      stage: runtime
+      apply: { mode: set }

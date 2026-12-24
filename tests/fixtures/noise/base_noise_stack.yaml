@@ -1,0 +1,70 @@
+# Riftfall SGM — noise stack fixture: base map (spec v2.0 §6.3).
+#
+# Canonical fixture for the C++ noise stack (W4/W5/W6). This file is DATA for
+# now: the std-only build has no YAML library (yaml-cpp is absent; the C1/B1
+# YAML adapter lands later). tests/test_noise_stack_fixtures.cpp builds an
+# exact C++ MapConfig equivalent of this file (ParamValue/MapConfig AST) and
+# checks the literal strings below against this file to catch drift.
+#
+# ERRATA (recorded, intentionally differs from the §6.3 spec example):
+# - post terrace: the §6.3 example is `{ op: terrace, steps: 8, weight: 0.3 }`
+#   with no range. The W6 evaluator requires explicit min/max for terrace
+#   (height-scale range; there is NO [0,1] default — Fix-R4 M1). `min: 0,
+#   max: 4000` is added here so the fixture compiles and evaluates on heights
+#   0..4000 (step = 500).
+noise_stack:
+  version: 2
+  map_id: base
+
+  noise_types:
+    fold_gabor:
+      plugin: gabor
+      params:
+        frequency: 0.02
+        anisotropy: 2.5
+        orientation: { source: connects_land, fallback: 0.0 }
+
+    micro_ridges:
+      plugin: ridged_simplex
+      params: { frequency: 0.01, octaves: 5, lacunarity: 2.0, gain: 0.5 }
+
+    curl_warp:
+      plugin: curl
+      params: { frequency: 0.005, amplitude: 50.0 }
+
+  domain_warp:
+    - type: curl_warp
+
+  layers:
+    - id: base_folds
+      type: fold_gabor
+      stage: bake
+      seed_mask: { type: plate_id, op: xor, salt: 0xCAFE }
+      apply: { mode: set }
+
+    - id: ridge_boost
+      type: fold_gabor
+      params: { anisotropy: 3.0 }        # partial type override (recursive merge)
+      stage: bake
+      seed: 0x100                        # mutually exclusive with seed_mask
+      apply:
+        mode: add
+        weight: 0.6
+        mask:
+          type: distance_to_boundary
+          target: convergent
+          max_distance: 800
+          falloff: quadratic
+
+    - id: micro_detail
+      type: micro_ridges
+      stage: runtime
+      seed: 0x200
+      apply:
+        mode: add
+        weight: 0.15
+        mask: { type: elevation_range, min: 100, max: 2500 }
+
+  post:
+    - { op: terrace, steps: 8, weight: 0.3, min: 0, max: 4000 }  # errata: min/max added (Fix-R4 M1)
+    - { op: clamp, min: 0, max: 4000 }
