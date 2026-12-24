@@ -1,0 +1,593 @@
+#pragma once
+
+// Runtime chunk generation (spec v2.0 §7 "Рантайм: генерация чанка",
+// lines 751-784; §4.3 SHM; Appendix B5/B6/B7/B8/B12/B17/B18; W12 M10-prep).
+//
+// HEADER-ONLY / std-only (N03): no flecs, no OS mmap, no yaml, no .cpp. The
+// W9 CONNECTS builder (flow/connect_flow.hpp) is NOT included here; it is used
+// by tests/callers to produce the arena. All definitions are inline so the
+// offline GLOB build can compile this header in a TU without the flecs include
+// path.
+//
+// ---------------------------------------------------------------------------
+// Decisions [G] (documented; spec §7 is a sequence diagram + one formula)
+// ---------------------------------------------------------------------------
+//
+// 1. Inputs & lifetime. RuntimeChunkGen::create() takes:
+//      - const bake::VectorArena& arena — non-owning, MUST outlive the
+//        generator; it is only read (const) and never mutated;
+//      - noise::CompiledPlan plan (by value; consumed by the evaluator);
+//      - noise::EvaluatorOptions evaluatorOptions — same non-owning provider
+//        rule as W6 (seed_ctx / orientation / masks / warp params must outlive
+//        the generator);
+//      - RbfOptions rbfOptions — see runtime/rbf.hpp;
+//      - TinRebuildPolicy tinPolicy — see [G] 4.
+//
+// 2. NOISE_STACK_HASH gate (B8/B18, spec §7 line 764). BEFORE any evaluation:
+//      a) bake::validateArenaInvariants(arena) must pass (B3/B5/B6/B7/B8/B18 +
+//         structural consistency);
+//      b) bake::verifyNoiseHash(arena, plan.yaml_hash, plan.generator_seed)
+//         must pass: missing NOISE_STACK_HASH, version != 2, yaml_hash
+//         mismatch or generator_seed mismatch is a failure with the expected
+//         and actual values in the message;
+//      c) map_id [G]: arena NOISE_STACK_HASH.map_id (NUL-terminated text) must
+//         equal plan.map_id, otherwise failure. §7 only names yaml_hash +
+//         generator_seed; map_id is an additional identity check because the
+//         compiled plan and the arena must describe the same map.
+//    Any gate failure returns a failure Result — no partial ChunkResult, no
+//    evaluator construction, no TIN work. generate() sets hash_verified = true
+//    only for a generator produced by a successful create().
+//
+// 3. Evaluator. noise::NoiseStackEvaluator::create(plan, evaluatorOptions) is
+//    strict (params populated, plugin validate, stages, post, warps); any
+//    error fails create().
+//
+// 4. TIN reconstruction (Q4):
+//      - Full (tin_storage == 1): the arena carries ALL TIN_VERTEX + TIN_FACE
+//        records; Tin is rebuilt from them verbatim (positions, baseElevation
+//        = record.elevation, kind, faces; id == index per validator). No
+//        callback is required; a provided callback is ignored.
+//      - Sparse (tin_storage == 0): the arena carries ONLY exception vertices
+//        (TIN_FACE empty). The base TIN is rebuilt deterministically through
+//        the injected TinRebuilder callback
+//            std::function<Result<tin::Tin>(const noise::NoiseStackEvaluator&, std::uint64_t)>
+//        called once as rebuilder(evaluator, generator_seed). [G] A missing
+//        callback or tin_vertex_total == 0 is a failure (no invented base
+//        triangulation). The callback result must have exactly
+//        tin_vertex_total vertices, otherwise failure.
+//        Then each Sparse TIN_VERTEX exception record is overlaid on the
+//        rebuilt TIN by id [G]:
+//          * id must be within the rebuilt TIN (validator bounds it by
+//            tin_vertex_total; the vertex-count check makes this exact);
+//          * record lon/lat must match the rebuilt vertex position (angular
+//            delta <= kTinOverlayPosTol, B5 seam-aware) and record.elevation
+//            must match the rebuilt vertex baseElevation
+//            (|diff| <= kTinOverlayElevTol, absorbs f32 rounding) — the
+//            exception is a modification of the SAME bake-time vertex, so a
+//            coordinate/elevation mismatch is a failure ("elevation/kind
+//            согласованы");
+//          * vertex.kind := NodeKind(record.kind); the parallel per-vertex
+//            exact correction delta[id] := record.erosionDelta.
+//        Real adaptive curvature triangulation is M2/M3 remainder; in tests
+//        the rebuilder is W8 buildSyntheticCylinderTin(heightFn =
+//        evaluator.evaluate_bake).
+//
+// 5. Height composition (spec §7 line 778) [G] for every TIN vertex:
+//        h_bake   = evaluator.evaluate_bake(p)      (Bake-stage layers only)
+//        h_rbf    = SparseRBF::evaluate(p)          (EROSION_POINT[] field)
+//        h_detail = evaluator.evaluate_runtime(p)   (Runtime contribution)
+//        h_pre    = h_bake + h_rbf + h_detail       (float, left-to-right as
+//                                                    written in §7)
+//        h_post   = evaluator.apply_stack_post(h_pre)  (stack.post ONCE)
+//        h        = h_post + sparseExceptionDelta(id)
+//    The last term is the "sparse per-vertex exact erosion correction on top
+//    of the RBF field" [G]: Sparse TIN_VERTEX.erosionDelta (Full: every
+//    vertex's stored erosionDelta, most 0) is added ONCE after stack.post for
+//    the matching vertex id, otherwise 0. EROSION_POINT[] feeds the continuous
+//    RBF field; TIN_VERTEX exceptions carry the exact per-vertex values. Both
+//    are stored independently by W11 AotBake; when a test sets both they add
+//    as documented here (no hidden re-weighting, no drop of erosionDelta).
+//    Non-finite anywhere (h_bake/h_rbf/h_detail/h_pre/h_post/h) fails
+//    generate() with the vertex id.
+//
+// 6. B17 (runtime layers do not affect bake/flow/erosion): h_bake comes only
+//    from Bake-stage layers, kind/erosionDelta come from the TIN/arena
+//    exceptions, rivers/caves come from the arena records; h_detail is the
+//    only runtime-layer input. The arena is read-only so flow/river/cave data
+//    cannot change during generate(); a bake+runtime plan swap changes only
+//    h_detail (and therefore h).
+//
+// 7. Output ChunkResult [G] (spec §7 lines 774-782):
+//      - vertices: one per TIN vertex in id order with {id, lon, lat, height,
+//        kind, erosionDelta} plus the decomposition {h_bake, h_rbf, h_detail}
+//        and the TIN baseElevation (kept for diagnostics);
+//      - faces: full TIN faces (rebuilt for Sparse, restored for Full);
+//      - rivers: RIVER_REACH records + their POLYLINE_POINT slices verbatim
+//        (universal cover, lon may be outside [0, 2*pi) so seam-crossing
+//        polylines stay continuous, B6);
+//      - caves: only FLOW_EDGE records with kind == Subterranean (medium_type
+//        1 = Subterranean cave, 2 = Portal; connect_id != 0, B3). Surface
+//        edges are NOT included; the client renders subterranean geometry
+//        separately (§7 line 782). A FLOW_EDGE polyline slice (future
+//        geometry) is carried when non-empty;
+//      - hash_verified = true, yaml_hash / generator_seed / map_id and
+//        tin_storage echoed from the verified gate/arena.
+//
+// 8. Chunk coordinates / partitioning are NOT defined by spec §7, so no
+//    chunkCoord/grid is invented [G]: generate() returns the full macro
+//    result (the entire TIN). Chunk streaming / spatial partitioning is M10
+//    transport remainder.
+//
+// 9. Determinism: create() performs only deterministic work; generate() is
+//    const and returns identical results (field-for-field, bitwise floats) on
+//    repeated calls. No flecs, no randomness, no clocks.
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "riftfall/sgm/bake/bake.hpp"
+#include "riftfall/sgm/bake/shm_layout.hpp"
+#include "riftfall/sgm/core/cyl_coord.hpp"
+#include "riftfall/sgm/core/result.hpp"
+#include "riftfall/sgm/core/types.hpp"
+#include "riftfall/sgm/noise/noise_evaluator.hpp"
+#include "riftfall/sgm/noise/noise_stack_compiler.hpp"
+#include "riftfall/sgm/runtime/rbf.hpp"
+#include "riftfall/sgm/tin/tin.hpp"
+
+namespace riftfall::sgm::runtime {
+
+// Tolerance for the Sparse exception overlay consistency checks [G] 4.
+inline constexpr double kTinOverlayPosTol = 1.0e-9;    // radians (seam-aware)
+inline constexpr float kTinOverlayElevTol = 1.0e-4f;   // height units
+
+// [G] 4: injected base TIN rebuild policy for Sparse storage.
+struct TinRebuildPolicy {
+    // Rebuild a deterministic base TIN from the bake evaluator and the
+    // generator seed (Sparse mode only). Empty = Sparse unsupported (failure).
+    using TinRebuilder = std::function<core::Result<tin::Tin>(
+        const noise::NoiseStackEvaluator& bakeEval, std::uint64_t generatorSeed)>;
+    TinRebuilder rebuilder;
+};
+
+// One generated TIN vertex. height is the final §7 composition (+ the exact
+// sparse per-vertex erosion correction). See header [G] 5.
+struct ChunkVertex {
+    std::uint32_t id = 0;
+    double lon = 0.0;            // canonical [0, 2*pi) (B5)
+    double lat = 0.0;            // canonical [-pi/2, pi/2] (B5)
+    float height = 0.0f;         // apply_stack_post(h_bake + h_rbf + h_detail) + erosionDelta
+    float baseElevation = 0.0f;  // TIN base elevation (rebuilt/restored)
+    float h_bake = 0.0f;         // evaluate_bake(p)
+    float h_rbf = 0.0f;          // SparseRBF(p)
+    float h_detail = 0.0f;       // evaluate_runtime(p)
+    float erosionDelta = 0.0f;   // exact per-vertex correction added after post
+    core::NodeKind kind = core::NodeKind::Regular;
+    bool operator==(const ChunkVertex&) const = default;
+};
+
+// River reach attached to the chunk: RIVER_REACH + its POLYLINE_POINT slice
+// verbatim (universal cover; seam-crossing lon may exceed 2*pi or go < 0).
+struct RiverPolyline {
+    std::uint32_t upstream = 0;
+    std::uint32_t downstream = 0;
+    std::int32_t strahler = 0;
+    std::uint8_t kind = 0;  // core::FlowEdgeKind code (0 Surface, 1 Subterranean)
+    std::vector<core::CylCoord> polyline;
+};
+
+// Subterranean FLOW_EDGE (cave/portal) attached to the chunk. Surface edges
+// are excluded; the client renders subterranean geometry separately (§7).
+struct SubterraneanEdge {
+    std::uint32_t from = 0;
+    std::uint32_t to = 0;
+    std::uint64_t connect_id = 0;  // flecs CONNECTS id (non-zero, B3)
+    std::uint8_t medium_type = 0;  // 1 = Subterranean cave, 2 = Portal
+    float length = 0.0f;
+    float slope = 0.0f;
+    std::vector<core::CylCoord> polyline;  // FLOW_EDGE slice; empty when none
+};
+
+inline bool operator==(const RiverPolyline& a, const RiverPolyline& b) {
+    if (a.upstream != b.upstream || a.downstream != b.downstream ||
+        a.strahler != b.strahler || a.kind != b.kind) {
+        return false;
+    }
+    if (a.polyline.size() != b.polyline.size()) return false;
+    for (std::size_t i = 0; i < a.polyline.size(); ++i) {
+        if (a.polyline[i].lon != b.polyline[i].lon ||
+            a.polyline[i].lat != b.polyline[i].lat ||
+            a.polyline[i].z != b.polyline[i].z) {
+            return false;
+        }
+    }
+    return true;
+}
+
+inline bool operator==(const SubterraneanEdge& a, const SubterraneanEdge& b) {
+    if (a.from != b.from || a.to != b.to || a.connect_id != b.connect_id ||
+        a.medium_type != b.medium_type || a.length != b.length ||
+        a.slope != b.slope) {
+        return false;
+    }
+    if (a.polyline.size() != b.polyline.size()) return false;
+    for (std::size_t i = 0; i < a.polyline.size(); ++i) {
+        if (a.polyline[i].lon != b.polyline[i].lon ||
+            a.polyline[i].lat != b.polyline[i].lat ||
+            a.polyline[i].z != b.polyline[i].z) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Full macro result of one generate() call (spec §7 lines 774-782).
+struct ChunkResult {
+    bool hash_verified = false;
+    std::uint64_t yaml_hash = 0;
+    std::uint64_t generator_seed = 0;
+    std::string map_id;
+    std::uint8_t tin_storage = 0;
+    std::vector<ChunkVertex> vertices;
+    std::vector<tin::TinFace> faces;
+    std::vector<RiverPolyline> rivers;
+    std::vector<SubterraneanEdge> caves;
+};
+
+inline bool operator==(const ChunkResult& a, const ChunkResult& b) {
+    if (a.hash_verified != b.hash_verified || a.yaml_hash != b.yaml_hash ||
+        a.generator_seed != b.generator_seed || a.map_id != b.map_id ||
+        a.tin_storage != b.tin_storage) {
+        return false;
+    }
+    if (a.vertices != b.vertices) return false;
+    if (a.faces.size() != b.faces.size()) return false;
+    for (std::size_t i = 0; i < a.faces.size(); ++i) {
+        if (a.faces[i].v0 != b.faces[i].v0 || a.faces[i].v1 != b.faces[i].v1 ||
+            a.faces[i].v2 != b.faces[i].v2) {
+            return false;
+        }
+    }
+    if (a.rivers != b.rivers) return false;
+    if (a.caves != b.caves) return false;
+    return true;
+}
+
+namespace detail {
+
+// Copy a POLYLINE_POINT slice into CylCoord points verbatim (universal cover:
+// lon is NOT wrapped so seam-crossing polylines stay continuous, B6).
+inline core::Result<std::vector<core::CylCoord>> readPolylineSlice(
+    const bake::VectorArena& arena, std::uint32_t offset, std::uint32_t len,
+    const std::string& what) {
+    using Res = core::Result<std::vector<core::CylCoord>>;
+    if (len < 2) {
+        return Res::failure(what + ": polyline length " + std::to_string(len) + " < 2");
+    }
+    const std::size_t total = arena.polylinePoints.size();
+    if (static_cast<std::size_t>(offset) > total ||
+        static_cast<std::size_t>(len) > total - static_cast<std::size_t>(offset)) {
+        return Res::failure(what + ": polyline slice [" + std::to_string(offset) + ", +" +
+                            std::to_string(len) + ") out of POLYLINE_POINT range (size " +
+                            std::to_string(total) + ")");
+    }
+    std::vector<core::CylCoord> pts;
+    pts.reserve(static_cast<std::size_t>(len));
+    double prevLon = 0.0;
+    for (std::size_t i = 0; i < static_cast<std::size_t>(len); ++i) {
+        const bake::PolylinePointRecord& p =
+            arena.polylinePoints[static_cast<std::size_t>(offset) + i];
+        if (!std::isfinite(p.lon) || !std::isfinite(p.lat)) {
+            return Res::failure(what + ": polyline point " + std::to_string(i) +
+                                " has non-finite coordinates");
+        }
+        if (i > 0 && !(std::abs(p.lon - prevLon) < core::kPi)) {
+            return Res::failure(what + ": polyline breaks B6 continuity at point " +
+                                std::to_string(i) + " (|dlon| >= pi)");
+        }
+        core::CylCoord c;
+        c.lon = p.lon;
+        c.lat = p.lat;
+        c.z = 0.0;
+        pts.push_back(c);
+        prevLon = p.lon;
+    }
+    return Res::success(std::move(pts));
+}
+
+}  // namespace detail
+
+// Runtime generator: verified arena -> §7 composition + rivers/caves (§7).
+class RuntimeChunkGen {
+public:
+    using CreateResult = core::Result<RuntimeChunkGen>;
+
+    // Build a generator. See header [G] 1-4, 9 for the contract. Any gate /
+    // validation / evaluator / TIN / RBF failure returns a failure Result
+    // (no partial state).
+    static CreateResult create(const bake::VectorArena& arena,
+                               noise::CompiledPlan plan,
+                               noise::EvaluatorOptions evaluatorOptions = {},
+                               RbfOptions rbfOptions = {},
+                               TinRebuildPolicy tinPolicy = {}) {
+        using Res = CreateResult;
+
+        // 2a. Domain invariants (B3/B5/B6/B7/B8/B18 + structural).
+        auto invariants = bake::validateArenaInvariants(arena);
+        if (!invariants.ok()) {
+            return Res::failure("RuntimeChunkGen.create: arena invariants failed: " +
+                                invariants.error());
+        }
+
+        // 2b. §7 NOISE_STACK_HASH gate (B8/B18).
+        const std::uint64_t expectedYamlHash = plan.yaml_hash;
+        const std::uint64_t expectedGeneratorSeed = plan.generator_seed;
+        auto gate = bake::verifyNoiseHash(arena, expectedYamlHash, expectedGeneratorSeed);
+        if (!gate.ok()) {
+            return Res::failure("RuntimeChunkGen.create: NOISE_STACK_HASH gate failed "
+                                "(B8/B18): " +
+                                gate.error());
+        }
+
+        // 2c. map_id gate [G].
+        const std::string arenaMapId =
+            bake::noiseMapIdString(arena.noiseHash.value());
+        if (arenaMapId != plan.map_id) {
+            return Res::failure(
+                "RuntimeChunkGen.create: map_id mismatch: plan.map_id '" + plan.map_id +
+                "' != arena NOISE_STACK_HASH.map_id '" + arenaMapId + "'");
+        }
+
+        // 3. Sparse erosion RBF from EROSION_POINT[].
+        auto rbfResult = SparseRBF::build(arena.erosionPoints, rbfOptions);
+        if (!rbfResult.ok()) {
+            return Res::failure("RuntimeChunkGen.create: " + rbfResult.error());
+        }
+        SparseRBF rbf = std::move(rbfResult.value());
+
+        // 4. Evaluator (strict W6 create).
+        auto evalResult = noise::NoiseStackEvaluator::create(
+            std::move(plan), std::move(evaluatorOptions));
+        if (!evalResult.ok()) {
+            return Res::failure("RuntimeChunkGen.create: noise evaluator create failed: " +
+                                evalResult.error());
+        }
+        noise::NoiseStackEvaluator evaluator = std::move(evalResult.value());
+
+        // 5. TIN reconstruction (Q4).
+        tin::Tin tin;
+        std::vector<float> erosionDelta;
+        if (arena.tin_storage == bake::kTinStorageFull) {
+            std::vector<tin::TinVertex> verts;
+            verts.reserve(arena.tinVertices.size());
+            erosionDelta.reserve(arena.tinVertices.size());
+            for (std::size_t i = 0; i < arena.tinVertices.size(); ++i) {
+                const bake::TinVertexRecord& rec = arena.tinVertices[i];
+                tin::TinVertex v;
+                v.id = rec.id;
+                v.pos.lon = rec.lon;
+                v.pos.lat = rec.lat;
+                v.pos.z = 0.0;
+                v.baseElevation = rec.elevation;
+                v.kind = static_cast<core::NodeKind>(rec.kind);
+                verts.push_back(v);
+                erosionDelta.push_back(rec.erosionDelta);
+            }
+            std::vector<tin::TinFace> faces;
+            faces.reserve(arena.tinFaces.size());
+            for (const bake::TinFaceRecord& f : arena.tinFaces) {
+                faces.push_back(tin::TinFace{f.v0, f.v1, f.v2});
+            }
+            auto tinResult = tin::Tin::build(std::move(verts), std::move(faces));
+            if (!tinResult.ok()) {
+                return Res::failure("RuntimeChunkGen.create: full TIN rebuild failed: " +
+                                    tinResult.error());
+            }
+            tin = std::move(tinResult.value());
+        } else {
+            if (!tinPolicy.rebuilder) {
+                return Res::failure(
+                    "RuntimeChunkGen.create: sparse tin_storage requires a TinRebuilder "
+                    "callback [G] (base TIN cannot be reconstructed without it)");
+            }
+            if (arena.tinVertexTotal == 0) {
+                return Res::failure(
+                    "RuntimeChunkGen.create: sparse TIN has tin_vertex_total == 0; "
+                    "cannot rebuild base TIN");
+            }
+            auto rebuilt = tinPolicy.rebuilder(evaluator, expectedGeneratorSeed);
+            if (!rebuilt.ok()) {
+                return Res::failure("RuntimeChunkGen.create: TIN rebuild failed: " +
+                                    rebuilt.error());
+            }
+            tin = std::move(rebuilt.value());
+            if (tin.vertices.size() !=
+                static_cast<std::size_t>(arena.tinVertexTotal)) {
+                return Res::failure(
+                    "RuntimeChunkGen.create: rebuilt TIN vertex count " +
+                    std::to_string(tin.vertices.size()) +
+                    " != arena tin_vertex_total " +
+                    std::to_string(arena.tinVertexTotal));
+            }
+            erosionDelta.assign(tin.vertices.size(), 0.0f);
+            for (std::size_t i = 0; i < arena.tinVertices.size(); ++i) {
+                const bake::TinVertexRecord& rec = arena.tinVertices[i];
+                if (static_cast<std::size_t>(rec.id) >= tin.vertices.size()) {
+                    return Res::failure(
+                        "RuntimeChunkGen.create: sparse TIN_VERTEX record " +
+                        std::to_string(i) + " id " + std::to_string(rec.id) +
+                        " out of rebuilt TIN range " +
+                        std::to_string(tin.vertices.size()));
+                }
+                tin::TinVertex& v = tin.vertices[static_cast<std::size_t>(rec.id)];
+                // Coordinate consistency (seam-aware) [G] 4.
+                const double rawDlon =
+                    std::fmod(std::abs(rec.lon - v.pos.lon), core::kTwoPi);
+                const double dlon = rawDlon > core::kPi ? core::kTwoPi - rawDlon : rawDlon;
+                const double dlat = std::abs(rec.lat - v.pos.lat);
+                if (dlon > kTinOverlayPosTol || dlat > kTinOverlayPosTol) {
+                    return Res::failure(
+                        "RuntimeChunkGen.create: sparse TIN_VERTEX id " +
+                        std::to_string(rec.id) +
+                        " coordinates do not match the rebuilt TIN vertex (pos mismatch)");
+                }
+                // Elevation consistency [G] 4.
+                if (std::abs(rec.elevation - v.baseElevation) > kTinOverlayElevTol) {
+                    return Res::failure(
+                        "RuntimeChunkGen.create: sparse TIN_VERTEX id " +
+                        std::to_string(rec.id) +
+                        " elevation does not match the rebuilt TIN vertex (" +
+                        std::to_string(rec.elevation) + " vs " +
+                        std::to_string(v.baseElevation) + ")");
+                }
+                v.kind = static_cast<core::NodeKind>(rec.kind);
+                erosionDelta[static_cast<std::size_t>(rec.id)] = rec.erosionDelta;
+            }
+        }
+
+        return Res::success(RuntimeChunkGen(arena, std::move(evaluator), std::move(rbf),
+                                            std::move(tin), std::move(erosionDelta),
+                                            arena.tin_storage));
+    }
+
+    // Generate the full macro ChunkResult. Const and deterministic. See
+    // header [G] 5-7.
+    core::Result<ChunkResult> generate() const {
+        using Res = core::Result<ChunkResult>;
+        if (arena_ == nullptr) {
+            return Res::failure("RuntimeChunkGen.generate: generator not initialized");
+        }
+
+        ChunkResult out;
+        out.hash_verified = true;
+        out.yaml_hash = arena_->noiseHash.value().yaml_hash;
+        out.generator_seed = evaluator_.plan().generator_seed;
+        out.map_id = evaluator_.plan().map_id;
+        out.tin_storage = tinStorage_;
+
+        // --- vertices: §7 h composition (+ sparse exact correction) --------
+        out.vertices.reserve(tin_.vertices.size());
+        for (std::size_t i = 0; i < tin_.vertices.size(); ++i) {
+            const tin::TinVertex& v = tin_.vertices[i];
+            const core::CylCoord p = v.pos;
+            const float hBake = evaluator_.evaluate_bake(p);
+            const float hRbf = rbf_.evaluate(p);
+            const float hDetail = evaluator_.evaluate_runtime(p);
+            const float hPre = hBake + hRbf + hDetail;  // §7 order
+            const float hPost = evaluator_.apply_stack_post(hPre);
+            const float delta = i < erosionDelta_.size() ? erosionDelta_[i] : 0.0f;
+            const float h = hPost + delta;
+            if (!std::isfinite(hBake) || !std::isfinite(hRbf) ||
+                !std::isfinite(hDetail) || !std::isfinite(hPre) ||
+                !std::isfinite(hPost) || !std::isfinite(h)) {
+                return Res::failure(
+                    "RuntimeChunkGen.generate: non-finite height at TIN vertex id " +
+                    std::to_string(v.id));
+            }
+            ChunkVertex cv;
+            cv.id = v.id;
+            cv.lon = v.pos.lon;
+            cv.lat = v.pos.lat;
+            cv.height = h;
+            cv.baseElevation = v.baseElevation;
+            cv.h_bake = hBake;
+            cv.h_rbf = hRbf;
+            cv.h_detail = hDetail;
+            cv.erosionDelta = delta;
+            cv.kind = v.kind;
+            out.vertices.push_back(cv);
+        }
+
+        out.faces = tin_.faces;
+
+        // --- rivers: RIVER_REACH + POLYLINE_POINT slices (spec §7) ---------
+        out.rivers.reserve(arena_->riverReaches.size());
+        for (std::size_t i = 0; i < arena_->riverReaches.size(); ++i) {
+            const bake::RiverReachRecord& r = arena_->riverReaches[i];
+            const std::string what = "RIVER_REACH " + std::to_string(i);
+            auto pts = detail::readPolylineSlice(*arena_, r.polylineOffset,
+                                                 r.polylineLen, what);
+            if (!pts.ok()) {
+                return Res::failure("RuntimeChunkGen.generate: " + pts.error());
+            }
+            RiverPolyline rp;
+            rp.upstream = r.upstream;
+            rp.downstream = r.downstream;
+            rp.strahler = r.strahler;
+            rp.kind = r.kind;
+            rp.polyline = std::move(pts.value());
+            out.rivers.push_back(std::move(rp));
+        }
+
+        // --- caves: FLOW_EDGE kind == Subterranean (medium 1/2) ------------
+        const std::uint8_t subCode =
+            static_cast<std::uint8_t>(core::FlowEdgeKind::Subterranean);
+        for (std::size_t i = 0; i < arena_->flowEdges.size(); ++i) {
+            const bake::FlowEdgeRecord& e = arena_->flowEdges[i];
+            if (e.kind != subCode) continue;
+            if (e.connect_id == 0 || (e.medium_type != 1 && e.medium_type != 2)) {
+                return Res::failure(
+                    "RuntimeChunkGen.generate: FLOW_EDGE " + std::to_string(i) +
+                    " is Subterranean but lacks a valid connect_id/medium_type (B3)");
+            }
+            SubterraneanEdge ce;
+            ce.from = e.from;
+            ce.to = e.to;
+            ce.connect_id = e.connect_id;
+            ce.medium_type = e.medium_type;
+            ce.length = e.length;
+            ce.slope = e.slope;
+            if (e.polylineLen != 0) {
+                const std::string what = "FLOW_EDGE " + std::to_string(i);
+                auto pts = detail::readPolylineSlice(*arena_, e.polylineOffset,
+                                                     e.polylineLen, what);
+                if (!pts.ok()) {
+                    return Res::failure("RuntimeChunkGen.generate: " + pts.error());
+                }
+                ce.polyline = std::move(pts.value());
+            }
+            out.caves.push_back(std::move(ce));
+        }
+
+        return Res::success(std::move(out));
+    }
+
+    const bake::VectorArena& arena() const noexcept { return *arena_; }
+    const noise::NoiseStackEvaluator& evaluator() const noexcept { return evaluator_; }
+    const SparseRBF& rbf() const noexcept { return rbf_; }
+    const tin::Tin& tin() const noexcept { return tin_; }
+    std::uint8_t tinStorage() const noexcept { return tinStorage_; }
+    std::size_t vertexCount() const noexcept { return tin_.vertices.size(); }
+
+    RuntimeChunkGen(const RuntimeChunkGen&) = delete;
+    RuntimeChunkGen& operator=(const RuntimeChunkGen&) = delete;
+    RuntimeChunkGen(RuntimeChunkGen&&) noexcept = default;
+    RuntimeChunkGen& operator=(RuntimeChunkGen&&) noexcept = default;
+
+private:
+    RuntimeChunkGen(const bake::VectorArena& arena,
+                    noise::NoiseStackEvaluator evaluator, SparseRBF rbf,
+                    tin::Tin tin, std::vector<float> erosionDelta,
+                    std::uint8_t tinStorage)
+        : arena_(&arena),
+          evaluator_(std::move(evaluator)),
+          rbf_(std::move(rbf)),
+          tin_(std::move(tin)),
+          erosionDelta_(std::move(erosionDelta)),
+          tinStorage_(tinStorage) {}
+
+    const bake::VectorArena* arena_ = nullptr;
+    noise::NoiseStackEvaluator evaluator_;
+    SparseRBF rbf_;
+    tin::Tin tin_;
+    std::vector<float> erosionDelta_;
+    std::uint8_t tinStorage_ = 0;
+};
+
+}  // namespace riftfall::sgm::runtime
