@@ -1,11 +1,13 @@
-# Errata / decisions: vector-first C++ (P0: M1–M4, M10-prep)
+# Errata / decisions: vector-first C++ (full M1–M10: W0–W18, W7, Fix-R1…R15)
 
 **Статус:** сводный документ errata/decisions/open-questions для владельца, ПВУ и АВУ.
 **База:** `docs/architecture/vector-first-cpp-spec-v2.md` (spec v2.0, коммит `00d273d`) и
 owner decisions Q1–Q4; реализация — `include/riftfall/sgm/**`, тесты — `tests/test_*.cpp`,
-срезы W0–W12 и fix-срезы Fix-R1…R14 на ветке `agent/l1-l3-work` (HEAD `8f13dd4`;
-Fix-R14 — правки в рабочем дереве поверх `8f13dd4`, не закоммичены на момент
-составления этого документа).
+срезы W0–W18 (включая отдельный W7) и fix-срезы Fix-R1…R15 на ветке `agent/l1-l3-work`
+(HEAD `38a6a71`; поверх него в рабочем дереве — только этот doc-sync, не закоммичен на
+момент составления документа; Fix-R6 не существует — его замечания закрыты в P0 Cleanup).
+**Статус реализации:** full M1–M10 implemented (W0–W18, W7, Fix-R1…R15); P0-история
+сохранена в §5.
 
 Документ фиксирует:
 
@@ -13,16 +15,20 @@ Fix-R14 — правки в рабочем дереве поверх `8f13dd4`, 
 2. spec errata — расхождения реализации с spec v2.0;
 3. `[G]`-решения — места, где spec оставляла свободу/неоднозначность и решение принято
    и задокументировано в шапках соответствующих заголовков;
-4. **границу P0-среза vs полный M1–M10** (что явно ВНЕ P0 и запланировано W13+) — §2.1;
+4. **статус реализации вех M1–M10** (что реализовано и где) — §2.1; **новые модули
+   W13–W18** и их ключевые `[G]` — §2.2;
 5. открытые вопросы к владельцу/ПВУ/АВУ;
 6. честный статус тестов и сборки;
-7. таблицу коммитов/срезов.
+7. таблицу коммитов/срезов (P0 + W7 + Fix-R1…R15 + W13–W18).
 
 Все утверждения ниже сверены с шапками кода (`bake.hpp`, `shm_layout.hpp`,
 `chunk_gen.hpp`, `rbf.hpp`, `flow_graph.hpp`, `connect_flow.hpp`, `connect_graph.hpp`,
 `cylinder_voronoi.hpp`, `plate_tectonics.hpp`, `noise_stack_compiler.hpp`,
 `noise_validator.hpp`, `noise_evaluator.hpp`, `curl.hpp`, `gabor.hpp`, `perlin.hpp`,
-`stage.hpp`, `types.hpp`) и с `git log`.
+`stage.hpp`, `types.hpp`, а также `river_network.hpp`, `streamlines.hpp`,
+`erosion/{stream_power,thermal,particle_erosion,sedimentation}.hpp`,
+`tin_adaptive.hpp`, `h1.hpp`, `yaml_subset.hpp`, `map_config_loader.hpp`,
+`plugin_params_adapter.hpp`) и с `git log`.
 
 ---
 
@@ -169,9 +175,11 @@ Fix-R14 — правки в рабочем дереве поверх `8f13dd4`, 
     точный per-vertex `TIN_VERTEX.erosionDelta` добавляется **после** post
     **один раз** (sparse per-vertex exact correction on top of the RBF field);
     W11 хранит оба источника независимо (`EROSION_POINT[]` и
-    `TIN_VERTEX.erosionDelta` не выводятся один из другого). Открытый вопрос
-    q4 spec §7 (выбор ядра/радиуса RBF: Shepard/Гаусс/multiquadric) остаётся за
-    владельцем/ПВУ — см. §2.11.
+    `TIN_VERTEX.erosionDelta` не выводятся один из другого). Ядро/радиус RBF
+    решены `[G]` как Shepard IDW (см. §2.11 и §3 #4; владелец может пересмотреть).
+    Fix-R15 `[Г]` 10 расширяет runtime опциональным `h_tect`:
+    `h_bake = finite_float(hTect(p) + evaluator.evaluate_bake(p))` при non-null
+    `tectonics` (default `nullptr` — прежняя noise-only формула бит-в-бит).
 
 11. **RBF: Shepard IDW `[G]`.** Spec §7 допускает Shepard/Гаусс/мультиквадрику.
     Выбран нормированный inverse-distance weighting:
@@ -183,8 +191,8 @@ Fix-R14 — правки в рабочем дереве поверх `8f13dd4`, 
     Fix-R12 F1 `[G]`: `epsilon` ограничен диапазоном `[1e-150, 1e150]` (чтобы
     `eps^2` и `1/eps^2` были конечными нормальными double; `1e-200`/`1e200`
     отвергаются build); `supportRadius` не возводится в квадрат — допустим любой
-    конечный `>= 0` (0 = без ограничения). Выбор ядра/радиуса остаётся открытым
-    вопросом q4 spec §7 для владельца/ПВУ.
+    конечный `>= 0` (0 = без ограничения). Выбор ядра/радиуса зафиксирован `[G]`
+    (Shepard IDW); см. §3 #4 — владелец может пересмотреть решение.
 
 12. **Stage 0 warp границ — OPEN.** `PlateBoundary.polyline` хранится в
     **unwarped** геометрии site'ов; `warp(p)` применяется только к query
@@ -218,22 +226,24 @@ Fix-R14 — правки в рабочем дереве поверх `8f13dd4`, 
     convergence и вклад `h_tect` считаются независимо для каждой компоненты;
     `|dm|·K_tect` использует MAX по сходящимся компонентам (не сумму).
 
-16. **W12 — full macro result, без chunkCoord/grid.** §7 не определяет
-    разбиение на чанки; `generate()` возвращает полный macro-результат (весь TIN),
-    без изобретённых `chunkCoord`/сетки (streaming/разбиение — M10 remainder).
-    Адаптивная триангуляция по кривизне (M2/M3, `TinRebuilder`) — также
-    remainder: в тестах rebuilder — детерминированный синтетический TIN W8.
+16. **W12 — full macro result, без chunkCoord/grid (M10 transport remainder).**
+    §7 не определяет разбиение на чанки; `generate()` возвращает полный
+    macro-результат (весь TIN), без изобретённых `chunkCoord`/сетки
+    (streaming/разбиение — M10 remainder: chip streaming, `readMacroSlice`, `mmap`,
+    chunk-сетка не реализованы). Адаптивная триангуляция по кривизне (M2/M3)
+    закрыта в W16: `tin/tin_adaptive.hpp` (`buildAdaptiveTin`, centroid split);
+    контракт runtime `TinRebuilder` (W12) для Sparse остаётся.
 
-17. **C1/B1 YAML-адаптер отсутствует (P1, вне P0 → W13+).** `yaml-cpp`/`fkYAML`
-    нет в std-only зависимостях; `parse_params(const YAML::Node&)` в плагинах —
-    честные заглушки, возвращающие ошибку «requires yaml-cpp adapter»; реальный
-    адаптер не пишется в P0. Фикстуры `tests/fixtures/noise/*.yaml`
-    (`base.yaml`, `europa.yaml` и др.) — это **данные/эталон** для будущего
-    C1/B1; тесты их не парсят (только строковые инварианты/drift-чек через
-    `ifstream`), а семантические проверки идут на точных C++-эквивалентах
-    `MapConfig` (AST, с учётом errata) через полный конвейер W4/W5/W6. Когда
-    появится C1/B1 (W13+), адаптер обязан прочитать те же файлы и прогнать те же
-    проверки/эталоны паритета. См. §2.1.
+17. **C1/B1 YAML-адаптер (P0: отсутствует → закрыто W17).** В P0 `yaml-cpp`/`fkYAML`
+    не входили в std-only зависимости; `parse_params(const YAML::Node&)` в плагинах —
+    честные заглушки «requires yaml-cpp adapter», фикстуры `tests/fixtures/noise/*.yaml`
+    были только данными/эталоном (тесты их не парсили как YAML). **Статус W17:**
+    реализован std-only файловый путь `noise/yaml_subset.hpp` →
+    `noise/map_config_loader.hpp` → `noise/plugin_params_adapter.hpp`; фикстуры
+    читаются из файлов, паритет `yaml_hash` проверен в `test_yaml_loader` и
+    `test_full_pipeline`. `parse_params(YAML::Node)` остаются заглушками (yaml-cpp
+    по-прежнему нет); файловый путь идёт через `ParamValue` adapter
+    (`CompileOptions::parse_params` hook). См. §2.1–§2.2.
 
 18. **Широтный допуск `canonicalLat` `[G]`.** `bake.hpp` принимает широту в
     `[-π/2 − kLatEps, +π/2 + kLatEps]` с `kLatEps = 1e-12`: узкий допуск
@@ -243,46 +253,212 @@ Fix-R14 — правки в рабочем дереве поверх `8f13dd4`, 
 
 ---
 
-## 2.1 P0 scope vs full M1–M10 (что ВНЕ P0-среза → W13+)
+## 2.1 Milestones M1–M10: статус реализации
 
-Ниже — явный перечень того, что **НЕ входит** в P0-срез и запланировано на
-следующие волны W13+. P0 закрывает: M1 (AST/компилятор/валидатор/evaluator на
-C++-эквивалентах), M2-prep (синтетический цилиндрический TIN), M3/M4 на **уровне
-FlowGraph** (surface routing + breaching + CONNECTS mixed graph), M10-prep (SHM
-wire + runtime ChunkGen). Перечисленное ниже — remainder, а не дефект P0.
+Статус: **все вехи M1–M10 реализованы** (W0–W18, включая отдельный W7, и
+Fix-R1…R15). Ниже — что именно закрывает каждую веху и где это лежит. Явные
+remainder-ы, не входящие в literal M1–M10, перечислены в конце и в §3.
 
-- **Stage 5 RiverNetwork extraction — ВНЕ P0 (W13+).** Извлечение речной сети
-  (порог `A_crit`, порядки Strahler, полилинии, mixed-маршрут
-  Surface→Ponor→Sub→Spring→Surface) не реализовано. Критерий M3/M4 «речная сеть
-  извлечена» в P0 **НЕ закрыт**: `bakeToArena` (W11) принимает **синтетические**
-  `RiverReachInput` (upstream/downstream FLOW_NODE id, polyline на universal
-  cover, strahler, kind), которые фикстуры/тесты подают вручную; `RIVER_REACH`
-  в SHM пишется как есть.
-- **M5–M9 (Stage 6–10) — ВНЕ P0 (W13+).**
-  - M5 stream power (Stage 6);
-  - M6 thermal erosion (Stage 7);
-  - M7 particle hydraulic (Stage 8);
-  - M8 streamlines + meanders (Stage 9);
-  - M9 sedimentation (Stage 10).
-  В P0 есть только транспорт/хранение результата эрозии: `EROSION_POINT[]`
-  (RBF, W12), `TIN_VERTEX.erosionDelta` (W11 SHM bake) и секции
-  `RIVER_REACH`/`POLYLINE_POINT`; сами физические стадии не считаются.
-- **Adaptive TIN (Stage 2) — ВНЕ P0 (W13+).** Плотность триангуляции
-  пропорционально кривизне `h1_bake` не реализована. P0 использует синтетический
-  цилиндрический TIN (`tin_synthetic.hpp`, W8) и runtime `TinRebuilder` (W12,
-  M2/M3 remainder): в тестах rebuilder — детерминированный синтетический TIN W8.
-- **C1/B1 YAML-адаптер — ВНЕ P0 (W13+).** `yaml-cpp`/`fkYAML` нет в std-only
-  зависимостях. P0 компилирует C++ AST-эквиваленты `MapConfig`; файлы
-  `tests/fixtures/noise/base.yaml`, `europa.yaml` — эталон/данные, тесты их не
-  парсят как YAML (см. §2.17).
-- **gabor/simplex minimal kernels (M1-B smoke) — remainder; решает owner/PVU.**
-  `include/riftfall/sgm/noise/plugins/gabor.hpp` в шапке прямо заявляет «NOT
-  production Gabor model» (минимальное oriented Gabor-like ядро: нет
-  impulse-based Gabor convolution/impulse sampling, surface noise, per-impulse
-  phase/amplitude/width distributions); `simplex.hpp` — «NOT final production
-  simplex» (детерминированный std-only gradient noise). Это осознанные M1-B
-  smoke-ядра с точным `NoisePlugin` ABI; замена на канонические ядра spec v2.0 —
-  W13+. Открытый вопрос: принять текущие ядра для P0 или заменить (см. §3 п.8).
+| Веха | Что реализовано | Где (модули) | Коммиты |
+|---|---|---|---|
+| **M1** | plugins + compiler/validator, fixtures/end-to-end (W7), YAML subset loader из файлов (W17) | `noise/plugins/*.hpp`, `noise/noise_plugin.hpp` (W2–W3); `noise/noise_stack_ast.hpp`, `noise/noise_stack_compiler.hpp` (W4); `noise/noise_validator.hpp` (W5); `noise/noise_evaluator.hpp` (W6); `noise/yaml_subset.hpp`, `noise/map_config_loader.hpp`, `noise/plugin_params_adapter.hpp` (W17) | W2 `479a23e`, W3 `48959de`, W4 `caa4ee9`, W5 `6503690`, W6 `7d09839`, W7 `789fde5`, W17 `7aba6ae` (+ Fix-R1…R4) |
+| **M2** | PlateTectonics Voronoi + `h1 = H1Field = h_tect + noise_stack` + adaptive TIN + noise stack | `plate/cylinder_voronoi.hpp`, `plate/plate_tectonics.hpp` (W10); `pipeline/h1.hpp` (W16); `tin/tin_adaptive.hpp` (W16); noise stack (W2–W6) | W10 `60ff5c4`, W16 `ebd06b6` (+ Fix-R8) |
+| **M3** | TIN/steepest/breaching/accumulate + Stage 5 RiverNetwork extraction | `tin/tin.hpp`, `tin/tin_synthetic.hpp`, `tin/flow_graph.hpp` (W8); `river/river_network.hpp` (W13) | W8 `730e6f8`, W13 `f71604d` |
+| **M4** | CONNECTS flecs flow (Ponor/Spring/Subterranean/Portal), mixed flow graph | `flow/connect_graph.hpp`, `flow/connect_flow.hpp` (W9) | W9 `9ebd82f` (+ Fix-R7) |
+| **M5** | Stream power итеративно (surface + subsurface) | `erosion/stream_power.hpp` (W13) | W13 `f71604d` |
+| **M6** | Thermal erosion на TIN | `erosion/thermal.hpp` (W14) | W14 `8ed770a` |
+| **M7** | Particle hydraulic erosion на TIN (`erosionDelta`) | `erosion/particle_erosion.hpp` (W14) | W14 `8ed770a` |
+| **M8** | Streamlines вдоль русел + меандры | `river/streamlines.hpp` (W15) + additive поля `RiverReach` в `river/river_network.hpp` | W15 `78cb253` |
+| **M9** | Sedimentation + SHM bake + полный pipeline | `erosion/sedimentation.hpp` (W15); `bake/bake.hpp`, `bake/shm_layout.hpp` (W11); `tests/test_full_pipeline.cpp` (W18) | W15 `78cb253`, W11 `b6ea53a`, W18 `5931ac6` |
+| **M10** | RuntimeChunkGen (RBF + h-композиция + hash gate) + optional `h_tect` в runtime | `runtime/rbf.hpp`, `runtime/chunk_gen.hpp` (W12); `tests/test_runtime.cpp`, `tests/test_full_pipeline.cpp` | W12 `ac3b3a9`, W18 `5931ac6`, Fix-R15 `38a6a71` |
+
+Детали по вехам:
+
+- **M1.** `parse_params(const YAML::Node&)` в плагинах остаётся честной заглушкой
+  (yaml-cpp в std-only зависимостях нет). Файловый путь: `yaml_subset::loadYamlFile`
+  → `mapConfigFromParamValue` → `compileMapFile` с `parseBuiltinParams`
+  (`plugin_params_adapter.hpp`, `ParamValue` adapter на `CompileOptions::parse_params`).
+  Фикстуры `tests/fixtures/noise/*.yaml` читаются из файлов; паритет `yaml_hash`
+  (FNV-1a 64, owner Q1) проверен в `test_yaml_loader` и `test_full_pipeline`.
+- **M2.** `pipeline::H1Field`: `evaluateBake(p) = finite_float(hTect(p) +
+  eval.evaluate_bake(p))`, `evaluateRuntime = eval.evaluate_runtime`,
+  `evaluateFull = finite_float(hTect(p) + eval.evaluate_full_stack(p))`,
+  `sampleBake` — double-сумма `h_tect + evaluate_bake` (вход adaptive TIN).
+  `pipeline::PlateNoiseContext` — реальные провайдеры для `MaskContext`,
+  `SpatialMaskProvider`, `OrientationProvider` (без кэша, запрос на лету).
+  `tin::buildAdaptiveTin` — Stage 2: centroid split по кривизне, conforming,
+  budget/depth.
+- **M3/M4.** Stage 5 (`river/river_network.hpp`) извлекает RiverNetwork из
+  `FlowGraph` (включая mixed-маршрут Surface→Ponor→Subterranean→Spring→Surface),
+  Strahler, сегментация на reach, seam-unwrapped полилинии. M4 — W9 mixed builder
+  поверх flecs CONNECTS (Ponor/Spring/Subterranean/Portal) + W8 surface routing.
+- **M5.** `erosion::streamPowerErosion`: итеративное врезание, пишет `baseElevation`
+  TIN и `node.elevation` FlowGraph; опциональный reroute callback после каждых 100
+  завершённых итераций.
+- **M6/M7.** Thermal — literal spec pseudocode (in-place sequential); particle —
+  sediment-aware droplet model с evaporation; `erosionDeltaByVertex` совместим с
+  W11 `AotBake::erosionDeltaByVertex` (delta > 0 = deposition, < 0 = erosion).
+- **M8/M9.** `streamlinesRefine` заполняет additive `RiverReach` поля
+  `channelWidth`/`floodplainWidth`/`meanderAmplitude`; `sedimentation` использует
+  `floodplainWidth` как `d_effect`. SHM bake (W11) + полный сквозной сценарий
+  M1–M10 на реальных фикстурах — `test_full_pipeline.cpp` (W18).
+- **M10.** `RuntimeChunkGen` (W12): hash gate, Sparse/Full TIN, RBF (Shepard IDW),
+  h-композиция, rivers/caves. Fix-R15 `[Г]` 10: `create()` принимает опциональный
+  non-owning `const plate::PlateTectonics* tectonics` (default `nullptr` сохраняет
+  W12 noise-only путь бит-в-бит; non-null → `h_bake = hTect + evaluate_bake`,
+  `has_tectonic_base`). **M10 transport remainder** (не реализовано): chip
+  streaming, `readMacroSlice`, `mmap`, `chunkCoord`/сетка чанков — `generate()`
+  отдаёт полный macro-результат `[Г]`.
+
+Remainder-ы, явно **НЕ** закрытые literal M1–M10 (см. §3): W3-seam периодизация
+`gabor`/`simplex`/`value`/`perlin`/`ridged_simplex`; warp границ полилиний (spec
+§246); B4 vs branching (literal accumulate); gabor/simplex minimal kernels (owner
+accept/replace); `parse_params(YAML::Node)` stubs; M10 transport remainder; full
+stage1 CMake path (не прогонялся).
+
+## 2.2 Новые модули W13–W18
+
+- **W13 (`f71604d`) — M3/M5.**
+  - `include/riftfall/sgm/river/river_network.hpp` — Stage 5 RiverNetwork
+    extraction. `[Г]` 1–6: channel edge iff (`includeSubterranean || kind !=
+    Subterranean`) && `kind(from) != Ocean` && `nodes[from].accumulation > aCrit`
+    (**strict greater-than**); `aCrit` default `32.0` (середина band ~10–100);
+    Strahler на channel subgraph в топологическом порядке (`n into n+1 → n+1`);
+    сегментация на максимальные цепочки (новая reach на source, kind change,
+    Strahler change, любом confluence и любом branching); полилиния seam-unwrap
+    (первая точка canonical `[0, 2π)`, далее кратчайшая дуга, `|dlon| < π`,
+    antipodal = failure); детерминированный порядок reach; валидация (cycle,
+    bad id, non-finite, partition invariant). Mixed-маршруты
+    Surface→Ponor→Sub→Spring→Surface извлекаются как непрерывная сеть (reach на
+    kind-сегмент).
+  - `include/riftfall/sgm/erosion/stream_power.hpp` — M5. `[Г]` 1–5: дефолты
+    (`K_surface=1.0`, `K_subterranean=0.1`, `U=0`, `m=0.5`, `n=1.0`);
+    slope-weights `w(Surface)=1.0`, `w(Subterranean)=0.5`, `S_avg = max(0, S_avg)`
+    (breached uphill не даёт uplift), `A = max(0, node.accumulation)`; Spring —
+    `K_surface + U_sub` (spec literal), Ponor/Confluence/non-Regular —
+    `K_sub/U_sub`; finite-guard до коммита узла (без rollback уже изменённых);
+    reroute callback после каждых 100 завершённых итераций (`((it+1)%100)==0`,
+    не на 0) с перепроверкой node-set контракта; детерминизм по ascending index.
+  - `tests/test_river_stream_power.cpp` — 35 test cases / 1109 assertions.
+- **W14 (`8ed770a`) — M6/M7.**
+  - `include/riftfall/sgm/erosion/thermal.hpp` — M6. `[Г]` 1–7: literal spec
+    pseudocode (in-place sequential по `tin.edges()`, sorted by (u,v); double
+    арифметика, запись float); `criticalTan/rate >= 0` (`rate > 1` допустим, не
+    клампится), `iters >= 0`; zero-length edge (`len <= 1e-9`) skip; mass
+    conservation (±move*0.5); non-finite guard mid-run без rollback; faces/edges/
+    neighbors не меняются.
+  - `include/riftfall/sgm/erosion/particle_erosion.hpp` — M7. `[Г]` 1–8: SplitMix64
+    per-particle streams, spawn uniform by face INDEX (не area-weighted), barycentric
+    uniform in triangle; sediment-aware droplet: erosion при `capacity > sediment`
+    (`erode = min(K_e*(capacity - sediment), maxDeltaPerStep)`), deposition excess
+    при `sediment > capacity`; `capacity = capacityFactor * water * speed * slope`;
+    evaporation `water *= (1 - evaporation)` после каждого шага (даёт downstream
+    deposition); in-place sequential live heights (double, commit once);
+    `erosionDeltaByVertex[i] = final - initial` (delta > 0 = deposition, < 0 =
+    erosion) — совместим с W11 `erosionDeltaByVertex`; `sparseIndices`
+    (`|delta| > sparseThreshold`); сумма дельт не обязана быть 0 (sediment
+    per-particle не консервируется по TIN); finite guards.
+  - `tests/test_thermal_particle_erosion.cpp` — 27 test cases / 2953 assertions.
+- **W15 (`78cb253`) — M8/M9.**
+  - `include/riftfall/sgm/river/streamlines.hpp` — M8. `[Г]` 1–9:
+    `W = widthScale * sqrt(A)`; `floodplainWidth = floodplainFactor * W`
+    (`floodplainFactor` валидируется в `[2, 3]`, default 2.5);
+    `amp = meanderBaseAmplitude * A^(-1/2)`; A = `max(flow.upstream.accumulation,
+    flow.downstream.accumulation)` или fallback `max(1, strahler)`, clamp `A >= 1e-6`;
+    lateral gradient-descent refinement в коридоре `±0.5*W` без изменения числа
+    точек; meander phase детерминирован от `(seed, reach)`; output normalization
+    seam-continuous (первая lon canonical, re-unwrap, antipodal = failure); атомарность
+    (все reach считаются до commit); повторный вызов не идемпотентен (in-place).
+  - `include/riftfall/sgm/erosion/sedimentation.hpp` — M9. `[Г]` 1–7:
+    `d_effect = (useReachFloodplain && reach.floodplainWidth > 0) ?
+    reach.floodplainWidth : influenceDistance`; seam-aware проекция на
+    полилинии, strict `dist < bestDist` (tie по порядку); базовая высота русла —
+    TIN `locateFace`+`interpolateHeight`, fallback nearest vertex;
+    `target = base + baseGradient*dist`;
+    `ratio = clamp(1 - dist/d, 0, 1)`;
+    `weight = clamp(strength * ratio^distanceFalloff, 0, 1)`; lerp
+    `new = old + (target - old)*weight`; lowland alluvium без отдельной mountain
+    mask; меняется только `baseElevation`, атомарный commit, детерминизм.
+  - additive `RiverReach` поля (`channelWidth`, `floodplainWidth`,
+    `meanderAmplitude`; trailing с дефолтом 0) в `river/river_network.hpp`.
+  - `tests/test_streamlines_sedimentation.cpp` — 8 test cases / 3258 assertions.
+- **W16 (`ebd06b6`) — M2.**
+  - `include/riftfall/sgm/pipeline/h1.hpp` — `PlateNoiseContext` (multiple inheritance
+    `MaskContext`/`SpatialMaskProvider`/`OrientationProvider`, const, non-owning
+    `PlateTectonics*`): `plateIdAt` (warp-aware), `plateMotionHashAt`,
+    `chunkCoordHashAt` (quantized lon/lat chunk indices; `chunkSizeRad <= 0` →
+    hash 0), `fieldHashAt = 0`, `regionIdAt = plateIdAt`; `plateTypeAt` по
+    `options.plateTypeMidElev` или середине `[baseElevMin, baseElevMax]`
+    (`"oceanic"`/`"continental"`); `distanceToBoundary` case-insensitive
+    `""|"any"|"convergent"|"divergent"|"transform"` от `warpPoint(p)`, unknown/no
+    match → `+inf`; `distanceToCoast` = nearest boundary proxy; `biomeAt = ""`,
+    `fieldValueAt = 0`; `orientationAt`: `from_plates|connects_land|plate_motion`
+    → `atan2(motionY, motionX)`, `boundary|plate_boundary` → normal ближайшей
+    компоненты, `default` → 0.0, иначе NaN (плагин берёт fallback). `H1Field` —
+    `evaluateBake/Runtime/Full/sampleBake`; `stack.post` здесь не применяется
+    (один раз на финале, W12 convention).
+  - `include/riftfall/sgm/tin/tin_adaptive.hpp` — Stage 2 `buildAdaptiveTin`. `[Г]`
+    1–8: базовая сетка идентична `buildSyntheticCylinderTin`; centroid split
+    (seam-aware centroid, `h_m` vs mean stored float вершин), split iff
+    `err > curvatureThreshold` (strict); conforming (только внутренние рёбра,
+    нет hanging nodes); `maxVertices == 0` = без лимита, ниже base — failure;
+    `maxDepth` ограничивает глубину; детерминированный порядок граней/вершин;
+    failure modes (empty callback, bands, threshold, budget, non-finite height,
+    `Tin::build` failure).
+  - `tests/test_adaptive_tin_h1.cpp` — 25 test cases / 466 assertions.
+- **W17 (`7aba6ae`) — M1 literal.**
+  - `include/riftfall/sgm/noise/yaml_subset.hpp` — детерминированный std-only
+    YAML subset парсер → `ParamValue` AST. `[Г]`: поддерживаемое подмножество
+    (block mappings/sequences, однострочные flow collections, скаляры
+    null/bool/int/hex/float/strings, комментарии, CRLF/BOM, опциональный `---`);
+    неподдерживаемое — hard error с номером строки (табы в отступе, anchors/aliases,
+    tags, block scalars `|`/`>`, duplicate keys, inconsistent indentation,
+    unclosed flow/quotes, неизвестные escape, overflow); uint64 хранится как
+    double (точно до 2^53, фикстурные `0x100/0x200/0xCAFE` exact); maps —
+    `std::map` (sorted), sequences — source order; парсинг без locale.
+  - `include/riftfall/sgm/noise/map_config_loader.hpp` — `ParamValue` → W4
+    `MapConfig` AST + `compileMapFile`. `[Г]`: wrapper-форма (`noise_stack:`) и
+    top-level форма; `version` default 2, `stage` default `bake`, `seed_mask`
+    defaults (`op` default xor, `salt` 0), `params_mode`/`params_mode_replace`
+    (конфликт = failure), composite mask shorthand (`all`/`any`/`not`/`blend`) и
+    `children`/`masks`, `post` ops (прочие ключи копируются verbatim в
+    `PostOpSpec.params`); strict unknown-key rejection с `<source>: <path>:
+    <message>`; `extends` резолвится относительно parent каталога (без угадывания
+    имён фикстур), циклы ловит W4; `compileMapFile` ставит `parseBuiltinParams` по
+    умолчанию, caller hook/resolver имеет приоритет.
+  - `include/riftfall/sgm/noise/plugin_params_adapter.hpp` — `parseBuiltinParams`:
+    `ParamValue` map → `GaborParams`/`SimplexParams`/`ValueParams`/`PerlinParams`/
+    `RidgedSimplexParams`/`CurlParams`; policy `[Г]`: raw обязан быть map (пустой
+    map = дефолты структуры), unknown keys/wrong types/non-finite — failure,
+    `octaves` integral в int range, `gabor.orientation` только `source`/`fallback`,
+    unknown plugin id — failure. `parse_params(YAML::Node)` не трогались (заглушки).
+  - `tests/test_yaml_loader.cpp` — 48 test cases / 1569 assertions.
+- **W18 (`5931ac6`) + Fix-R15 (`38a6a71`) — M9/M10 full pipeline + runtime.**
+  - `tests/test_full_pipeline.cpp` — сквозной M1–M10 сценарий на реальных
+    фикстурах (`europa` extends `base`): YAML → compile → validate → tectonics +
+    curl warp + h1 → adaptive TIN → CONNECTS flow → stream power → thermal →
+    particle → post-erosion flow + river → streamlines → sedimentation → bake
+    Sparse/Full → runtime Sparse/Full + gate + determinism; `[Г1]`–`[Г10]`.
+    `[Г1]` `generator_seed` меняет и геометрию плит (`PlateTectonics` сеется
+    `generatorSeed`); §9.2 «same structure» проверяется на уровне YAML/плана
+    (`yaml_hash`, layer ids/stages/plugins, `map_id`), не на геометрии плит.
+    `[Г9]` sparse/eroded-Tin bake convention: `erosionDeltaByVertex` для sparse
+    исключений `S` = `tinFinal.baseElevation[id] - adaptiveBase[id]` (суммарное
+    отклонение), поэтому `record.elevation == rebuilt.baseElevation +
+    record.erosionDelta` (eroded-Tin), а runtime всё равно добавляет `delta`
+    один раз после `apply_stack_post`.
+  - `include/riftfall/sgm/runtime/chunk_gen.hpp` — W18 `[Г]` 4: Sparse overlay
+    принимает **обе** конвенции `elevation`: delta-only (`rec.elevation ≈
+    rebuilt.baseElevation`) ИЛИ eroded-Tin (`rec.elevation ≈ rebuilt.baseElevation
+    + rec.erosionDelta`); точный `erosionDelta` добавляется **один раз** после
+    `apply_stack_post`. Fix-R15 `[Г]` 10: опциональный non-owning
+    `const plate::PlateTectonics* tectonics` в `create()`; при non-null
+    `h = apply_stack_post(hTect + evaluate_bake + RBF(EROSION_POINT) +
+    evaluate_runtime) + sparseDelta`, `h_bake = finite_float(hTect +
+    evaluate_bake)`, `has_tectonic_base = true`; при `nullptr` — прежняя W12
+    noise-only формула бит-в-бит.
+  - `tests/test_runtime.cpp` — обновлён (44 test cases / 9894 assertions);
+    `tests/test_full_pipeline.cpp` — 16 test cases / 53509 assertions.
 
 ---
 
@@ -290,14 +466,28 @@ wire + runtime ChunkGen). Перечисленное ниже — remainder, а 
 
 | # | Вопрос | Кому | Текущее состояние |
 |---|---|---|---|
-| 1 | B4 vs Stage 4 literal `accumulate`: квалифицировать B4 (functional routing, out-degree <= 1) или делить массу при ветвлении | owner / PVU | OPEN; W9 сохраняет буквальный accumulate, тесты наблюдают 9/8 и 11/8 для ветвления |
-| 2 | Хранение границ под warp: `polyline` unwarped + warp только query vs искривление границ `warp(p)` при записи/SHM (§246/§248) | owner / PVU / W11-W12 | OPEN (см. §2.12) |
-| 3 | W3-seam для `gabor`, `simplex`, `value`, `perlin`, `ridged_simplex`: периодизация по lon как у curl | PVU / W3-follow-up | OPEN; разрыв на seam остаётся |
-| 4 | C1/B1 YAML-адаптер (`yaml-cpp` в зависимостях, `parse_params` + `YAML::Node`) | owner / PVU | P1, вне P0 → W13+; заглушки и фикстуры-эталон готовы |
-| 5 | M10 chunk streaming/grid и M2/M3 адаптивная триангуляция (`TinRebuilder`) | PVU | remainder W13+; W12 отдаёт полный macro-результат, адаптивный TIN использует синтетику |
-| 6 | CMake/MSVC offline build M1-D2 (offline CMake-путь на MSVC) | PVU / AVU | CLOSED (Fix-R13): MSVC 19.42.34436 (VS 2022 Community, NMake Makefiles, `-DRIFTFALL_BUILD_STAGE1=OFF -DRIFTFALL_BUILD_NOISE_OFFLINE=ON -DRIFTFALL_DEPS_DIR=E:/Sessions/service_sim_topology/deps`) — 12/12 suite собраны, flecs auto-detected (`flow_connects`, `bake_shm`, `runtime`); `ctest` 12/12 PASS. Full stage1 CMake path (contracts/FetchContent) не проверялся — вне P0/M1-D2 offline |
-| 7 | Подтвердить объём M3/M4: принять FlowGraph-level (surface routing + breaching + CONNECTS mixed graph + синтетические rivers в SHM) как закрытие M3/M4 в P0 или требовать Stage 5 RiverNetwork extraction (`A_crit`, Strahler, полилинии, mixed Surface→Ponor→Sub→Spring→Surface) уже в P0 | owner / PVU | OPEN; P0-код считает M3/M4 закрытым на FlowGraph-level, Stage 5 запланирован W13+ (см. §2.1) |
-| 8 | gabor/simplex минимальные ядра M1-B (шапки: «NOT production Gabor model» / «NOT final production simplex»): принять для P0 или заменить каноническими ядрами spec v2.0 | owner / PVU | OPEN; текущие ядра — M1-B smoke-путь с точным `NoisePlugin` ABI, замена W13+ (см. §2.1) |
+| 1 | Spec §11.1: `flow_direction` для CONNECTS `SUBTERRANEAN`/`PORTAL` — выводить из высот и фиксировать или задавать явно | owner | CLOSED (owner Q3): если `direction == 0`, выводится из высот TIN (выше→ниже, tie = меньший vertex id) и пиннится в `ConnectFlow.direction`; явно заданное wins; `setFlowDirection(e, 0)` снимает пин |
+| 2 | Spec §11.2: поведение понора при перестройке flow routing после врезания (переклассификация Ponor↔Regular) | owner / PVU | CLOSED `[Г]` W13: автоматической скрытой переклассификации нет; `streamPowerErosion` вызывает опциональный `reroute` callback после каждых 100 завершённых итераций (rebuild через W9 mixed builder пересчитывает Ponor/Spring по текущим surface out-edges), решение о переклассификации — за caller |
+| 3 | Spec §11.3: порог `A_crit` (эмпирический, зависимость от масштаба) | owner / PVU | CLOSED `[Г]` W13: `RiverExtractOptions.aCrit` default `32.0` (середина band ~10–100); канал при `accumulation > aCrit` (**strict**); масштабная зависимость остаётся параметром вызывающего |
+| 4 | Spec §11.4: ядро RBF для `delta` (Shepard / гаусс / multiquadric) и радиус влияния | owner / PVU | CLOSED `[Г]` W11/W12 + Fix-R12: нормированный Shepard IDW `w = 1/(d²+eps²)`, `epsilon` guard `[1e-150, 1e150]` (Fix-R12), `supportRadius` 0 = без ограничения; владелец может пересмотреть, но текущее `[Г]` зафиксировано |
+| 5 | Spec §11.5: TIN в SHM vs аналитика (хранить только дельты, TIN восстанавливать) | owner | CLOSED (owner Q4): Sparse по умолчанию хранит только exception-вершины (`erosionDelta != 0` или `kind != Regular`), `TIN_FACE` пуст, `tin_storage = 0`, runtime пересобирает через `TinRebuilder`; Full — полный TIN; оба режима пишут `tin_vertex_total` |
+| 6 | Spec §11.6: кэш `OrientationProvider` в `CompiledPlan` vs запрос на лету | PVU | CLOSED `[Г]` W16: без кэша в `CompiledPlan`; `pipeline::PlateNoiseContext` — stateless const провайдер (запрос на лету к `PlateTectonics`), детерминированный; при `nullptr` — `FallbackOrientationProvider` (NaN → fallback плагина) |
+| 7 | B4 vs Stage 4 literal `accumulate`: квалифицировать B4 (functional routing, out-degree <= 1) или делить массу при ветвлении | owner / PVU | OPEN; W8/W9 accumulate не менялся, тесты наблюдают 9/8 и 11/8 для ветвления; W13 RiverNetwork обрабатывает ветвления консервативно (каждая ветвь — новая reach) |
+| 8 | Хранение границ под warp: `polyline` unwarped + warp только query vs искривление границ `warp(p)` при записи/SHM (spec §246/§248) | owner / PVU | OPEN (см. §2.12) |
+| 9 | W3-seam для `gabor`, `simplex`, `value`, `perlin`, `ridged_simplex`: периодизация по lon как у curl | PVU / W3-follow-up | OPEN; `curl` периодичен (Fix-R4, цилиндрическое вложение), остальные используют `lon * frequency` — разрыв на seam `lon = 0/2π` остаётся |
+| 10 | gabor/simplex минимальные ядра M1-B (шапки: «NOT production Gabor model» / «NOT final production simplex»): принять или заменить каноническими ядрами spec v2.0 | owner / PVU | OPEN; текущие ядра — M1-B smoke-путь с точным `NoisePlugin` ABI |
+| 11 | Подтвердить объём M3/M4: FlowGraph-level vs Stage 5 RiverNetwork extraction | owner / PVU | CLOSED W13: Stage 5 RiverNetwork extraction реализован (`A_crit`, Strahler, сегментация, mixed Surface→Ponor→Sub→Spring→Surface); M3/M4 приняты закрытыми |
+| 12 | `generator_seed` меняет и геометрию плит: §9.2 «same structure» проверено только на уровне YAML/плана | architect / owner | OPEN `[Г1]` W18: `PlateTectonics` сеется `generatorSeed`; §9.2 structure same проверяется на уровне YAML/плана (`yaml_hash`, layer ids/stages/plugins, `map_id`), не на геометрии плит |
+| 13 | `map_id` как дополнительный gate в runtime (§7 называет только `yaml_hash` + `generator_seed`) | PVU / AVU | `[Г]` W12: `RuntimeChunkGen::create()` дополнительно требует `arena.map_id == plan.map_id`; gate §7 расширен осознанно (защита идентичности плана/арены) |
+| 14 | Sparse overlay: две конвенции `elevation` в SHM (delta-only vs eroded-Tin) | owner / PVU | `[Г]` W18/Fix-R15: runtime принимает обе — delta-only (`rec.elevation ≈ rebuilt.baseElevation`) и eroded-Tin (`rec.elevation ≈ base + rec.erosionDelta`, т.к. W13–W15 мутируют TIN in-place); точный `erosionDelta` добавляется ОДИН раз после `apply_stack_post` |
+| 15 | B7 знаменатель при Sparse TIN | AVU | CLOSED `[Г]`: знаменатель — `tin_vertex_total` (число вершин исходного TIN); строго `nonzero * 10 < tinVertexTotal`, оба режима, без Full-исключения |
+| 16 | B1 literal после breaching | AVU | CLOSED `[Г]`: B1 проверяется на уровне маршрута (`allNonOceanRouted`), B2 — `allReachOcean`; `Tin::steepestDescent` остаётся чистым; W9 классифицирует Ponor как sink только без surface-ребра и с >= 1 Subterranean-исходом |
+| 17 | h-формула с тектоникой в runtime | owner / PVU | CLOSED Fix-R15 `[Г]` 10: опциональный non-owning `const PlateTectonics*` в `RuntimeChunkGen::create()` (default `nullptr` — W12 noise-only путь бит-в-бит); non-null — `h_bake = hTect + evaluate_bake`, `has_tectonic_base` |
+| 18 | M10 transport remainder: chip streaming, `readMacroSlice`, `mmap`, `chunkCoord`/сетка чанков | PVU | OPEN/remainder: `generate()` возвращает полный macro-результат; streaming/разбиение не реализованы |
+| 19 | C1/B1 YAML-адаптер (`yaml-cpp`, `parse_params(YAML::Node)`) | owner / PVU | CLOSED W17: std-only `yaml_subset` + `map_config_loader` + `plugin_params_adapter` (файлы фикстур читаются, паритет `yaml_hash`); `parse_params(YAML::Node)` заглушки остаются |
+| 20 | Adaptive TIN (Stage 2) и runtime `TinRebuilder` | PVU | CLOSED W16: `tin/tin_adaptive.hpp` (`buildAdaptiveTin`, centroid split), `pipeline/h1.hpp`; контракт `TinRebuilder` (W12) остаётся для sparse runtime |
+| 21 | CMake/MSVC offline build M1-D2 | PVU / AVU | CLOSED: MSVC 19.42.34436 offline configure+build (STAGE1=OFF, NOISE_OFFLINE=ON), `ctest` 18/18 Passed (прогон lead после Fix-R15); full stage1 CMake path не проверялся |
+| 22 | Full stage1 CMake path (contracts/FetchContent) | PVU / AVU | OPEN / not run: проверен только offline путь; stage1 CMake path не прогонялся |
 
 ---
 
@@ -306,9 +496,10 @@ wire + runtime ChunkGen). Перечисленное ниже — remainder, а 
 - **WSL Debian, g++ 14.2.0**, флаги
   `-std=c++20 -O1 -Wall -Wextra -Wpedantic -Werror -I include -I <doctest>`
   (flecs — амальгама `flecs.c`/`flecs.h` для flecs-сьютов `flow_connects`,
-  `bake_shm`, `runtime`). После cleanup-батча и Fix-R12/Fix-R13 все 12 сьютов
-  PASS; счётчик `bake_shm` обновлён прогоном Fix-R14 (новая проверка
-  FLOW_NODE↔TIN alignment):
+  `bake_shm`, `runtime`, `river_stream_power`, `full_pipeline` — auto-detected
+  по `#include "flecs.h"` в CMake offline-пути). После cleanup-батча,
+  Fix-R12/Fix-R13, волн W13–W18 и Fix-R14/R15 все **18 сьютов PASS**; счётчики
+  подтверждены lead/Audit/exec по фактическому выводу (WSL g++ 14.2.0):
 
   | Сьют | test cases | assertions |
   |---|---|---|
@@ -323,53 +514,50 @@ wire + runtime ChunkGen). Перечисленное ниже — remainder, а 
   | `test_plate_voronoi` | 45 | 34486 |
   | `test_flow_connects` | 31 | 4262 |
   | `test_bake_shm` | 39 | 4653 |
-  | `test_runtime` | 38 | 7208 |
+  | `test_runtime` | 44 | 9894 |
+  | `test_river_stream_power` | 35 | 1109 |
+  | `test_thermal_particle_erosion` | 27 | 2953 |
+  | `test_streamlines_sedimentation` | 8 | 3258 |
+  | `test_adaptive_tin_h1` | 25 | 466 |
+  | `test_yaml_loader` | 48 | 1569 |
+  | `test_full_pipeline` | 16 | 53509 |
 
-  Счётчики 12 сьютов сверены по фактическому выводу (WSL g++ 14.2.0 и MSVC
-  19.42.34436 offline CMake build — числа совпадают). Прирост относительно
-  W12-базы: `noise_stack_fixtures` 18/808 → 19/939
-  (control-тест изоляции `new_ice_detail`, count/drift-инварианты, README),
-  `tin_flow` 38/3920 → 39/3941 (тест TIN-Ponor с нормальным surface-next),
-  `plate_voronoi` 45/33407 → 45/34486 (oracle kb ∈ [-2,2], m ∈ [-5,5], N=13/16/20/24),
-  `bake_shm` 37/4601 → 38/4623 (тест широтного допуска ±1e-12) → 39/4653 (Fix-R14:
-  test case FLOW_NODE/TIN alignment: size/id/pos/elevation mismatch + seam-wrap ok),
-  `runtime` 33/6018 → 38/7208 (W12 runtime ChunkGen suite).
-  `noise_evaluator` 62/857 — счётчики без изменений после rename `near` → `approxEq`.
-  Fix-R14 точечно перепроверен на WSL g++ 14.2.0 (-O1 -Wall -Wextra -Wpedantic
-  -Werror): `test_bake_shm` 39/4653 PASS, `test_runtime` 38/7208 PASS,
-  `test_flow_connects` 31/4262 PASS; `bake.hpp` компилируется standalone TU без
-  flecs (`-I include`, без `flecs.o`).
+  Прирост к P0-базе: `runtime` 38/7208 → 44/9894 (W18 sparse-overlay тесты +
+  Fix-R15 `h_tect` тесты); новые сьюты W13–W18 — `river_stream_power` 35/1109,
+  `thermal_particle_erosion` 27/2953, `streamlines_sedimentation` 8/3258,
+  `adaptive_tin_h1` 25/466, `yaml_loader` 48/1569, `full_pipeline` 16/53509.
+  Счётчики 18 сьютов совпадают с MSVC offline CMake build (см. ниже).
 
-- **MSVC:** rename идентификаторов `near`/`far` в тестах (`test_noise_evaluator.cpp`,
-  `test_noise_stack_fixtures.cpp`, `test_runtime.cpp`: `near` → `approxEq`;
-  `test_plate_voronoi.cpp`: локальная `far` → `farPoint`) выполнен в
-  cleanup-батче (R11), чтобы макросы `near`/`far` из `windows.h` (через
-  flecs/doctest/win headers) не ломали компиляцию. Подтверждено реальным
-  прогоном Fix-R13 (см. M1-D2 ниже): все 12 сьютов компилируются и проходят
-  под MSVC 19.42.34436; в наших заголовках/тестах предупреждений нет (C4244
-  `double`→`float` в `test_noise_evaluator.cpp` закрыт явными
-  `static_cast<float>`; остаётся только third-party `flecs.h` C4127, не
-  трогался).
-- **CMake/MSVC offline build M1-D2 (Fix-R13):** offline CMake configure+build
-  выполнен под MSVC 19.42.34436 (VS 2022 Community, NMake Makefiles,
+- **ASan/UBSan:** P0-подмножество (W0–W12) проверялось ранее (`aud-dept-p0`);
+  для новых волн W13–W18 ASan/UBSan **не запускался** — проверка только WSL
+  g++ 14.2.0 `-O1 -Wall -Wextra -Wpedantic -Werror` (+ flecs.o для flecs-сьютов).
+  ASan/UBSan для W13–W18 не заявляется.
+
+- **MSVC / CMake offline build:** offline CMake configure+build выполнен под
+  MSVC 19.42.34436 (VS 2022 Community, NMake Makefiles,
   `-DRIFTFALL_BUILD_STAGE1=OFF -DRIFTFALL_BUILD_NOISE_OFFLINE=ON
   -DRIFTFALL_DEPS_DIR=E:/Sessions/service_sim_topology/deps`, build dir
-  `Q:\Temp\riftfall-build-offline`, source — UNC
-  `\\workstation\e\...\Riftfall-SGM-clone`): 12/12 suite собраны, flecs
-  auto-detected (`flow_connects`, `bake_shm`, `runtime`), сборка exit 0;
-  `ctest --output-on-failure` — 12/12 Passed, exit 0 (счётчики — таблица выше).
-  В рамках Fix-R13 закрыт MSVC-специфичный дефект `fixtureRoot()` в
-  `tests/test_noise_stack_fixtures.cpp`: MSVC отдаёт UNC `__FILE__` с одним
-  ведущим `\` (`\workstation\e\...`), и `std::filesystem` трактует его как
-  root-relative; добавлена восстановленная UNC-форма кандидата (`\\workstation\e\...`)
-  с проверкой обоих вариантов (ветка только для строки, начинающейся с ровно
-  одного `\`, POSIX не затрагивается). Full stage1 CMake path
-  (contracts/FetchContent) не проверялся — вне P0/M1-D2 offline.
+  `Q:\Temp\riftfall-build-offline`): **18/18 сьютов** собраны, flecs
+  auto-detected (`flow_connects`, `bake_shm`, `runtime`, `river_stream_power`,
+  `full_pipeline`), сборка exit 0; `ctest --output-on-failure` — **18/18 Passed**
+  (прогон lead после Fix-R15; счётчики — таблица выше). Ранее в Fix-R13 было
+  12/12 (P0-база), затем добавлены W13–W18 (6 новых сьютов) и Fix-R14/R15.
+  MSVC-фиксы сохранены: rename `near`/`far` в тестах (`near` → `approxEq`,
+  `far` → `farPoint`, cleanup R11), явные `static_cast<float>` для C4244 в
+  `test_noise_evaluator.cpp`, восстановленная UNC-форма `fixtureRoot()` для
+  UNC `__FILE__` с одним ведущим `\` (`test_noise_stack_fixtures.cpp`); в наших
+  заголовках/тестах предупреждений нет (остаётся только third-party `flecs.h`
+  C4127, не трогался). **Full stage1 CMake path (contracts/FetchContent) не
+  проверялся** — вне offline пути.
+
 - **Header standalone:** заголовки `bake/bake.hpp`, `bake/shm_layout.hpp`,
-  `tin/flow_graph.hpp`, `runtime/chunk_gen.hpp` — header-only/std-only;
-  компилируются отдельным TU без flecs-включений (проверено в данной чистке:
-  `include` без `-Iflecs_distr` и без flecs.o; повторно подтверждено после
-  Fix-R14 для `bake/bake.hpp`).
+  `tin/flow_graph.hpp`, `tin/tin_adaptive.hpp`, `runtime/chunk_gen.hpp`,
+  `pipeline/h1.hpp`, `river/{river_network,streamlines}.hpp`,
+  `erosion/{stream_power,thermal,particle_erosion,sedimentation}.hpp`,
+  `noise/{yaml_subset,map_config_loader,plugin_params_adapter}.hpp` —
+  header-only/std-only; компилируются отдельным TU (W13–W18 сьюты flecs-free,
+  кроме явно flecs-сьютов; `bake/bake.hpp` проверен standalone без flecs).
+
 - **Cleanup-батч (non-blocking findings R6/R9/R10/R11):** без изменения
   production-поведения закрыты — R11 LOW широтный допуск (документирован `[G]` +
   тест), R9 P3-1/P3-4 cwd-robust `fixtureRoot` + custom `main(argv)` + опечатка
@@ -381,10 +569,10 @@ wire + runtime ChunkGen). Перечисленное ниже — remainder, а 
 
 ---
 
-## 5. Срезы/коммиты P0 (ветка `agent/l1-l3-work`)
+## 5. Срезы/коммиты (ветка `agent/l1-l3-work`: P0 + W7 + Fix-R1…R15 + W13–W18)
 
-Актуальные хеши из `git log --oneline` (HEAD `8f13dd4`; Fix-R14 — правки в
-рабочем дереве поверх `8f13dd4`, не закоммичены):
+Актуальные хеши из `git log --oneline` (HEAD `38a6a71`; поверх него в рабочем
+дереве — только Doc Sync, этот документ, не закоммичен):
 
 | Срез | Коммит | Содержание |
 |---|---|---|
@@ -410,16 +598,27 @@ wire + runtime ChunkGen). Перечисленное ниже — remainder, а 
 | W11 | `b6ea53a` | `feat(bake): W11 SHM bake 4.3 - SoA VectorArena, canonical LE wire, NOISE_STACK_HASH gate` |
 | W12 | `ac3b3a9` | `feat(runtime): W12 runtime ChunkGen - hash gate, sparse/full TIN, RBF + h composition, rivers/caves` |
 | P0 Cleanup | `6ba8377` | `docs/test: P0 cleanup - close R6/R9/R10/R11 non-blocking findings + spec-errata doc`; non-blocking findings R6 (F1/F4), R9 (P3-1..P3-4), R10 (O1/O2), R11 (LOW lat tol, near/far rename), этот документ; **без изменения production-поведения** (комментарии/доки/тесты + rename) |
-| Fix-R12 | `50d2249` | `fix(runtime): close Rev R12 findings - RBF eps guard, TinRebuilder validation, cached metadata (P0 Fix-R12)`; **меняет production/runtime-поведение** (RBF eps guard, TinRebuilder validation, cached metadata) |
+| Fix-R12 | `50d2249` | `fix(runtime): close Rev R12 findings - RBF eps guard, TinRebuilder validation, cached metadata (P0 Fix-R12)`; **меняет production/runtime-поведение** |
 | Fix-R13 | `8f13dd4` | `test/docs: Fix-R13 - MSVC UNC __FILE__ fixtureRoot, C4244 casts, errata M1-D2 (ctest 12/12)` |
-| Fix-R14 | рабочее дерево поверх `8f13dd4` (не закоммичен) | закрытие findings aud-dept-p0: errata F1–F3 (P0 scope vs M1–M10 в §2.1, gabor/simplex remainder, HEAD/commit sync), F4 FLOW_NODE↔TIN alignment (`bake/bake.hpp` `[G]` 6 + `detail::kFlowNodePosTol=1e-9`/`kFlowNodeElevTol=1e-4f`, тесты в `test_bake_shm`), stale comment `connect_graph.hpp`; **меняет production-hardening** (bake проверяет alignment), для согласованных входов формат/результат не меняются |
+| Fix-R14 | `6f48304` | `fix(bake/docs): close audit findings F1-F4 - errata P0 scope vs M1-M10, alignment guard (Fix-R14)`; errata F1–F3 + F4 FLOW_NODE↔TIN alignment (`bake/bake.hpp` `[G]` 6, `detail::kFlowNodePosTol=1e-9`/`kFlowNodeElevTol=1e-4f`, тесты `test_bake_shm`), stale comment `connect_graph.hpp`; hardening `bakeToArena` (alignment) |
+| W13 | `f71604d` | `feat(erosion): W13 Stage 5 RiverNetwork extraction + M5 Stream Power`; `river/river_network.hpp`, `erosion/stream_power.hpp`, `test_river_stream_power` |
+| W14 | `8ed770a` | `feat(erosion): W14 M6 thermal erosion + M7 particle hydraulic erosion on TIN`; `erosion/thermal.hpp`, `erosion/particle_erosion.hpp`, `test_thermal_particle_erosion` |
+| W15 | `78cb253` | `feat(erosion): W15 M8 streamlines/meanders + M9 sedimentation`; `river/streamlines.hpp`, `erosion/sedimentation.hpp`, additive поля `RiverReach`, `test_streamlines_sedimentation` |
+| W16 | `ebd06b6` | `feat(tin/pipeline): W16 Stage 2 adaptive TIN + M2 h1 = h_tect + noise stack integration`; `pipeline/h1.hpp`, `tin/tin_adaptive.hpp`, `test_adaptive_tin_h1` |
+| W17 | `7aba6ae` | `feat(yaml): W17 C1 YAML subset loader + MapConfig loader + builtin params adapter (M1 literal)`; `noise/{yaml_subset,map_config_loader,plugin_params_adapter}.hpp`, `test_yaml_loader` |
+| W18 | `5931ac6` | `test(pipeline): W18 full M1-M10 integration suite + sparse overlay eroded-Tin convention`; `test_full_pipeline`, `chunk_gen.hpp` sparse overlay, `test_runtime` +103 строки |
+| Fix-R15 | `38a6a71` | `fix(runtime): optional tectonic base (h_tect) in RuntimeChunkGen - close W18 open [G10] (Fix-R15)`; `chunk_gen.hpp` optional `tectonics`, `test_full_pipeline`/`test_runtime` обновлены |
+| Doc Sync | рабочее дерево поверх `38a6a71` (не закоммичен) | этот документ: полный синк errata под M1–M10 (статусы вех, новые модули W13–W18, counts 18 suites, MSVC 18/18, open questions, таблица коммитов); код/тесты/CMake/spec v2.0 не менялись |
 
 Примечания к таблице:
 
 - Отдельного коммита `Fix-R6` в истории нет: R6-замечания были non-blocking
-  (косметика/документация) и закрыты в P0 Cleanup (`6ba8377`) вместе с R9–R11.
-- Таблица упорядочена по логическим срезам W0–W12 + Fix-R1…R14; фактический
-  линейный `git log --oneline` (новые сверху) на HEAD `8f13dd4`: Fix-R13
+  (косметика/документация) и закрыты в P0 Cleanup (`6ba8377`) вместе с R9–R11;
+  коммитов `Fix-R9`/`Fix-R10`/`Fix-R11` также нет.
+- Таблица упорядочена по логическим срезам W0–W18 + Fix-R1…R15; фактический
+  линейный `git log --oneline` (новые сверху) на HEAD `38a6a71`: Fix-R15
+  (`38a6a71`), W18 (`5931ac6`), W17 (`7aba6ae`), W16 (`ebd06b6`), W15
+  (`78cb253`), W14 (`8ed770a`), W13 (`f71604d`), Fix-R14 (`6f48304`), Fix-R13
   (`8f13dd4`), Fix-R12 (`50d2249`), P0 Cleanup (`6ba8377`), W12 (`ac3b3a9`),
   W11 (`b6ea53a`), Fix-R8 (`557eb0e`), W7 (`789fde5`), Fix-R7 (`0240baf`),
   W10 (`60ff5c4`), W9 (`9ebd82f`), Fix-R5 (`41d9510`), Fix-R4 (`cb8ece2`),
@@ -427,12 +626,15 @@ wire + runtime ChunkGen). Перечисленное ниже — remainder, а 
   W5 (`6503690`), Fix-R1 (`ae417a5`), W4 (`caa4ee9`), W3 (`48959de`),
   W2 (`479a23e`), W1 (`45ac56c`), W0 (`6bb8970`), spec v2.0 (`00d273d`).
   До `00d273d` есть до-P0 история (в таблицу не входит).
+- W7 (`789fde5`) — отдельный коммит, в линейной истории стоит между Fix-R8 и
+  Fix-R7.
 - P0 Cleanup (`6ba8377`) не меняет production-поведение; Fix-R12 (`50d2249`)
-  меняет runtime-поведение; Fix-R13 (`8f13dd4`) — тесты/доки MSVC; Fix-R14 —
-  hardening `bakeToArena` (alignment) + доки/тесты.
-- Устаревшие формулировки «рабочее дерево» для Cleanup сняты: cleanup и
-  Fix-R12/R13 — реальные коммиты; в рабочем дереве поверх HEAD только Fix-R14
-  (in-place, без commit по регламенту Fix-R14).
+  меняет runtime-поведение; Fix-R13 (`8f13dd4`) — тесты/доки MSVC; Fix-R14
+  (`6f48304`) — hardening `bakeToArena` (alignment) + доки/тесты; W13–W18
+  добавляют новые модули M3–M10; Fix-R15 (`38a6a71`) добавляет optional
+  `tectonics` в runtime (default `nullptr` сохраняет W12 путь).
+- В рабочем дереве поверх HEAD `38a6a71` на момент составления — только Doc Sync
+  (этот файл, in-place, без коммита).
 
 ---
 
@@ -443,9 +645,34 @@ wire + runtime ChunkGen). Перечисленное ниже — remainder, а 
   = 1e-9 rad seam-aware, `kFlowNodeElevTol` = 1e-4f).
 - `include/riftfall/sgm/bake/shm_layout.hpp` — `[G]` 1–10 (wire `RFVSGMA2`, поля
   Q2, `tin_vertex_total`, `map_id`).
-- `include/riftfall/sgm/runtime/chunk_gen.hpp` — `[G]` 1–9 (gate, Q4 rebuild,
-  h-композиция, rivers/caves, полный macro-result).
+- `include/riftfall/sgm/runtime/chunk_gen.hpp` — `[G]` 1–10 (gate, Q4 rebuild,
+  h-композиция, rivers/caves, полный macro-result; `[G]` 4 — две конвенции
+  elevation sparse overlay, `[G]` 10 — optional `tectonics`/`h_tect`, Fix-R15).
 - `include/riftfall/sgm/runtime/rbf.hpp` — `[G]` 1–6 (Shepard IDW).
+- `include/riftfall/sgm/river/river_network.hpp` — `[G]` 1–7 (Stage 5: strict
+  `accumulation > aCrit`, Strahler, сегментация, seam-unwrapped полилинии,
+  детерминированный порядок, валидация, additive поля `RiverReach`).
+- `include/riftfall/sgm/river/streamlines.hpp` — `[G]` 1–9 (`W ~ A^0.5`,
+  floodplain `~2-3 W`, `amp ~ A^(-1/2)`, gradient refinement, meander phase,
+  normalization, atomicity, non-idempotent in-place).
+- `include/riftfall/sgm/erosion/stream_power.hpp` — `[G]` 1–5 (weights
+  Surface 1.0 / Sub 0.5, clamp `S_avg >= 0`, Spring `K_surf + U_sub`, reroute
+  cadence каждые 100 итераций, детерминизм).
+- `include/riftfall/sgm/erosion/thermal.hpp` — `[G]` 1–7 (literal pseudocode,
+  in-place sequential, mass conservation, non-finite guard).
+- `include/riftfall/sgm/erosion/particle_erosion.hpp` — `[G]` 1–8 (SplitMix64,
+  sediment-aware droplet, evaporation, `erosionDeltaByVertex`, sparse helpers).
+- `include/riftfall/sgm/erosion/sedimentation.hpp` — `[G]` 1–7 (d_effect,
+  nearest-channel, target/baseGradient/falloff, lowland alluvium, atomic commit).
+- `include/riftfall/sgm/tin/tin_adaptive.hpp` — `[G]` 1–8 (Stage 2: centroid
+  split по кривизне, conforming, budget/depth, детерминизм, failure modes).
+- `include/riftfall/sgm/pipeline/h1.hpp` — `PlateNoiseContext` и `H1Field`:
+  маски/ориентация/`h1 = h_tect + noise_stack`, `sampleBake` double, `h_tect`
+  policy, stateless OrientationProvider (без кэша).
+- `include/riftfall/sgm/noise/yaml_subset.hpp`,
+  `noise/map_config_loader.hpp`, `noise/plugin_params_adapter.hpp` — W17:
+  std-only YAML subset границы, строгий парсинг MapConfig, `ParamValue` adapter
+  для builtin plugins (W17; `parse_params(YAML::Node)` заглушки остаются).
 - `include/riftfall/sgm/tin/flow_graph.hpp` — `[G]` 1–9 (surface routing,
   breaching, Ponor exclusion, B1 tension, B4 helper).
 - `include/riftfall/sgm/flow/connect_flow.hpp`, `flow/connect_graph.hpp` — `[G]`
