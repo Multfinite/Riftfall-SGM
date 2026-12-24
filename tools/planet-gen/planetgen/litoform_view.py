@@ -18,11 +18,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import math
 from pathlib import Path
 
 from .isobands import build_bands
 from .litoform_maps import LITOFORM_TYPES
+
+_LOG = logging.getLogger(__name__)
 
 PANEL_W = 600
 PANEL_H = 300
@@ -31,6 +34,7 @@ TITLE_H = 22
 LEGEND_H = 22
 HEADER_H = 64
 ARROW_PX_PER_DEG = 30.0
+GEOM_COLLECTION_MAX_DEPTH = 8
 
 
 # Межплитные границы и фаулты, которые в vector-native ядре существуют только
@@ -257,15 +261,27 @@ def _polygons_path(polygons, w, h, smooth=True):
 def _vector_geometry_paths(geoms, color):
     """Vector-first (V4): GeoJSON-геометрия из state -> SVG элементы панели.
 
-    Polygon/MultiPolygon -> заливка path; Point/MultiPoint -> кружки.
-    Координаты уже в lon/lat; проекция та же, что у растровых контуров.
+    Polygon/MultiPolygon -> заливка path; Point/MultiPoint -> кружки;
+    LineString/MultiLineString -> линии; GeometryCollection -> рекурсивное
+    раскрытие вложенных геометрий. Координаты уже в lon/lat; проекция та же,
+    что у растровых контуров.
+
+    D2 vector-only remainder: прочие неподдерживаемые типы геометрий не имеют
+    растрового фолбэка и пропускаются, но не молча — тип фиксируется warning
+    в лог (панель при этом остаётся честно пустой, если записей иного типа нет).
     """
     out = []
-    for geom in geoms or []:
+    unsupported = set()
+
+    def emit(geom, depth):
         if not isinstance(geom, dict):
-            continue
+            return
         gtype = geom.get("type")
         coords = geom.get("coordinates")
+        if gtype == "GeometryCollection" and depth < GEOM_COLLECTION_MAX_DEPTH:
+            for child in geom.get("geometries") or []:
+                emit(child, depth + 1)
+            return
         if gtype in ("Polygon", "MultiPolygon") and coords:
             polys = coords if gtype == "MultiPolygon" else [coords]
             d = _polygons_path(polys, PANEL_W, PANEL_H, smooth=False)
@@ -297,6 +313,14 @@ def _vector_geometry_paths(geoms, color):
                 out.append(f'<path d="{d}" fill="none" stroke="{color}" '
                            f'stroke-width="1.6" stroke-linecap="round" '
                            f'stroke-linejoin="round" opacity="0.92"/>')
+        else:
+            unsupported.add(str(gtype))
+
+    for geom in geoms or []:
+        emit(geom, 0)
+    if unsupported:
+        _LOG.warning("litoform_view: unsupported geometry types skipped (vector-only): %s",
+                     ", ".join(sorted(unsupported)))
     return out
 
 
@@ -352,7 +376,11 @@ def render_svg(state, out_path, *, title="Карты планеты", dt_my=1.0)
                 if lito and isinstance(geom, dict):
                     vectors_by_name.setdefault(lito, []).append(geom)
     except Exception:
-        vectors_by_name = {}
+        # Не сбрасываем уже прочитанные записи: частичные векторные данные
+        # полезны для диагностики, а причина ошибки не теряется молча.
+        _LOG.warning("litoform_view: failed reading vector layers "
+                     "(lithosphere.vector_features / lithosphere.plate_outlines); "
+                     "retaining partially loaded vector features", exc_info=True)
 
     elevation = _to_ny_nx(_grid(state, ("static", "elevation_m")), ny, nx)
     age_s = _to_ny_nx(_grid(state, ("static", "lithosphere.crust_age_s")), ny, nx)
@@ -397,6 +425,9 @@ def render_svg(state, out_path, *, title="Карты планеты", dt_my=1.0)
         color = _hsl(sum(ord(ch) for ch in name))
         vec_geoms = vectors_by_name.get(name)
         paths = _vector_geometry_paths(vec_geoms, color) if vec_geoms else []
+        # D2 vector-only: общие empty-сообщения намеренны. Per-type диагностика
+        # из derive_litoform_masks зависела от растровых масок и намеренно не
+        # восстанавливается в векторном пути.
         arc_only = name in MOTION_ARC_LITOFORMS
         if arc_only:
             empty = None if paths else "нет векторной дуги движения"
@@ -458,7 +489,10 @@ def render_svg(state, out_path, *, title="Карты планеты", dt_my=1.0)
     path.write_text(svg, encoding="utf-8", newline="\n")
     return {
         "out": str(path), "panels": len(panels),
-        "litoforms_with_data": sorted(k for k, v in vectors_by_name.items() if v),
+        # Считаем только типы из каталога панелей: вспомогательные/внешние
+        # слои (например PlateOutline) не должны превышать число панелей.
+        "litoforms_with_data": sorted(k for k, v in vectors_by_name.items()
+                                      if v and k in LITOFORM_TYPES),
         "arrows": len(arrows), "bytes": path.stat().st_size,
     }
 
