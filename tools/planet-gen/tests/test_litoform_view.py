@@ -1,5 +1,6 @@
 """SVG-просмотрщик карт: маски litoforms, стрелки скоростей плит, автономность."""
 import json
+import logging
 import math
 import sys
 import tempfile
@@ -7,7 +8,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from planetgen.litoform_view import plate_motion, render_svg
+from planetgen.litoform_view import LITOFORM_TYPES, _vector_geometry_paths, plate_motion, render_svg
 
 
 def _state(ny=6, nx=12):
@@ -80,6 +81,124 @@ def test_svg_standalone_with_arrows_and_panels():
     print("svg ok")
 
 
+def test_litoforms_with_data_filters_non_catalog_layers():
+    # PlateOutline / внешние helper-слои есть в vectors_by_name, но не в LITOFORM_TYPES
+    # и не должны раздувать счётчик панелей.
+    assert "PlateOutline" not in LITOFORM_TYPES
+    state = _state()
+    static = state["layers"]["static"]
+    static["lithosphere.vector_features"] = {"kind": "table", "units": "1", "data": [
+        {"recordId": "v1", "properties": {"litoform": "Volcano"},
+         "geometry": {"type": "Point", "coordinates": [10.0, 10.0]}},
+        {"recordId": "h1", "properties": {"litoform": "PlateOutline"},
+         "geometry": {"type": "LineString", "coordinates": [[0, 0], [10, 0], [10, 10]]}},
+        {"recordId": "h2", "properties": {"litoform": "HelperLayer"},
+         "geometry": {"type": "Point", "coordinates": [1.0, 1.0]}},
+    ]}
+    static["lithosphere.plate_outlines"] = {"kind": "table", "units": "1", "data": [
+        {"recordId": "p1", "properties": {"litoform": "PlateOutline"},
+         "geometry": {"type": "LineString", "coordinates": [[-10, -10], [0, -10]]}},
+    ]}
+    with tempfile.TemporaryDirectory() as td:
+        out = Path(td) / "maps.svg"
+        report = render_svg(state, out, title="filter")
+        svg = out.read_text(encoding="utf-8")
+    assert report["litoforms_with_data"] == ["Volcano"]
+    assert "PlateOutline" not in report["litoforms_with_data"]
+    assert "HelperLayer" not in report["litoforms_with_data"]
+    assert report["panels"] >= 29
+    # Рендер панели Volcano не затронут; PlateOutline не создаёт отдельной панели каталога.
+    assert "Volcano" in svg
+    print("litoforms_with_data filter ok")
+
+
+def test_geometry_collection_recursive_and_unsupported_warning():
+    geoms = [
+        {"type": "GeometryCollection", "geometries": [
+            {"type": "Point", "coordinates": [10.0, 20.0]},
+            {"type": "GeometryCollection", "geometries": [
+                {"type": "LineString", "coordinates": [[0.0, 0.0], [5.0, 5.0]]},
+                {"type": "MadeUpType", "coordinates": [1, 2]},
+            ]},
+        ]},
+    ]
+    logger = logging.getLogger("planetgen.litoform_view")
+    records = []
+    handler = logging.Handler()
+    handler.emit = lambda record: records.append(record)
+    handler.setLevel(logging.WARNING)
+    logger.addHandler(handler)
+    old_level = logger.level
+    logger.setLevel(logging.WARNING)
+    try:
+        out = _vector_geometry_paths(geoms, "#123456")
+    finally:
+        logger.removeHandler(handler)
+        logger.setLevel(old_level)
+    # Поддерживаемые примитивы раскрыты.
+    assert any("<circle" in s for s in out)
+    assert any("<path" in s and 'fill="none"' in s for s in out)
+    # Неподдерживаемый тип не роняет рендер и логируется warning.
+    warnings = [r for r in records if r.levelno >= logging.WARNING]
+    assert warnings, "ожидался warning для неподдерживаемого типа"
+    assert any("MadeUpType" in r.getMessage() for r in warnings)
+    print("geometry collection ok")
+
+
+class _BrokenAfterFirst:
+    """Итератор, который отдаёт одну валидную запись и затем падает."""
+
+    def __iter__(self):
+        yield {"recordId": "ok1", "properties": {"litoform": "Volcano"},
+               "geometry": {"type": "Point", "coordinates": [10.0, 10.0]}}
+        raise RuntimeError("boom in vector_features data")
+
+
+def test_partial_read_keeps_loaded_vectors_and_warns():
+    state = _state()
+    static = state["layers"]["static"]
+    # Первый источник (vector_features) частично читается, затем ломается.
+    static["lithosphere.vector_features"] = {"kind": "table", "units": "1", "data": _BrokenAfterFirst()}
+    # Второй источник должен быть прочитан несмотря на ошибку в первом.
+    static["lithosphere.plate_outlines"] = {"kind": "table", "units": "1", "data": [
+        {"recordId": "p2", "properties": {"litoform": "PlateOutline"},
+         "geometry": {"type": "LineString", "coordinates": [[-10, -10], [0, -10]]}},
+    ]}
+
+    logger = logging.getLogger("planetgen.litoform_view")
+    records = []
+    handler = logging.Handler()
+    handler.emit = lambda record: records.append(record)
+    handler.setLevel(logging.WARNING)
+    logger.addHandler(handler)
+    old_level = logger.level
+    logger.setLevel(logging.WARNING)
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "maps.svg"
+            report = render_svg(state, out, title="partial")
+            svg = out.read_text(encoding="utf-8")
+    finally:
+        logger.removeHandler(handler)
+        logger.setLevel(old_level)
+
+    # Частичный результат сохранён: Volcano из первого источника попал в отчёт.
+    assert "Volcano" in report["litoforms_with_data"]
+    # PlateOutline (внешний слой) не в счётчике, но и не должен ломать рендер.
+    assert "PlateOutline" not in report["litoforms_with_data"]
+    assert report["panels"] >= 29
+    assert svg.startswith("<svg")
+    warnings = [r for r in records if r.levelno >= logging.WARNING]
+    assert warnings
+    assert any("retaining partially loaded vector features" in r.getMessage() for r in warnings)
+    # exc_info должен быть зафиксирован (не молча).
+    assert any(r.exc_info for r in warnings)
+    print("partial read ok")
+
+
 if __name__ == "__main__":
     test_plate_motion_one_million_years()
     test_svg_standalone_with_arrows_and_panels()
+    test_litoforms_with_data_filters_non_catalog_layers()
+    test_geometry_collection_recursive_and_unsupported_warning()
+    test_partial_read_keeps_loaded_vectors_and_warns()

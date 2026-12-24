@@ -144,6 +144,80 @@ def test_trace_typed_boundaries_two_plates():
     assert "ContinentalRift" in res2, res2.keys()
 
 
+def test_typed_lines_full_geometry_multipart_geojson_and_midpoint():
+    calls = []
+
+    def classify(p, q, lon, lat):
+        calls.append((p, q, round(lon, 6), round(lat, 6)))
+        return "SubductionZone" if {p, q} == {0, 1} else None
+
+    # 5+ точек: полная геометрия не обрезается до 2 координат.
+    arc5 = [(0.0, 0.0), (10.0, 0.0), (20.0, 0.0), (30.0, 0.0), (40.0, 0.0)]
+    res = vf.typed_lines_from_shared_edges([(0, 1, arc5)], classify)
+    assert "SubductionZone" in res
+    geom = res["SubductionZone"]
+    assert geom["type"] == "LineString"
+    assert geom["coordinates"] == [[0.0, 0.0], [10.0, 0.0], [20.0, 0.0], [30.0, 0.0], [40.0, 0.0]]
+    # representative point = length-weighted midpoint всей полилинии (середина 20,0)
+    assert calls[-1][2:] == (20.0, 0.0)
+
+    # GeoJSON LineString тоже парсится.
+    calls.clear()
+    res_ls = vf.typed_lines_from_shared_edges(
+        [(0, 1, {"type": "LineString", "coordinates": arc5})], classify)
+    assert res_ls["SubductionZone"]["coordinates"] == geom["coordinates"]
+    assert calls[-1][2:] == (20.0, 0.0)
+
+    # MultiLineString / multi-part: выбирается midpoint самой длинной части.
+    # Короткая часть около lon=100 (длина 1 градус), длинная часть около lon=0..40.
+    calls.clear()
+    short = [[100.0, 0.0], [101.0, 0.0]]
+    longp = [[0.0, 0.0], [10.0, 0.0], [20.0, 0.0], [30.0, 0.0], [40.0, 0.0]]
+    res_ml = vf.typed_lines_from_shared_edges(
+        [(0, 1, {"type": "MultiLineString", "coordinates": [short, longp]})], classify)
+    assert calls[-1][2:] == (20.0, 0.0), calls
+    out = res_ml["SubductionZone"]
+    assert out["type"] == "MultiLineString"
+    # обе части присутствуют, геометрия не обрезана
+    assert len(out["coordinates"]) == 2
+    assert out["coordinates"][0] == short
+    assert out["coordinates"][1] == longp
+
+    # Seam/multi-part через список частей (не GeoJSON-обёртка) тоже поддерживается.
+    calls.clear()
+    res_parts = vf.typed_lines_from_shared_edges([(0, 1, [short, longp])], classify)
+    assert calls[-1][2:] == (20.0, 0.0)
+    assert res_parts["SubductionZone"]["coordinates"] == [short, longp]
+
+    # Контракт planar 2-точечное ребро: midpoint как раньше (середина отрезка).
+    calls.clear()
+    res2 = vf.typed_lines_from_shared_edges([(0, 1, [(10.0, 0.0), (30.0, 0.0)])], classify)
+    assert calls[-1][2:] == (20.0, 0.0)
+    assert res2["SubductionZone"]["type"] == "LineString"
+    assert res2["SubductionZone"]["coordinates"] == [[10.0, 0.0], [30.0, 0.0]]
+
+    # Wrap-aware / seam: дуга пересекает антимеридиан; _shared_edge_parts режет
+    # её на части по шву, representative-точка берётся по самой длинной части
+    # (length-weighted midpoint), classify получает эту точку.
+    calls.clear()
+    seam_arc = [(170.0, 0.0), (178.0, 0.0), (-174.0, 0.0), (-170.0, 0.0)]
+    res_seam = vf.typed_lines_from_shared_edges([(0, 1, seam_arc)], classify)
+    # После split: [[170,0],[178,0]] (len 8, longest) и [[-174,0],[-170,0]] (len 4).
+    # Midpoint самой длинной части = 174.0.
+    assert calls[-1][2:] == (174.0, 0.0), calls
+    seam_geom = res_seam["SubductionZone"]
+    assert seam_geom["type"] in ("LineString", "MultiLineString")
+    seam_pts = (seam_geom["coordinates"] if seam_geom["type"] == "LineString"
+                else [p for part in seam_geom["coordinates"] for p in part])
+    # Все исходные точки сохранены (разрез по шву может добавить вершины, но не теряет).
+    assert len(seam_pts) >= 4
+    lons = {round(float(p[0]), 3) for p in seam_pts}
+    for lon in (170.0, 178.0, -174.0, -170.0):
+        assert lon in lons
+
+    print("typed_lines multipart/midpoint ok")
+
+
 if __name__ == "__main__":
     test_outline_records_mapxy_to_lonlat()
     test_vector_records_points_and_polygons()
@@ -153,4 +227,5 @@ if __name__ == "__main__":
     test_records_from_state_and_l1_export()
     test_line_centerline_coordinates_global()
     test_trace_typed_boundaries_two_plates()
+    test_typed_lines_full_geometry_multipart_geojson_and_midpoint()
     print("vector_features ok")

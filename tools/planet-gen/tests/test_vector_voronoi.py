@@ -11,6 +11,7 @@ from planetgen.vector_voronoi import (
     split_arc_antimeridian, wrap_dlon,
     canonical_shared_edges, stitch_seam_parts, chain_arc_segments,
     spherical_shared_arc, canonical_pair, seam_points_match,
+    _count_seam_links,
     a3_topology_remainder,
     assemble_polar_caps, assemble_junction_cells, divergent_euler_arcs,
     SOURCE_PLANAR, SOURCE_SPHERICAL,
@@ -610,6 +611,37 @@ def test_build_vector_coverage_basic():
     print("build_vector_coverage ok")
 
 
+def test_count_seam_links_directed_cycle_and_closure():
+    # Цикл из двух частей: два НАПРАВЛЕННЫХ шовных перехода на разных широтах.
+    # part 0: ... -> (180, 10)   (восточный конец)
+    # part 1: (-180, 10) -> ... -> (180, -20)  (западное начало у той же физ. точки)
+    # part 0: (-180, -20) -> ... (западное начало, физ. совпадение с концом part 1)
+    # Итого: 0->1 на lat=10 и 1->0 на lat=-20 => 2 стыка, не 1.
+    part0 = [(-180.0, -20.0), (-170.0, -10.0), (170.0, 0.0), (180.0, 10.0)]
+    part1 = [(-180.0, 10.0), (-170.0, 5.0), (170.0, -10.0), (180.0, -20.0)]
+    assert _count_seam_links([part0, part1]) == 2
+
+    # Дедуп по НАПРАВЛЕННОЙ паре (xi,yi): та же пара не удваивается.
+    # (цикл выше уже доказывает, что canonical_pair не схлопывает 0->1 и 1->0.)
+    assert _count_seam_links([part0, part1]) == 2
+
+    # Одиночный шовный стык / дубль одного перехода остаётся 1.
+    one_way = [
+        [(170.0, 0.0), (180.0, 10.0)],
+        [(-180.0, 10.0), (-170.0, 5.0)],
+    ]
+    assert _count_seam_links(one_way) == 1
+
+    # Замыкание одной части (xi==yi) — не межчастевой шов.
+    closed = [[(180.0, 5.0), (170.0, 5.0), (-180.0, 5.0)]]
+    assert _count_seam_links(closed) == 0
+
+    # Две части, но стык только внутри одной (вторая не на шве) -> 0.
+    assert _count_seam_links([closed[0], [(0.0, 0.0), (1.0, 1.0)]]) == 0
+
+    print("seam directed links ok")
+
+
 if __name__ == "__main__":
     test_closer_signed_sign()
     test_two_sites_shared_bisector_edge()
@@ -640,5 +672,6 @@ if __name__ == "__main__":
     test_power_weights_from_sphere_scale()
     test_vector_voronoi_weights_change_cells()
     test_build_vector_coverage_basic()
+    test_count_seam_links_directed_cycle_and_closure()
     print("vector_voronoi ok")
 

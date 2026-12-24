@@ -98,7 +98,7 @@ _REGISTRY: tuple[tuple[str, str, str, str], ...] = (
     # из lithosphere.fault_id (коммит 19e08b5), чтобы spread features в
     # state_export.build_geology_scaffold не затирал каноническое поле
     # lithosphere.fault_id с cache="derived-regenerable" и
-    # derivedFrom="lithosphere.vector_features" (state_export.py:1148-1151).
+    # derivedFrom="lithosphere.vector_features" (state_export.py:1160-1163).
     # recordId = feat:fault_id — идентичность векторной записи Fault привязана к
     # каноническому fault-полю state: litoform "Fault" target =
     # ("static", "lithosphere.fault_id") (litoform_maps.py:71), и общий

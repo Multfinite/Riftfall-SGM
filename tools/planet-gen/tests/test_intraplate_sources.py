@@ -436,6 +436,46 @@ def test_registry_b4_scope_and_spec_consistency():
     assert "lithosphere.subduction_line" in etl.OUT_OF_B4_SCOPE
 
 
+def test_fault_mask_record_identity_intentional_link():
+    """Аудит #4: fault_mask (ETL-вход) намеренно мапится на recordId feat:fault_id.
+
+    fieldId = lithosphere.fault_mask — маска offline ETL (переименована из
+    lithosphere.fault_id, коммит 19e08b5), чтобы spread features в
+    state_export.build_geology_scaffold не затирал каноническое поле
+    lithosphere.fault_id (cache=derived-regenerable,
+    derivedFrom=lithosphere.vector_features, state_export.py:1160-1163).
+    recordId = feat:fault_id — идентичность Fault-записи привязана к каноническому
+    fault-полю (litoform Fault target = lithosphere.fault_id, dedup vector_features).
+    Это НЕ смена id и НЕ feat:fault_mask.
+    """
+    srcs = etl.INTRAPLATE_SOURCES
+    by_field = {s["fieldId"]: s for s in srcs}
+    assert "lithosphere.fault_mask" in by_field
+    fm = by_field["lithosphere.fault_mask"]
+    assert fm["fieldId"] == "lithosphere.fault_mask"
+    assert fm["recordId"] == "feat:fault_id"
+    assert fm["recordId"] != "feat:fault_mask"
+    assert fm["litoform"] == "Fault"
+    assert fm["mode"] == "line"
+    assert fm["source"] == "features"
+
+    # Явное отсутствие ошибочного recordId и сохранение уникальности (17).
+    rids = [s["recordId"] for s in srcs]
+    assert "feat:fault_mask" not in rids
+    assert len(rids) == 17
+    assert len(set(rids)) == 17
+
+    # Каноническое fault_id остаётся derived-regenerable из vector_features
+    # (state_export.py), а не затирается маской.
+    se_path = Path(__file__).resolve().parents[1] / "planetgen" / "state_export.py"
+    se_src = se_path.read_text(encoding="utf-8")
+    assert "derived-regenerable" in se_src
+    assert "lithosphere.vector_features" in se_src
+    assert "lithosphere.fault_id" in se_src
+    # Явная связка: fault_id выводится из vector_features как derived-regenerable.
+    assert "fault_id" in se_src and "derivedFrom" in se_src
+
+
 # ───────────────────────────── чистота / зона ─────────────────────────────
 
 def test_module_is_pure_offline_no_io_no_forbidden_imports():
@@ -499,5 +539,6 @@ if __name__ == "__main__":
     test_b4b_motion_arc_names_skipped_euler_engine()
     test_b4b_isolated_cells_and_empty_honest_skip()
     test_registry_b4_scope_and_spec_consistency()
+    test_fault_mask_record_identity_intentional_link()
     test_module_is_pure_offline_no_io_no_forbidden_imports()
     print("intraplate_sources ok")
