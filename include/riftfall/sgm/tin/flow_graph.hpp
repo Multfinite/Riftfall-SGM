@@ -83,6 +83,11 @@
 //
 // 8. connect_id reserved for W9 subterranean edges (CONNECTS entity id); it
 //    is 0 for every surface edge in W8. FlowEdge::breached is a W8 marker.
+//    FlowEdge::medium_type (additive W9 field, SHM FLOW_EDGE.medium_type):
+//    0 = surface (W8 surface edges keep the default 0), 1 = subterranean
+//    (CONNECTS SUBTERRANEAN), 2 = portal (CONNECTS PORTAL). W8 surface-only
+//    builder never sets it explicitly (default 0); the W9 mixed builder in
+//    flow/connect_flow.hpp fills it. This header stays std-only (no flecs).
 //
 // 9. B2 / B4 helpers: reachableToOcean(), allReachOcean(),
 //    allNonOceanRouted(), oceanHasNoOutgoing(); accumulation uses float and
@@ -123,6 +128,7 @@ struct FlowEdge {
     float slope = 0.0f;
     std::uint64_t connect_id = 0;  // W9 (Subterranean/CONNECTS); 0 in W8
     bool breached = false;         // W8: edge added/reoriented by breaching
+    std::uint8_t medium_type = 0;  // W9 (SHM FLOW_EDGE): 0=surface, 1=subterranean, 2=portal
 };
 
 class FlowGraph {
