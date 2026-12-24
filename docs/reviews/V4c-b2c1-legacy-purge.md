@@ -25,7 +25,7 @@
 - Оставлена только `vector_writers.write_vector_pipeline_artifacts(maps, vector_result=climate["vector"], seed=..., rng=...)`.
 - Отчёт заполняется из результата writer: `currentsLines`, `climatePolygons`, `windField`, `temperatureField`.
 - `climate`, `climatePipeline`, `fill_orbit_ice_report`, `climateEngine`/`climateVector` отчёты сохранены.
-- Best-effort overlays сохранён через `write_overlays` (extra=[]) + fallback build_manifest.
+- overlays.json владелец — vector writer (`write_vector_overlays`, полный манифест из векторных слоёв); дублирующий rewrite через `write_overlays`/`build_manifest` убран (V4c-b2c1-F1).
 
 ### export_only()
 - Удалены legacy currents_lines/overlays перезапись карт и seed-step export-флаги.
@@ -56,14 +56,16 @@
 - `planetgen/vector_regions/vector_writers.py`, `vector_pipeline.py`, `vector_cli.py`, `vector_export.py`: финальный путь.
 - `planetgen/state_export.py`, `field_export.py`, `field_viewer.py`, `native_kernels.py`: финальный export.
 
-## P2 dead-module ��������� (���४��஢��� V4c-b2c1-F1 / flint R1)
+## P2 dead-module registry (V4c-b2c1-F1 / flint R1)
 
-**�� "zero external importer" �� ��६ �������.** ���ਠ� flint V4c-b2c1-R1 ������ ���४�� ������:
-- `planetgen/climate/regions.py` - **retained shared**: ����������� `planetgen/climate/polygons.py:316` (���४�� ������ ���� climate polygons/engine).
-- `planetgen/climate/terrain_flow.py` - **retained shared**: ����������� `planetgen/climate/wind.py:302,425,631,846` (���४�� ������ wind/flow).
-- `planetgen/climate/point.py` - **retained shared/test-utility**: ����������� `tests/test_climate_polygons.py:101`.
+**Реестр не «zero external importer».** flint V4c-b2c1-R1 выявил, что перечисленные
+модули имеют внешние импортеры и не являются кандидатами на удаление:
+- `planetgen/climate/regions.py` - **retained shared**: импортируется `planetgen/climate/polygons.py:316` (потребность climate polygons/engine).
+- `planetgen/climate/terrain_flow.py` - **retained shared**: импортируется `planetgen/climate/wind.py:302,425,631,846` (wind/flow).
+- `planetgen/climate/point.py` - **retained shared/test-utility**: импортируется `tests/test_climate_polygons.py:101`.
 
-��襭��: **�� 㤠����**. �� �� legacy-������� �� 㤠�����, � ���� ���४�� ����� ������/��⨫��. Zero-importer dead-module sweep �� �⮩ ��१�� �ᥥ� (�� 㤠��емых legacy reference ������ ��᫥ P1 �� ��⠫���; 䨧���/���� ᮤ��� � keep-list).
+Итого: **zero-importer sweep** исчерпан после P1 (нет очевидных deletable legacy reference
+модулей); физика и retained shared/test-модули оставлены по keep-list.
 
 ## Команды и RC
 - `python tests/test_cli_vector_engine.py` → OK (RC 0).
@@ -122,3 +124,30 @@ Verdict: **доработать** (fail).
 | Константы LOOP_CELL_DEG/LOOP_MIN_STEPS/LOOP_TOL_DEG и хелперы `_wrap_lon`/`_approx_dist_deg` из currents_lines.py не перенесены | grep по всему tools/planet-gen: нигде не используются | Удаление без потери поведения; не мигрировать. |
 | Утверждение отчёта "P2 dead-module кандидаты (zero external importer)" неточное | `regions.py` импортируется polygons.py:316, `terrain_flow.py` — climate/wind.py:302,425,631,846, `point.py` — tests/test_climate_polygons.py:101 | модули корректно оставлены, но claim неверна | Уточнить текст отчёта. |
 | Нет регрессионного теста, ловящего потерю слоёв в `maps/overlays.json` после CLI generate | тесты мокают `write_overlays`; реальный overlays.json проверялся только вручную | добавить smoke-тест: run CLI generate -> assert overlays.json layer ids == [hillshade, coast, meridians, parallels, temperature.annual, precipitation.annual, wind.stems, wind.heads, currents.lines] | добавить/поправить тест в fix. |
+
+## V4c-b2c1-R1R review (фикс F1 ce58d03)
+
+Предыдущая секция «V4c-b2c1-R1 review» сохранена как история (fail до F1).
+
+Verdict: **принято** (pass).
+
+Строка вердикта: `V4c-b2c1 legacy purge + F1 ACCEPTED (vector-only artifacts; shared physics/regions/terrain_flow/point retained; real vector sea-ice S1 remains).`
+
+### Blockers
+
+(none)
+
+### Minors — закрыты
+1. `cli.py`: неиспользуемый `climate_layers_list` удалён (grep: 0 вхождений).
+2. `tools/planet-gen/planetgen/climate/polygons.py`: `node_grid`/`_sample_points` восстановлены — аннотации (`field2d: np.ndarray`, `lat_pts: np.ndarray`, `lon_pts: np.ndarray`, `-> np.ndarray`; `node_grid(field2d: np.ndarray) -> list[list[float]]`) и docstring; логика без изменений.
+3. `tools/planet-gen/planetgen/vector_regions/vector_writers.py`: хелперы currents восстановлены — `_round_coord(value: float | int) -> float`, `validate_seed_step_deg(value: object) -> float`, `_kind_counts(features: list[dict]) -> dict[str, int]`, `currents_layer_entry(collection: dict, *, file: str = CURRENTS_FILE, digest: str | None = None) -> dict` (+ docstring); логика/константы без изменений.
+4. `LOOP_CELL_DEG`/`LOOP_MIN_STEPS`/`LOOP_TOL_DEG`, `_wrap_lon`, `_approx_dist_deg` не перенесены — grep по tools/planet-gen: нигде не используются (принадлежат удалённому grid-streamline интегратору).
+5. P2 registry исправлен: `regions.py <- planetgen/climate/polygons.py:316`, `terrain_flow.py <- planetgen/climate/wind.py:302,425,631,846`, `point.py <- tests/test_climate_polygons.py:101`; модули не удалены.
+6. Регрессионный тест `tools/planet-gen/tests/test_vector_writers.py::test_vector_overlays_manifest_not_clobbered_by_skeleton_rewrite`: asserts все 9 id слоёв в `overlays.json` (hillshade, coast, meridians, parallels, temperature.annual, precipitation.annual, wind.stems, wind.heads, currents.lines), `out["overlays"]["layers"] == 9`, characterizes skeleton-only (4 id) как плохую форму; `layers.json` совпадает с полным манифестом.
+
+### Verified
+- Блокер закрыт: в `tools/planet-gen/planetgen/cli.py` нет вызовов `write_overlays`/`build_manifest` и `extra=[]`; остались только комментарий (L1164-1166) и `report["overlays"] = _vw_result.get("overlays")` (L1168).
+- Fresh CLI generate (`--seed 0x5eed --out <tmp> --grid 16 8 --export-fields none`): rc=0; `maps/overlays.json` содержит все 9 слоёв (hillshade, coast, meridians, parallels, temperature.annual, precipitation.annual, wind.stems, wind.heads, currents.lines).
+- vector_writers — единственный владелец overlays.json (`write_vector_overlays` строит manifest через `build_manifest` с vector-слоями и валидирует через `validate_manifest`); пустые features разрешены только для `currents.lines` (filter в `vector_writers.py:470`; для остальных слоёв `validate_manifest` строг).
+- `write_overlays` функция остаётся определена в `tools/planet-gen/planetgen/overlays.py:220` без импортеров (dead code; не мешает контракту).
+- Спот-прогоны (rc=0): `tests/test_climate_mesh.py`, `tests/test_climate_sampling.py`, `tests/test_climate_solver.py` (tools/planet-gen); `tests/test_real_climate_gen_to_sim_e2e.py` (tools/world-sim); `tests/test_vector_writers.py` (включая новый регрессионный тест).
