@@ -53,10 +53,18 @@
 //      runtime still adds delta ONCE after apply_stack_post. EROSION_POINT[]
 //      is the top-8 |delta| subset (same deltaZ values; documented W11/W12
 //      contract: RBF field + exact per-vertex exception both add).
-// [G10] Runtime: w12 NoiseStackEvaluator is noise-only (no h_tect term), so
-//      the M10 check is the "B16 analog" h == apply_stack_post(h_bake + h_rbf
-//      + h_detail) + delta + (evaluate_bake + evaluate_runtime ==
-//      evaluate_full_stack), NOT equality with TIN baseElevation (see report).
+// [G10] Runtime [Fix-R15, W18 open [Г10] closure]: RuntimeChunkGen::create
+//      accepts an optional non-owning `const plate::PlateTectonics*`
+//      (default nullptr keeps the W12 noise-only path bit-identical). The M10
+//      checks pass &R.tect, so the W12 h formula is updated to
+//        h = apply_stack_post(hTect + evaluate_bake + RBF(EROSION_POINT)
+//                             + evaluate_runtime) + sparseDelta
+//      with h_bake = hTect + evaluate_bake == H1Field.evaluateBake(p) and
+//      h_detail = H1Field.evaluateRuntime(p). The M10 check is the "B16
+//      analog" h == apply_stack_post(h1.evaluateBake + h_rbf +
+//      evaluate_runtime) + delta + (h1.evaluateBake + h1.evaluateRuntime ==
+//      h1.evaluateFull), NOT equality with TIN baseElevation (the base is the
+//      pre-erosion adaptive TIN height; see report).
 
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
@@ -792,7 +800,7 @@ runtime::ChunkResult generateSparseChunk(const RunResult& R) {
     int calls = 0;
     auto policy = makeSparsePolicy(R.adaptive, R.tect, calls);
     auto created = runtime::RuntimeChunkGen::create(
-        R.arenaSparse, mustCompileEuropa(R.genSeed), eo, {}, policy);
+        R.arenaSparse, mustCompileEuropa(R.genSeed), eo, {}, policy, &R.tect);
     REQUIRE(created.ok());
     if (!created.ok()) {
         INFO("sparse create: " << created.error());
@@ -811,7 +819,7 @@ runtime::ChunkResult generateFullChunk(const RunResult& R) {
     pl::PlateNoiseContext ctx(R.tect);
     const noise::EvaluatorOptions eo = evalOptionsFor(ctx, R.curl);
     auto created = runtime::RuntimeChunkGen::create(
-        R.arenaFull, mustCompileEuropa(R.genSeed), eo, {}, {});
+        R.arenaFull, mustCompileEuropa(R.genSeed), eo, {}, {}, &R.tect);
     REQUIRE(created.ok());
     if (!created.ok()) {
         INFO("full create: " << created.error());
@@ -1678,7 +1686,7 @@ TEST_CASE("M10 runtime sparse: rebuilder, §7/B16 formula, rivers, caves, determ
     int rebuildCalls = 0;
     auto policy = makeSparsePolicy(R.adaptive, R.tect, rebuildCalls);
     auto created = runtime::RuntimeChunkGen::create(
-        R.arenaSparse, mustCompileEuropa(R.genSeed), eo, {}, policy);
+        R.arenaSparse, mustCompileEuropa(R.genSeed), eo, {}, policy, &R.tect);
     REQUIRE(created.ok());
     if (!created.ok()) {
         INFO("sparse create: " << created.error());
@@ -1690,9 +1698,12 @@ TEST_CASE("M10 runtime sparse: rebuilder, §7/B16 formula, rivers, caves, determ
     CHECK(gen.vertexCount() == N);
     CHECK(&gen.arena() == &R.arenaSparse);
     CHECK(gen.rbf().pointCount() == R.arenaSparse.erosionPoints.size());
+    CHECK(gen.hasTectonicBase());
+    CHECK(gen.tectonics() == &R.tect);
 
     const noise::NoiseStackEvaluator& ev = gen.evaluator();
     const runtime::SparseRBF& rbf = gen.rbf();
+    const pl::H1Field h1(R.tect, ev);
 
     auto genRes = gen.generate();
     REQUIRE(genRes.ok());
@@ -1706,9 +1717,14 @@ TEST_CASE("M10 runtime sparse: rebuilder, §7/B16 formula, rivers, caves, determ
     CHECK(chunk.generator_seed == R.genSeed);
     CHECK(chunk.map_id == "europa");
     CHECK(chunk.tin_storage == bake::kTinStorageSparse);
+    CHECK(chunk.has_tectonic_base);
     REQUIRE(chunk.vertices.size() == N);
     REQUIRE(chunk.faces.size() == R.tinFinal.faces.size());
 
+    std::size_t tectNonzero = 0;
+    std::size_t heightDiffTect = 0;
+    std::size_t heightDiffSameSign = 0;
+    std::size_t heightDiffNearTect = 0;
     for (std::size_t i = 0; i < N; ++i) {
         const runtime::ChunkVertex& cv = chunk.vertices[i];
         CHECK(cv.id == static_cast<std::uint32_t>(i));
@@ -1724,18 +1740,52 @@ TEST_CASE("M10 runtime sparse: rebuilder, §7/B16 formula, rivers, caves, determ
         // Rebuilt base stays the reported baseElevation.
         CHECK(cv.baseElevation == R.baseElev[i]);
         CHECK(cv.erosionDelta == R.bakeDelta[i]);
-        // §7 composition: apply_stack_post(h_bake + h_rbf + h_detail) + delta.
-        CHECK(approxEq(cv.h_bake, ev.evaluate_bake(p), 1e-6));
+        // [G10] h_bake = hTect + evaluate_bake == H1Field.evaluateBake(p).
+        const float hTect = R.tect.hTect(p);
+        CHECK(approxEq(cv.h_bake, h1.evaluateBake(p), 1e-6));
+        CHECK(approxEq(cv.h_bake, hTect + ev.evaluate_bake(p), 1e-5));
         CHECK(cv.h_rbf == rbf.evaluate(p));
         CHECK(approxEq(cv.h_detail, ev.evaluate_runtime(p), 1e-6));
+        CHECK(approxEq(cv.h_detail, h1.evaluateRuntime(p), 0.0));
+        // §7 [G10]: apply_stack_post(h1.evaluateBake + h_rbf + h_detail) + delta.
         const float pre = cv.h_bake + cv.h_rbf + cv.h_detail;
         const float expected = ev.apply_stack_post(pre) + R.bakeDelta[i];
         CHECK(approxEq(cv.height, expected, 1e-5));
-        // B16 analog: evaluate_bake + evaluate_runtime == evaluate_full_stack.
+        // B16 analog on H1Field: evaluateBake + evaluateRuntime == evaluateFull.
+        CHECK(approxEq(static_cast<double>(h1.evaluateBake(p)) +
+                           static_cast<double>(h1.evaluateRuntime(p)),
+                       static_cast<double>(h1.evaluateFull(p)), 1e-4));
+        // W6 invariant (noise stack only) still holds.
         const double full = static_cast<double>(ev.evaluate_bake(p)) +
                             static_cast<double>(ev.evaluate_runtime(p));
         CHECK(approxEq(full, ev.evaluate_full_stack(p), 1e-4));
+        // Heights include h_tect: compare with the previous noise-only formula.
+        const float noisePre =
+            ev.evaluate_bake(p) + cv.h_rbf + ev.evaluate_runtime(p);
+        const float noiseExpected =
+            ev.apply_stack_post(noisePre) + R.bakeDelta[i];
+        const float diff = cv.height - noiseExpected;
+        CHECK(approxEq(diff, ev.apply_stack_post(pre) -
+                                 ev.apply_stack_post(noisePre),
+                       1e-5));
+        if (std::fabs(hTect) > 1e-4f) ++tectNonzero;
+        if (std::fabs(diff) > 1e-4f) ++heightDiffTect;
+        if (std::fabs(hTect) > 1e-4f && diff * hTect > 0.0f) {
+            ++heightDiffSameSign;
+        }
+        // On the linear pieces of the fixture's stack.post (terrace weight
+        // 0.3 blends toward the quantized value) the height difference is
+        // 0.7*hTect; accept the whole blend range [0.5, 1.5]*|hTect|.
+        if (std::fabs(hTect) > 1e-4f &&
+            std::fabs(diff - hTect) <= 0.5f * std::fabs(hTect)) {
+            ++heightDiffNearTect;
+        }
     }
+    REQUIRE(N > 0);
+    CHECK(tectNonzero > 0);
+    CHECK(heightDiffTect > 0);
+    CHECK(heightDiffSameSign > 0);
+    CHECK(heightDiffNearTect > 0);
     for (std::size_t fi = 0; fi < chunk.faces.size(); ++fi) {
         CHECK(chunk.faces[fi].v0 == R.tinFinal.faces[fi].v0);
         CHECK(chunk.faces[fi].v1 == R.tinFinal.faces[fi].v1);
@@ -1806,6 +1856,8 @@ TEST_CASE("M10 runtime full: sparse vs full heights equal, bases differ [G9]") {
 
     CHECK(sparse.hash_verified);
     CHECK(full.hash_verified);
+    CHECK(sparse.has_tectonic_base);
+    CHECK(full.has_tectonic_base);
     CHECK(full.tin_storage == bake::kTinStorageFull);
     REQUIRE(full.vertices.size() == sparse.vertices.size());
     REQUIRE(full.vertices.size() == N);
@@ -1822,8 +1874,8 @@ TEST_CASE("M10 runtime full: sparse vs full heights equal, bases differ [G9]") {
         CHECK(a.lat == b.lat);
         CHECK(a.kind == b.kind);
         CHECK(a.erosionDelta == b.erosionDelta);
-        // Heights come from evaluator + RBF + delta only; both storage modes
-        // must agree (bitwise observed; tolerance asserted).
+        // Heights come from hTect + evaluator + RBF + delta only; both
+        // storage modes must agree (bitwise observed; tolerance asserted).
         CHECK(approxEq(a.height, b.height, 1e-6));
         if (a.height == b.height) ++heightExact;
         CHECK(approxEq(a.h_bake, b.h_bake, 0.0));
@@ -1864,12 +1916,13 @@ TEST_CASE("M10 gate: tampered SHM (hash/seed/version/missing/map_id/plan) -> cre
         int calls = 0;
         auto policy = makeSparsePolicy(R.adaptive, R.tect, calls);
         auto created = runtime::RuntimeChunkGen::create(
-            R.arenaSparse, mustCompileEuropa(R.genSeed), eo, {}, policy);
+            R.arenaSparse, mustCompileEuropa(R.genSeed), eo, {}, policy, &R.tect);
         REQUIRE(created.ok());
         CHECK(calls == 1);
         auto generated = created.value().generate();
         REQUIRE(generated.ok());
         CHECK(generated.value().hash_verified);
+        CHECK(generated.value().has_tectonic_base);
     }
 
     auto expectFailure = [&](const bake::VectorArena& arena,
@@ -1879,7 +1932,7 @@ TEST_CASE("M10 gate: tampered SHM (hash/seed/version/missing/map_id/plan) -> cre
         int calls = 0;
         auto policy = makeSparsePolicy(R.adaptive, R.tect, calls);
         auto created = runtime::RuntimeChunkGen::create(
-            arena, std::move(plan), eo, {}, policy);
+            arena, std::move(plan), eo, {}, policy, &R.tect);
         REQUIRE_FALSE(created.ok());
         if (!created.ok()) {
             CHECK(contains(created.error(), needleA));
@@ -1935,7 +1988,7 @@ TEST_CASE("M10 gate: tampered SHM (hash/seed/version/missing/map_id/plan) -> cre
         bake::VectorArena arena = R.arenaFull;
         arena.noiseHash->generator_seed ^= 1ULL;
         auto created = runtime::RuntimeChunkGen::create(
-            arena, mustCompileEuropa(R.genSeed), eo, {}, {});
+            arena, mustCompileEuropa(R.genSeed), eo, {}, {}, &R.tect);
         REQUIRE_FALSE(created.ok());
         if (!created.ok()) CHECK(contains(created.error(), "generator_seed"));
     }

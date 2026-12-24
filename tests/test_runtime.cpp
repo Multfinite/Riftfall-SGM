@@ -1650,6 +1650,320 @@ TEST_CASE("B17: runtime layer change alters h_detail/h only; bake, kinds, flow l
 }
 
 // ===========================================================================
+// Fix-R15 [G] 10: optional tectonic base (h_bake = hTect + evaluate_bake)
+// ===========================================================================
+
+namespace {
+
+plate_ns::PlateTectonics makeTectonics(std::uint32_t plateCount,
+                                       std::uint64_t generatorSeed) {
+    plate_ns::PlateTectonicsConfig pc;
+    pc.plateCount = plateCount;
+    pc.generatorSeed = generatorSeed;
+    pc.boundarySamples = 9;
+    auto res = plate_ns::PlateTectonics::build(pc);
+    REQUIRE(res.ok());
+    return std::move(res.value());
+}
+
+}  // namespace
+
+TEST_CASE("tectonics: default nullptr (and explicit nullptr) keeps noise-only h_bake") {
+    const Scene s = makeScene();
+    const VectorArena arena = makeArena(s, TinStorage::Sparse);
+
+    // Backward compatibility: the 5-arg call (no tectonics argument) behaves
+    // exactly as before, and passing nullptr explicitly is identical.
+    noise::CompiledPlan planDefault = compileScenePlan(s, s.runtimeFreq);
+    RebuildProbe probeDefault;
+    auto genDefault = runtime::RuntimeChunkGen::create(
+        arena, std::move(planDefault), makeEvalOptions(s.curl, &s.orient), {},
+        makeRebuildPolicy(probeDefault));
+    REQUIRE(genDefault.ok());
+    CHECK(genDefault.value().tectonics() == nullptr);
+    CHECK_FALSE(genDefault.value().hasTectonicBase());
+
+    noise::CompiledPlan planNull = compileScenePlan(s, s.runtimeFreq);
+    RebuildProbe probeNull;
+    auto genNull = runtime::RuntimeChunkGen::create(
+        arena, std::move(planNull), makeEvalOptions(s.curl, &s.orient), {},
+        makeRebuildPolicy(probeNull), nullptr);
+    REQUIRE(genNull.ok());
+    CHECK(genNull.value().tectonics() == nullptr);
+    CHECK_FALSE(genNull.value().hasTectonicBase());
+
+    auto resDefault = genDefault.value().generate();
+    auto resNull = genNull.value().generate();
+    REQUIRE(resDefault.ok());
+    REQUIRE(resNull.ok());
+    const runtime::ChunkResult& r = resDefault.value();
+    CHECK_FALSE(r.has_tectonic_base);
+    CHECK(r == resNull.value());  // default param == explicit nullptr, bitwise
+
+    noise::CompiledPlan refPlan = compileScenePlan(s, s.runtimeFreq);
+    auto evRef = noise::NoiseStackEvaluator::create(
+        std::move(refPlan), makeEvalOptions(s.curl, &s.orient));
+    REQUIRE(evRef.ok());
+    auto rbfRef = runtime::SparseRBF::build(arena.erosionPoints);
+    REQUIRE(rbfRef.ok());
+    for (std::uint32_t i = 0; i < kVertexCount; ++i) {
+        const runtime::ChunkVertex& v = r.vertices[i];
+        const CylCoord p = s.tin.vertices[i].pos;
+        CHECK(v.h_bake == evRef.value().evaluate_bake(p));
+        CHECK(v.h_rbf == rbfRef.value().evaluate(p));
+        CHECK(v.h_detail == evRef.value().evaluate_runtime(p));
+        CHECK(approxEq(v.height,
+                       expectedNoDelta(evRef.value(), rbfRef.value(), p) +
+                           s.delta[i],
+                       1e-5));
+    }
+}
+
+TEST_CASE("tectonics: h_bake = hTect + evaluate_bake, h formula, parity, determinism") {
+    const Scene s = makeScene();
+    const VectorArena sparseArena = makeArena(s, TinStorage::Sparse);
+    const VectorArena fullArena = makeArena(s, TinStorage::Full);
+    const plate_ns::PlateTectonics tect = makeTectonics(6, 42);
+    REQUIRE(tect.plates().size() == 6);
+
+    noise::CompiledPlan plan = compileScenePlan(s, s.runtimeFreq);
+    RebuildProbe probe;
+    auto created = runtime::RuntimeChunkGen::create(
+        sparseArena, std::move(plan), makeEvalOptions(s.curl, &s.orient), {},
+        makeRebuildPolicy(probe), &tect);
+    REQUIRE(created.ok());
+    CHECK(probe.calls == 1);
+    CHECK(created.value().tectonics() == &tect);
+    CHECK(created.value().hasTectonicBase());
+
+    auto genRes = created.value().generate();
+    REQUIRE(genRes.ok());
+    const runtime::ChunkResult& r = genRes.value();
+    CHECK(r.has_tectonic_base);
+    REQUIRE(r.vertices.size() == kVertexCount);
+
+    noise::CompiledPlan refPlan = compileScenePlan(s, s.runtimeFreq);
+    auto evRef = noise::NoiseStackEvaluator::create(
+        std::move(refPlan), makeEvalOptions(s.curl, &s.orient));
+    REQUIRE(evRef.ok());
+    auto rbfRef = runtime::SparseRBF::build(sparseArena.erosionPoints);
+    REQUIRE(rbfRef.ok());
+
+    int nonzeroTect = 0;
+    for (std::uint32_t i = 0; i < kVertexCount; ++i) {
+        const runtime::ChunkVertex& v = r.vertices[i];
+        const CylCoord p = s.tin.vertices[i].pos;
+        const float hTect = tect.hTect(p);
+        const float hEval = evRef.value().evaluate_bake(p);
+        // Same double-precision sum as H1Field::evaluateBake / sampleBake.
+        const float expectedHBake = static_cast<float>(
+            static_cast<double>(hTect) + static_cast<double>(hEval));
+        CHECK(approxEq(v.h_bake, expectedHBake, 1e-6));
+        CHECK(approxEq(v.h_bake, tect.hTect(p) + evRef.value().evaluate_bake(p),
+                       1e-5));
+        CHECK(v.h_rbf == rbfRef.value().evaluate(p));
+        CHECK(approxEq(v.h_detail, evRef.value().evaluate_runtime(p), 1e-6));
+        const float pre = v.h_bake + v.h_rbf + v.h_detail;
+        const float expected = evRef.value().apply_stack_post(pre) + s.delta[i];
+        CHECK(approxEq(v.height, expected, 1e-5));
+        if (std::fabs(hTect) > 1e-3f) ++nonzeroTect;
+    }
+    CHECK(nonzeroTect > 0);
+
+    // Heights include the tectonic term: compare against the noise-only path.
+    noise::CompiledPlan noiseOnlyPlan = compileScenePlan(s, s.runtimeFreq);
+    RebuildProbe noiseOnlyProbe;
+    auto noiseOnlyGen = runtime::RuntimeChunkGen::create(
+        sparseArena, std::move(noiseOnlyPlan), makeEvalOptions(s.curl, &s.orient),
+        {}, makeRebuildPolicy(noiseOnlyProbe));
+    REQUIRE(noiseOnlyGen.ok());
+    auto noiseOnlyRes = noiseOnlyGen.value().generate();
+    REQUIRE(noiseOnlyRes.ok());
+    const runtime::ChunkResult& n = noiseOnlyRes.value();
+    CHECK_FALSE(n.has_tectonic_base);
+    int heightChanged = 0;
+    int heightDiffSameSign = 0;
+    for (std::uint32_t i = 0; i < kVertexCount; ++i) {
+        const CylCoord p = s.tin.vertices[i].pos;
+        const float hTect = tect.hTect(p);
+        const float hEval = evRef.value().evaluate_bake(p);
+        CHECK(n.vertices[i].h_bake == hEval);
+        const float preTect = r.vertices[i].h_bake + r.vertices[i].h_rbf +
+                              r.vertices[i].h_detail;
+        const float preNoise = n.vertices[i].h_bake + n.vertices[i].h_rbf +
+                               n.vertices[i].h_detail;
+        const float expectedDiff = evRef.value().apply_stack_post(preTect) -
+                                   evRef.value().apply_stack_post(preNoise);
+        const float diff = r.vertices[i].height - n.vertices[i].height;
+        CHECK(approxEq(diff, expectedDiff, 1e-5));
+        CHECK(approxEq(n.vertices[i].height,
+                       evRef.value().apply_stack_post(preNoise) + s.delta[i],
+                       1e-5));
+        if (std::fabs(diff) > 1e-4f) ++heightChanged;
+        if (std::fabs(hTect) > 1e-3f && diff * hTect > 0.0f) {
+            ++heightDiffSameSign;
+        }
+    }
+    CHECK(heightChanged > 0);
+    CHECK(heightDiffSameSign > 0);
+
+    // Direct h_tect inclusion: with an identity post (no post ops), the
+    // tectonic-vs-noise-only height difference is exactly hTect.
+    {
+        noise::MapConfig cfgT = makePlanConfig(s.mapId, s.runtimeFreq);
+        cfgT.post.clear();
+        auto compT =
+            noise::NoiseStackCompiler::compile(cfgT, compileOpts(), kGenSeed);
+        REQUIRE(compT.ok());
+        const std::uint64_t noPostHash = compT.value().yaml_hash;
+
+        VectorArena noPostArena = sparseArena;
+        noPostArena.noiseHash->yaml_hash = noPostHash;
+        REQUIRE(validateArenaInvariants(noPostArena).ok());
+
+        RebuildProbe probeT;
+        auto genT = runtime::RuntimeChunkGen::create(
+            noPostArena, std::move(compT.value()),
+            makeEvalOptions(s.curl, &s.orient), {}, makeRebuildPolicy(probeT),
+            &tect);
+        REQUIRE(genT.ok());
+        auto resT = genT.value().generate();
+        REQUIRE(resT.ok());
+
+        noise::MapConfig cfgN = makePlanConfig(s.mapId, s.runtimeFreq);
+        cfgN.post.clear();
+        auto compN =
+            noise::NoiseStackCompiler::compile(cfgN, compileOpts(), kGenSeed);
+        REQUIRE(compN.ok());
+        REQUIRE(compN.value().yaml_hash == noPostHash);
+        RebuildProbe probeN;
+        auto genN = runtime::RuntimeChunkGen::create(
+            noPostArena, std::move(compN.value()),
+            makeEvalOptions(s.curl, &s.orient), {}, makeRebuildPolicy(probeN));
+        REQUIRE(genN.ok());
+        auto resN = genN.value().generate();
+        REQUIRE(resN.ok());
+
+        int exactTectDiff = 0;
+        for (std::uint32_t i = 0; i < kVertexCount; ++i) {
+            const CylCoord p = s.tin.vertices[i].pos;
+            const float hTect = tect.hTect(p);
+            const float diff =
+                resT.value().vertices[i].height - resN.value().vertices[i].height;
+            CHECK(approxEq(diff, hTect, 1e-4));
+            if (std::fabs(hTect) > 1e-3f) ++exactTectDiff;
+        }
+        CHECK(exactTectDiff > 0);
+    }
+
+    // Determinism: repeated generate() bitwise equal; independent generator
+    // over an identical tectonic instance also bitwise equal.
+    auto genRes2 = created.value().generate();
+    REQUIRE(genRes2.ok());
+    CHECK(genRes2.value() == r);
+    plate_ns::PlateTectonics tect2 = makeTectonics(6, 42);
+    noise::CompiledPlan plan2 = compileScenePlan(s, s.runtimeFreq);
+    RebuildProbe probe2;
+    auto created2 = runtime::RuntimeChunkGen::create(
+        sparseArena, std::move(plan2), makeEvalOptions(s.curl, &s.orient), {},
+        makeRebuildPolicy(probe2), &tect2);
+    REQUIRE(created2.ok());
+    auto genRes3 = created2.value().generate();
+    REQUIRE(genRes3.ok());
+    CHECK(genRes3.value() == r);
+
+    // Sparse/full parity with a tectonic base: heights bitwise equal.
+    noise::CompiledPlan planF = compileScenePlan(s, s.runtimeFreq);
+    auto fullCreated = runtime::RuntimeChunkGen::create(
+        fullArena, std::move(planF), makeEvalOptions(s.curl, &s.orient), {}, {},
+        &tect);
+    REQUIRE(fullCreated.ok());
+    CHECK(fullCreated.value().hasTectonicBase());
+    auto fullRes = fullCreated.value().generate();
+    REQUIRE(fullRes.ok());
+    const runtime::ChunkResult& f = fullRes.value();
+    CHECK(f.has_tectonic_base);
+    REQUIRE(f.vertices.size() == r.vertices.size());
+    for (std::size_t i = 0; i < r.vertices.size(); ++i) {
+        CHECK(f.vertices[i].id == r.vertices[i].id);
+        CHECK(f.vertices[i].lon == r.vertices[i].lon);
+        CHECK(f.vertices[i].lat == r.vertices[i].lat);
+        CHECK(f.vertices[i].height == r.vertices[i].height);
+        CHECK(f.vertices[i].h_bake == r.vertices[i].h_bake);
+        CHECK(f.vertices[i].h_rbf == r.vertices[i].h_rbf);
+        CHECK(f.vertices[i].h_detail == r.vertices[i].h_detail);
+        CHECK(f.vertices[i].erosionDelta == r.vertices[i].erosionDelta);
+    }
+}
+
+TEST_CASE("tectonics: N=8 plates seed 7 compose h_bake and stay deterministic") {
+    const Scene s = makeScene();
+    const VectorArena arena = makeArena(s, TinStorage::Sparse);
+    const plate_ns::PlateTectonics tect = makeTectonics(8, 7);
+    REQUIRE(tect.plates().size() == 8);
+
+    noise::CompiledPlan plan = compileScenePlan(s, s.runtimeFreq);
+    RebuildProbe probe;
+    auto created = runtime::RuntimeChunkGen::create(
+        arena, std::move(plan), makeEvalOptions(s.curl, &s.orient), {},
+        makeRebuildPolicy(probe), &tect);
+    REQUIRE(created.ok());
+    CHECK(created.value().tectonics() == &tect);
+    auto r1 = created.value().generate();
+    auto r2 = created.value().generate();
+    REQUIRE(r1.ok());
+    REQUIRE(r2.ok());
+    CHECK(r1.value() == r2.value());
+    CHECK(r1.value().has_tectonic_base);
+
+    noise::CompiledPlan refPlan = compileScenePlan(s, s.runtimeFreq);
+    auto evRef = noise::NoiseStackEvaluator::create(
+        std::move(refPlan), makeEvalOptions(s.curl, &s.orient));
+    REQUIRE(evRef.ok());
+    for (std::uint32_t i = 0; i < kVertexCount; ++i) {
+        const CylCoord p = s.tin.vertices[i].pos;
+        const float expected = static_cast<float>(
+            static_cast<double>(tect.hTect(p)) +
+            static_cast<double>(evRef.value().evaluate_bake(p)));
+        CHECK(approxEq(r1.value().vertices[i].h_bake, expected, 1e-6));
+        CHECK(std::isfinite(r1.value().vertices[i].height));
+    }
+}
+
+TEST_CASE("tectonics: gates fail before rebuilder work with a tectonic base ptr") {
+    const Scene s = makeScene();
+    const VectorArena base = makeArena(s, TinStorage::Sparse);
+    const plate_ns::PlateTectonics tect = makeTectonics(6, 42);
+
+    // yaml_hash tamper -> gate failure, rebuilder never called.
+    {
+        VectorArena arena = base;
+        arena.noiseHash->yaml_hash ^= 1ULL;
+        noise::CompiledPlan plan = compileScenePlan(s, s.runtimeFreq);
+        RebuildProbe probe;
+        auto created = runtime::RuntimeChunkGen::create(
+            arena, std::move(plan), makeEvalOptions(s.curl, &s.orient), {},
+            makeRebuildPolicy(probe), &tect);
+        REQUIRE_FALSE(created.ok());
+        CHECK(contains(created.error(), "yaml_hash"));
+        CHECK(probe.calls == 0);
+    }
+    // generator_seed tamper -> gate failure, rebuilder never called.
+    {
+        VectorArena arena = base;
+        arena.noiseHash->generator_seed ^= 1ULL;
+        noise::CompiledPlan plan = compileScenePlan(s, s.runtimeFreq);
+        RebuildProbe probe;
+        auto created = runtime::RuntimeChunkGen::create(
+            arena, std::move(plan), makeEvalOptions(s.curl, &s.orient), {},
+            makeRebuildPolicy(probe), &tect);
+        REQUIRE_FALSE(created.ok());
+        CHECK(contains(created.error(), "generator_seed"));
+        CHECK(probe.calls == 0);
+    }
+}
+
+// ===========================================================================
 // Rivers + caves attach (spec §7 lines 774-782)
 // ===========================================================================
 

@@ -21,7 +21,12 @@
 //        rule as W6 (seed_ctx / orientation / masks / warp params must outlive
 //        the generator);
 //      - RbfOptions rbfOptions — see runtime/rbf.hpp;
-//      - TinRebuildPolicy tinPolicy — see [G] 4.
+//      - TinRebuildPolicy tinPolicy — see [G] 4;
+//      - const plate::PlateTectonics* tectonics = nullptr — OPTIONAL tectonic
+//        base [G] 10 (W18 open [Г10] closure). Non-owning; MUST outlive the
+//        generator. nullptr => noise-only behavior exactly as W12 (backward
+//        compatible: existing 5-arg callers compile and behave unchanged);
+//        non-null => h_bake includes h_tect(p) (see [G] 5 and [G] 10).
 //    Lifetime / caching contract [G] (cache): create() verifies the gates and
 //    CACHES the metadata used by generate() — yaml_hash, generator_seed,
 //    map_id and tin_storage — inside the generator. generate() never
@@ -103,7 +108,11 @@
 //        evaluator.evaluate_bake).
 //
 // 5. Height composition (spec §7 line 778) [G] for every TIN vertex:
-//        h_bake   = evaluator.evaluate_bake(p)      (Bake-stage layers only)
+//        h_bake   = evaluator.evaluate_bake(p)      (Bake-stage layers only;
+//                    EXACTLY this when tectonics == nullptr)
+//                 = finite_float(hTect(p) + evaluator.evaluate_bake(p))
+//                    when tectonics != nullptr [G] 10 (same double-precision
+//                    sum as pipeline::H1Field::evaluateBake / sampleBake)
 //        h_rbf    = SparseRBF::evaluate(p)          (EROSION_POINT[] field)
 //        h_detail = evaluator.evaluate_runtime(p)   (Runtime contribution)
 //        h_pre    = h_bake + h_rbf + h_detail       (float, left-to-right as
@@ -142,7 +151,10 @@
 //        geometry) is carried when non-empty;
 //      - hash_verified = true, yaml_hash / generator_seed / map_id and
 //        tin_storage echoed from the values verified and cached at create()
-//        (generate() does not re-read arena.noiseHash; see [G] 1).
+//        (generate() does not re-read arena.noiseHash; see [G] 1);
+//      - has_tectonic_base [G] 10: true iff the generator was created with a
+//        non-null tectonics pointer (echo of the composition mode; false for
+//        the backward-compatible noise-only path).
 //
 // 8. Chunk coordinates / partitioning are NOT defined by spec §7, so no
 //    chunkCoord/grid is invented [G]: generate() returns the full macro
@@ -152,12 +164,37 @@
 // 9. Determinism: create() performs only deterministic work; generate() is
 //    const and returns identical results (field-for-field, bitwise floats) on
 //    repeated calls. No flecs, no randomness, no clocks.
+//
+// 10. Optional tectonic base (W18 open [Г10] closure) [G]: W12's formula was
+//    noise-only because W12 predates W16 h1 = h_tect + noise. W16
+//    pipeline::H1Field defines evaluateBake = hTect + eval.evaluate_bake and
+//    evaluateRuntime = eval.evaluate_runtime, so the runtime composition for
+//    the M10 chunk must use the SAME split. create() therefore accepts an
+//    optional non-owning `const plate::PlateTectonics* tectonics`:
+//      - tectonics != nullptr:
+//          h = apply_stack_post(hTect + evaluate_bake
+//                               + RBF(EROSION_POINT)
+//                               + evaluate_runtime) + sparseDelta
+//        i.e. h_bake = finite_float(hTect(p) + evaluator.evaluate_bake(p))
+//        (double-precision sum, same rounding as H1Field.evaluateBake) and
+//        h_detail = evaluator.evaluate_runtime(p). sparseDelta is still added
+//        ONCE after stack.post. A non-finite h_bake (or any other composition
+//        term) fails generate() naming the TIN vertex id.
+//      - tectonics == nullptr:
+//          h = apply_stack_post(evaluate_bake + RBF(EROSION_POINT)
+//                               + evaluate_runtime) + sparseDelta
+//        noise-only, BIT-IDENTICAL to the pre-Fix-R15 W12 behavior
+//        (backward compatible default parameter).
+//    The tectonic module (plate/plate_tectonics.hpp) is std-only, so the
+//    header stays std-only (N03: no flecs / yaml / SHM / .cpp). The pointer
+//    is NOT owned: the caller guarantees `tectonics` outlives the generator.
 
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <string>
 #include <utility>
 #include <vector>
@@ -169,6 +206,7 @@
 #include "riftfall/sgm/core/types.hpp"
 #include "riftfall/sgm/noise/noise_evaluator.hpp"
 #include "riftfall/sgm/noise/noise_stack_compiler.hpp"
+#include "riftfall/sgm/plate/plate_tectonics.hpp"
 #include "riftfall/sgm/runtime/rbf.hpp"
 #include "riftfall/sgm/tin/tin.hpp"
 
@@ -195,7 +233,8 @@ struct ChunkVertex {
     double lat = 0.0;            // canonical [-pi/2, pi/2] (B5)
     float height = 0.0f;         // apply_stack_post(h_bake + h_rbf + h_detail) + erosionDelta
     float baseElevation = 0.0f;  // TIN base elevation (rebuilt/restored)
-    float h_bake = 0.0f;         // evaluate_bake(p)
+    float h_bake = 0.0f;         // evaluate_bake(p), or hTect(p) + evaluate_bake(p)
+                                 // when the generator has a tectonic base [G] 10
     float h_rbf = 0.0f;          // SparseRBF(p)
     float h_detail = 0.0f;       // evaluate_runtime(p)
     float erosionDelta = 0.0f;   // exact per-vertex correction added after post
@@ -265,6 +304,7 @@ struct ChunkResult {
     std::uint64_t generator_seed = 0;
     std::string map_id;
     std::uint8_t tin_storage = 0;
+    bool has_tectonic_base = false;  // true iff create() got non-null tectonics [G] 10
     std::vector<ChunkVertex> vertices;
     std::vector<tin::TinFace> faces;
     std::vector<RiverPolyline> rivers;
@@ -274,7 +314,8 @@ struct ChunkResult {
 inline bool operator==(const ChunkResult& a, const ChunkResult& b) {
     if (a.hash_verified != b.hash_verified || a.yaml_hash != b.yaml_hash ||
         a.generator_seed != b.generator_seed || a.map_id != b.map_id ||
-        a.tin_storage != b.tin_storage) {
+        a.tin_storage != b.tin_storage ||
+        a.has_tectonic_base != b.has_tectonic_base) {
         return false;
     }
     if (a.vertices != b.vertices) return false;
@@ -346,7 +387,8 @@ public:
                                noise::CompiledPlan plan,
                                noise::EvaluatorOptions evaluatorOptions = {},
                                RbfOptions rbfOptions = {},
-                               TinRebuildPolicy tinPolicy = {}) {
+                               TinRebuildPolicy tinPolicy = {},
+                               const plate::PlateTectonics* tectonics = nullptr) {
         using Res = CreateResult;
 
         // 2a. Domain invariants (B3/B5/B6/B7/B8/B18 + structural).
@@ -518,7 +560,7 @@ public:
         return Res::success(RuntimeChunkGen(
             arena, std::move(evaluator), std::move(rbf), std::move(tin),
             std::move(erosionDelta), cachedYamlHash, cachedGeneratorSeed,
-            cachedMapId, cachedTinStorage));
+            cachedMapId, cachedTinStorage, tectonics));
     }
 
     // Generate the full macro ChunkResult. Const and deterministic. See
@@ -536,13 +578,35 @@ public:
         out.generator_seed = generatorSeed_;
         out.map_id = mapId_;
         out.tin_storage = tinStorage_;
+        out.has_tectonic_base = tectonics_ != nullptr;
 
         // --- vertices: §7 h composition (+ sparse exact correction) --------
         out.vertices.reserve(tin_.vertices.size());
         for (std::size_t i = 0; i < tin_.vertices.size(); ++i) {
             const tin::TinVertex& v = tin_.vertices[i];
             const core::CylCoord p = v.pos;
-            const float hBake = evaluator_.evaluate_bake(p);
+            float hBake = evaluator_.evaluate_bake(p);
+            if (tectonics_ != nullptr) {
+                // [G] 10: h_bake = finite_float(hTect(p) + evaluate_bake(p)),
+                // the same double-precision sum as H1Field::evaluateBake.
+                const double sum = static_cast<double>(hBake) +
+                                   static_cast<double>(tectonics_->hTect(p));
+                if (!std::isfinite(sum)) {
+                    return Res::failure(
+                        "RuntimeChunkGen.generate: non-finite tectonic base height at "
+                        "TIN vertex id " +
+                        std::to_string(v.id));
+                }
+                constexpr double kMaxFloat =
+                    static_cast<double>(std::numeric_limits<float>::max());
+                if (sum > kMaxFloat) {
+                    hBake = std::numeric_limits<float>::max();
+                } else if (sum < -kMaxFloat) {
+                    hBake = -std::numeric_limits<float>::max();
+                } else {
+                    hBake = static_cast<float>(sum);
+                }
+            }
             const float hRbf = rbf_.evaluate(p);
             const float hDetail = evaluator_.evaluate_runtime(p);
             const float hPre = hBake + hRbf + hDetail;  // §7 order
@@ -630,6 +694,9 @@ public:
     const tin::Tin& tin() const noexcept { return tin_; }
     std::uint8_t tinStorage() const noexcept { return tinStorage_; }
     std::size_t vertexCount() const noexcept { return tin_.vertices.size(); }
+    // Optional tectonic base [G] 10: nullptr => noise-only mode.
+    const plate::PlateTectonics* tectonics() const noexcept { return tectonics_; }
+    bool hasTectonicBase() const noexcept { return tectonics_ != nullptr; }
 
     RuntimeChunkGen(const RuntimeChunkGen&) = delete;
     RuntimeChunkGen& operator=(const RuntimeChunkGen&) = delete;
@@ -641,7 +708,8 @@ private:
                     noise::NoiseStackEvaluator evaluator, SparseRBF rbf,
                     tin::Tin tin, std::vector<float> erosionDelta,
                     std::uint64_t yamlHash, std::uint64_t generatorSeed,
-                    std::string mapId, std::uint8_t tinStorage)
+                    std::string mapId, std::uint8_t tinStorage,
+                    const plate::PlateTectonics* tectonics)
         : arena_(&arena),
           evaluator_(std::move(evaluator)),
           rbf_(std::move(rbf)),
@@ -650,7 +718,8 @@ private:
           yamlHash_(yamlHash),
           generatorSeed_(generatorSeed),
           mapId_(std::move(mapId)),
-          tinStorage_(tinStorage) {}
+          tinStorage_(tinStorage),
+          tectonics_(tectonics) {}
 
     const bake::VectorArena* arena_ = nullptr;
     noise::NoiseStackEvaluator evaluator_;
@@ -661,6 +730,7 @@ private:
     std::uint64_t generatorSeed_ = 0;
     std::string mapId_;
     std::uint8_t tinStorage_ = 0;
+    const plate::PlateTectonics* tectonics_ = nullptr;  // non-owning [G] 10
 };
 
 }  // namespace riftfall::sgm::runtime
