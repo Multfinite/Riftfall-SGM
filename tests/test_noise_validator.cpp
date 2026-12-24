@@ -26,6 +26,7 @@
 // yaml-cpp is intentionally absent (C1/B1): noise_plugin.hpp forward-declares
 // YAML::Node only. This test-local empty definition provides a complete type
 // for fake plugin parse_params() stubs (they ignore the node).
+// [G] C1/B1: stub type only — never include <yaml-cpp/yaml.h> in this TU.
 namespace YAML {
 class Node {};
 } // namespace YAML
@@ -701,6 +702,20 @@ TEST_CASE("validator: rule 10 params_mode_replace requires explicit params") {
     null_params.layers[1].params = ParamValue();  // null
     expectFail(validate_config(null_params), "rule 10");
     expectFail(validate_merged(null_params), "rule 10");
+
+    // Non-map params (number/string/sequence) are not valid params maps:
+    // rule 10 requires an explicit non-null MAP.
+    for (const ParamValue& bad :
+         {pnum(5.0), pstr("frequency: 0.03"),
+          ParamValue::sequence({pnum(0.03)})}) {
+        MapConfig non_map = validConfig();
+        non_map.layers[1].params_mode_replace = true;
+        non_map.layers[1].params = bad;
+        expectFail(validate_config(non_map), "rule 10");
+        expectFail(validate_merged(non_map), "rule 10");
+        expectFail(NoiseStackCompiler::compile(non_map, 1),
+                   "params_mode_replace requires explicit params");
+    }
 
     // Explicit params present -> pass; full replacement happens at compile.
     MapConfig replace_ok = validConfig();

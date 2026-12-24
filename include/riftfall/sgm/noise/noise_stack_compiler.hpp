@@ -18,10 +18,10 @@
 //
 // yaml_hash [G]: owner override Q1 — 64-bit FNV-1a (noise_hash.hpp fnv1a64),
 // NOT sha256. Input is the canonical serialization of the MERGED MapConfig
-// ("riftfall.noise_stack.canonical/1", see detail::canonical_config_value):
+// ("riftfall.noise_stack.canonical/2", see detail::canonical_config_value):
 //   - a ParamValue map with sorted keys:
 //       "domain_warp": sequence of {"type": string}
-//       "format": "riftfall.noise_stack.canonical/1"
+//       "format": "riftfall.noise_stack.canonical/2"
 //       "layers": sequence (declaration order preserved) of layer maps:
 //           {"apply": {"mask": mask|null, "mode": string, "weight": number},
 //            "id": string, "params": value|null,
@@ -39,9 +39,10 @@
 //       "version": number
 //   - mask maps: {"children": [mask...], "falloff": string, "params": value,
 //                 "type": string}
-//   - serialized with ParamValue canonical format (`param-canon/1` in
+//   - serialized with ParamValue canonical format (`param-canon/2` in
 //     noise_stack_ast.hpp): map keys sorted, length-prefixed strings,
-//     shortest round-trip numbers, -0.0 normalized to 0.
+//     bit-exact IEEE-754 binary64 number tokens (hex bits, -0.0 -> +0.0,
+//     canonical nan/inf), independent of libstdc++/MSVC/locale.
 // Properties: independent of map insertion order / vector order of
 // noise_types (sorted) / pointers / resolver paths; deterministic across
 // runs; any change to a type, param, layer, seed, mask, post or warp changes
@@ -51,17 +52,29 @@
 // Params parsing [G]: CompiledLayer keeps the merged raw params as ParamValue
 // (`raw_params`) for the C1/B1 YAML adapter. `parse_params` in CompileOptions
 // is an optional hook (C1 wires it to construct YAML::Node and call
-// plugin->parse_params). When the hook is absent (P0 default) or returns a
-// failure (P0 stubs "requires yaml-cpp adapter"), `params` stays empty and
-// `raw_params` is preserved; default_params() is NEVER silently substituted
-// as final parsed params. If the hook returns success, plugin->validate() is
-// run and a validation failure fails compilation.
+// plugin->parse_params). When the hook is absent (P0 default), `params` stays
+// empty and `raw_params` is preserved; default_params() is NEVER silently
+// substituted as final parsed params. When a hook IS configured, compilation
+// is STRICT by default (spec §6.7 step 3 parse+validate): a hook failure OR
+// a success with a null ParamsPtr fails compilation with layer/plugin/reason
+// (never a silent empty params / false green). The explicit P0 stub opt-in
+// `CompileOptions::allow_params_parse_failure = true` tolerates hook failure
+// or null and leaves `params` empty with `raw_params` preserved. On success
+// with non-null params, plugin->validate() is run and a validation failure
+// fails compilation.
+//
+// Rule 7 [G]: the compiler checks only that a Field seed_mask has a non-empty
+// field name. `field_exists` is NOT consulted here; it is checked only when a
+// validation context with an injectable predicate is passed to the W5
+// validator (ValidationContext.field_exists in validate_plan/validate_merged).
+// Real field existence against flecs/components is runtime work (W12).
 //
 // Merge rules [G] where the spec leaves room:
 // - override_noise_types: target must exist (else failure); plugin is replaced
 //   only when non-empty; params are recursively merged (maps merge key-by-key,
 //   nested maps merge recursively, scalars replace; an empty map overlay is a
-//   no-op).
+//   no-op, and a null overlay is a no-op — null means "not set", consistent
+//   with rule 10, so `params: null` never erases existing type params).
 // - replace_noise_types: full replacement (plugin + params); an unknown name
 //   is added.
 // - noise_types: new definitions only; a duplicate name (same or parent
@@ -77,6 +90,12 @@
 //   before override_noise_stack is applied.
 // - Seed mask `op` must be xor|add|mul (seed_resolver.hpp defers op
 //   validation to compiler/validator); unknown op is a failure.
+// - Rule 10: with params_mode_replace == true, layer.params must be present
+//   and be a Map (null = absent; scalar/sequence/other are rejected).
+// - Rule 1: version == 2 is enforced on the root (compile_merged /
+//   validate_merged) AND on each resolved parent in resolve_chain, so a
+//   parent with version != 2 fails merge/compile instead of being masked by
+//   the child's version.
 
 #include "riftfall/sgm/core/result.hpp"
 #include "riftfall/sgm/core/stage.hpp"
@@ -137,6 +156,12 @@ struct CompileOptions {
 
     ExtendsResolver extends_resolver;
     ParseParamsFn parse_params;  // empty -> CompiledLayer::params stays empty
+    // Strict by default (spec §6.7 step 3 parse+validate): when parse_params
+    // is set, a hook failure or a success with a null ParamsPtr fails
+    // compilation. P0 stubs ("requires yaml-cpp adapter") must explicitly
+    // opt in with true to keep the old tolerant behavior (params stays
+    // empty, raw_params preserved).
+    bool allow_params_parse_failure = false;
     const NoisePluginRegistry* registry = nullptr;  // null -> instance()
 };
 
@@ -148,6 +173,10 @@ namespace detail {
 
 inline ParamValue merge_param_values(const ParamValue& base,
                                      const ParamValue& overlay) {
+    // "not set" overlays never erase base values: null means absent (rule 10)
+    // and an empty map is a no-op (e.g. `params: null` on a layer or type
+    // override keeps the base params instead of replacing them with Null).
+    if (overlay.is_null()) return base;
     if (overlay.is_map() && overlay.as_map().empty()) return base;
     if (base.is_map() && overlay.is_map()) {
         ParamValue::Map out = base.as_map();
@@ -269,7 +298,7 @@ inline ParamValue canonical_config_value(const MapConfig& cfg) {
 
     ParamValue::Map root;
     root.emplace("domain_warp", ParamValue::sequence(std::move(warp_seq)));
-    root.emplace("format", ParamValue::string("riftfall.noise_stack.canonical/1"));
+    root.emplace("format", ParamValue::string("riftfall.noise_stack.canonical/2"));
     root.emplace("layers", ParamValue::sequence(std::move(layer_seq)));
     root.emplace("map_id", ParamValue::string(cfg.map_id));
     root.emplace("noise_types", ParamValue::sequence(std::move(type_seq)));
@@ -340,6 +369,15 @@ inline core::Result<MapConfig> resolve_chain(
         if (!parent_cfg.ok()) {
             return Res::failure("failed to resolve extends '" + path + "': " +
                                 parent_cfg.error());
+        }
+        // Rule 1 on EVERY parent node of the chain: the root child is checked
+        // by rule 1 in compile_merged/validate_merged, but each resolved parent
+        // must also declare version 2 (a parent's version is not masked by the
+        // child's). Checked here, before recursing into the parent's parents.
+        if (parent_cfg.value().version != 2) {
+            return Res::failure("parent config '" + path +
+                                "': noise_stack version must be 2, got " +
+                                std::to_string(parent_cfg.value().version));
         }
         active_paths.push_back(path);
         core::Result<MapConfig> resolved =
@@ -465,6 +503,8 @@ inline core::Result<void> validate_seed_mask(const std::string& layer_id,
             "layer '" + layer_id +
             "': seed_mask type chunk_coord is forbidden on stage bake");
     }
+    // Rule 7: only the non-empty field name is checked here. Field existence
+    // (ctx.field_exists) is a W5 validator / runtime (flecs, W12) concern.
     if (sm.type == SeedMaskType::Field && sm.field.empty()) {
         return core::Result<void>::failure(
             "layer '" + layer_id +
@@ -579,11 +619,14 @@ inline core::Result<CompiledPlan> compile_merged(const MapConfig& merged,
             seed_source.kind = SeedSourceKind::PassThrough;  // default sentinel
         }
 
-        // Rule 10: params_mode_replace requires explicit (non-null) params.
+        // Rule 10: params_mode_replace requires explicit map params
+        // ("null" means absent; scalar/sequence is not a params map).
         if (ls.params_mode_replace) {
-            if (!ls.params.has_value() || ls.params->is_null()) {
-                return Res::failure("layer '" + ls.id +
-                                    "': params_mode_replace requires explicit params");
+            if (!ls.params.has_value() || !ls.params->is_map()) {
+                return Res::failure(
+                    "layer '" + ls.id +
+                    "': params_mode_replace requires explicit params "
+                    "(non-null map)");
             }
         }
 
@@ -602,16 +645,32 @@ inline core::Result<CompiledPlan> compile_merged(const MapConfig& merged,
         layer.type_name = ls.type;
         layer.raw_params = raw;
 
-        // Parsed params via optional hook (C1/B1). P0 default: no hook or
-        // stub failure -> params stays empty; raw_params is preserved.
+        // Parsed params via optional hook (C1/B1). No hook: params stays
+        // empty and raw_params is preserved. With a hook, STRICT by default:
+        // hook failure or null ParamsPtr fails compilation (spec §6.7 step 3);
+        // allow_params_parse_failure=true is the explicit P0 stub opt-in.
         if (options.parse_params) {
             auto parsed = options.parse_params(*plugin, raw);
-            if (parsed.ok() && parsed.value() != nullptr) {
+            const std::string plugin_id(plugin->id());
+            if (!parsed.ok()) {
+                if (!options.allow_params_parse_failure) {
+                    return Res::failure("layer '" + ls.id + "': plugin '" +
+                                        plugin_id +
+                                        "' parse_params failed: " +
+                                        parsed.error());
+                }
+            } else if (parsed.value() == nullptr) {
+                if (!options.allow_params_parse_failure) {
+                    return Res::failure("layer '" + ls.id + "': plugin '" +
+                                        plugin_id +
+                                        "' parse_params returned null params");
+                }
+            } else {
                 const auto valid = plugin->validate(*parsed.value());
                 if (!valid.ok()) {
                     return Res::failure("layer '" + ls.id + "': plugin '" +
-                                        std::string(plugin->id()) +
-                                        "' validate failed: " + valid.error());
+                                        plugin_id + "' validate failed: " +
+                                        valid.error());
                 }
                 layer.params.emplace(std::move(parsed.value()));
             }

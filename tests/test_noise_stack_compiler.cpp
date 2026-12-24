@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -27,6 +28,9 @@
 // YAML::Node only. This test-local empty definition lets the parse hook test
 // call the plugin parse_params() P0 stub (it ignores the node and returns a
 // failure stating that the yaml-cpp adapter is pending).
+// [G] C1/B1: this file-local `YAML::Node` is a stub, NOT the real yaml-cpp
+// type (different layout/translation unit), so this TU must never also include
+// <yaml-cpp/yaml.h>; in C1 the real adapter replaces the stub.
 namespace YAML {
 class Node {};
 } // namespace YAML
@@ -318,35 +322,60 @@ TEST_CASE("ast: ParamValue types, accessors, deterministic map order") {
     CHECK(built.find("orientation")->find("source")->as_string() == "from_plates");
 }
 
-TEST_CASE("ast: canonical ParamValue serialization format [G] param-canon/1") {
+TEST_CASE("ast: canonical ParamValue serialization format [G] param-canon/2") {
     CHECK(canonical_serialize(ParamValue::null()) == "N;");
     CHECK(canonical_serialize(pbool(true)) == "B1;");
     CHECK(canonical_serialize(pbool(false)) == "B0;");
-    CHECK(canonical_serialize(pnum(0.02)) == "D0.02;");
-    CHECK(canonical_serialize(pnum(2.5)) == "D2.5;");
-    CHECK(canonical_serialize(pnum(800.0)) == "D800;");
+    // Numbers are bit-exact IEEE-754 binary64 hex tokens ("x" + 16 hex digits).
+    CHECK(canonical_serialize(pnum(0.02)) == "Dx3f947ae147ae147b;");
+    CHECK(canonical_serialize(pnum(2.5)) == "Dx4004000000000000;");
+    CHECK(canonical_serialize(pnum(800.0)) == "Dx4089000000000000;");
     CHECK(canonical_serialize(pstr("abc")) == "S3:abc;");
     CHECK(canonical_serialize(pstr("a:b")) == "S3:a:b;");
     CHECK(canonical_serialize(pstr("")) == "S0:;");
 
-    // -0.0 is normalized to 0 (hash stability).
-    CHECK(canonical_number_text(-0.0) == "0");
-    CHECK(canonical_number_text(0.0) == "0");
+    // -0.0 is normalized to +0.0 (hash stability), both encode +0 bits.
+    CHECK(canonical_number_text(-0.0) == "x0000000000000000");
+    CHECK(canonical_number_text(0.0) == "x0000000000000000");
     CHECK(canonical_serialize(pnum(-0.0)) == canonical_serialize(pnum(0.0)));
+
+    // Distinct doubles never collide (to_chars/locale independent).
+    CHECK(canonical_number_text(1.0) == "x3ff0000000000000");
+    CHECK(canonical_number_text(1.0000001) == "x3ff000001ad7f29b");
+    CHECK(canonical_number_text(1.0) != canonical_number_text(1.0000001));
+    CHECK(canonical_serialize(pnum(1.0)) != canonical_serialize(pnum(1.0000001)));
+    CHECK(canonical_number_text(2.5) == canonical_number_text(5.0 / 2.0));
 
     // Non-finite numbers have stable tags.
     CHECK(canonical_number_text(std::numeric_limits<double>::quiet_NaN()) == "nan");
     CHECK(canonical_number_text(std::numeric_limits<double>::infinity()) == "inf");
     CHECK(canonical_number_text(-std::numeric_limits<double>::infinity()) == "-inf");
+    // Any NaN payload/sign normalizes to the single "nan" token.
+    const double payload_nan = [] {
+        const std::uint64_t bits = 0x7ff8000000000001ULL;
+        double out = 0.0;
+        std::memcpy(&out, &bits, sizeof(out));
+        return out;
+    }();
+    const double neg_nan = [] {
+        const std::uint64_t bits = 0xfff8000000000000ULL;
+        double out = 0.0;
+        std::memcpy(&out, &bits, sizeof(out));
+        return out;
+    }();
+    CHECK(canonical_number_text(payload_nan) == "nan");
+    CHECK(canonical_number_text(neg_nan) == "nan");
+    CHECK(canonical_number_text(-std::numeric_limits<double>::quiet_NaN()) == "nan");
 
     CHECK(canonical_serialize(pseq({ParamValue::null(), pnum(1.0)})) ==
-          "L2:[N;D1;]");
+          "L2:[N;Dx3ff0000000000000;]");
     CHECK(canonical_serialize(pseq({})) == "L0:[]");
 
     ParamValue::Map m;
     m.emplace("b", pnum(2.0));
     m.emplace("a", pnum(1.0));
-    CHECK(canonical_serialize(ParamValue::map(m)) == "M2{S1:a;D1;S1:b;D2;}");
+    CHECK(canonical_serialize(ParamValue::map(m)) ==
+          "M2{S1:a;Dx3ff0000000000000;S1:b;Dx4000000000000000;}");
 
     // Key insertion order independence at the ParamValue level.
     ParamValue::Map m_rev;
@@ -361,8 +390,8 @@ TEST_CASE("ast: canonical ParamValue serialization format [G] param-canon/1") {
                                            {"fallback", pnum(0.0)}})},
                                     {"frequency", pnum(0.02)}});
     CHECK(canonical_serialize(nested) ==
-          "M2{S9:frequency;D0.02;S11:orientation;M2{S8:fallback;D0;S6:source;"
-          "S13:connects_land;}}");
+          "M2{S9:frequency;Dx3f947ae147ae147b;S11:orientation;M2{S8:fallback;"
+          "Dx0000000000000000;S6:source;S13:connects_land;}}");
 }
 
 TEST_CASE("ast: enum string helpers (§6.3/§6.5/§6.6)") {
@@ -554,6 +583,29 @@ TEST_CASE("compiler: params_mode_replace full replacement vs partial merge") {
     null_params.layers[0].params_mode_replace = true;
     expectCompileFailure(null_params, NoiseStackCompiler::ExtendsResolver{},
                          "params_mode_replace requires explicit params");
+
+    // Rule 10: non-map params (number/string/sequence) are rejected too.
+    {
+        MapConfig num_params = cfg;
+        num_params.layers[0].params = pnum(5.0);
+        num_params.layers[0].params_mode_replace = true;
+        expectCompileFailure(num_params, NoiseStackCompiler::ExtendsResolver{},
+                             "params_mode_replace requires explicit params");
+    }
+    {
+        MapConfig str_params = cfg;
+        str_params.layers[0].params = pstr("frequency: 0.9");
+        str_params.layers[0].params_mode_replace = true;
+        expectCompileFailure(str_params, NoiseStackCompiler::ExtendsResolver{},
+                             "params_mode_replace requires explicit params");
+    }
+    {
+        MapConfig seq_params = cfg;
+        seq_params.layers[0].params = pseq({pnum(0.9)});
+        seq_params.layers[0].params_mode_replace = true;
+        expectCompileFailure(seq_params, NoiseStackCompiler::ExtendsResolver{},
+                             "params_mode_replace requires explicit params");
+    }
 }
 
 // ===========================================================================
@@ -771,6 +823,177 @@ TEST_CASE("merge: multi-level extends chain accumulates override order") {
     CHECK(ridge.raw_params.find("anisotropy")->as_number() == doctest::Approx(3.0));
 }
 
+TEST_CASE("merge: two-level extends A->B->C inherits layers/types through each level") {
+    MapConfig a;
+    a.version = 2;
+    a.map_id = "a";
+    a.noise_types = {makeType("t_a", "simplex", pmap({{"frequency", pnum(0.1)}})),
+                     makeType("warp_a", "curl", pmap({{"amplitude", pnum(10.0)}}))};
+    NoiseLayerSpec la;
+    la.id = "layer_a";
+    la.type = "t_a";
+    la.stage = Stage::Bake;
+    la.apply.mode = ApplyMode::Set;
+    a.layers = {la};
+    DomainWarpSpec wa;
+    wa.type = "warp_a";
+    a.domain_warp = {wa};
+
+    MapConfig b;
+    b.version = 2;
+    b.map_id = "b";
+    b.extends = "a.yaml";
+    b.noise_types = {makeType("t_b", "simplex", pmap({{"frequency", pnum(0.2)}}))};
+    NoiseLayerSpec lb;
+    lb.id = "layer_b";
+    lb.type = "t_b";
+    lb.stage = Stage::Runtime;
+    lb.apply.mode = ApplyMode::Add;
+    lb.apply.weight = 0.5;
+    // Append layer_b via override_noise_stack (a plain non-empty `layers`
+    // list would replace the parent's list per §6.4).
+    NoiseStackPatch b_patch;
+    b_patch.layers = std::vector<NoiseLayerSpec>{lb};
+    b.override_noise_stack = b_patch;
+    NoiseTypeSpec b_ovr;
+    b_ovr.name = "t_a";
+    b_ovr.params = pmap({{"frequency", pnum(0.15)}});
+    b.override_noise_types = {b_ovr};
+
+    MapConfig c;
+    c.version = 2;
+    c.map_id = "c";
+    c.extends = "b.yaml";
+    NoiseTypeSpec c_ovr;
+    c_ovr.name = "t_b";
+    c_ovr.params = pmap({{"octaves", pnum(6.0)}});
+    c.override_noise_types = {c_ovr};
+
+    const NoiseStackCompiler::ExtendsResolver resolver =
+        [a, b](const std::string& path) -> Result<MapConfig> {
+        if (path == "a.yaml") return Result<MapConfig>::success(a);
+        if (path == "b.yaml") return Result<MapConfig>::success(b);
+        return Result<MapConfig>::failure("no such map: " + path);
+    };
+
+    const auto merged = NoiseStackCompiler::merge(c, resolver);
+    REQUIRE(merged.ok());
+    CHECK(merged.value().map_id == "c");
+    CHECK(merged.value().version == 2);
+    REQUIRE(merged.value().noise_types.size() == 3);
+    const NoiseTypeSpec* ta = findType(merged.value(), "t_a");
+    REQUIRE(ta != nullptr);
+    CHECK(ta->plugin == "simplex");
+    CHECK(ta->params.find("frequency")->as_number() == doctest::Approx(0.15));
+    const NoiseTypeSpec* tb = findType(merged.value(), "t_b");
+    REQUIRE(tb != nullptr);
+    CHECK(tb->params.find("frequency")->as_number() == doctest::Approx(0.2));
+    CHECK(tb->params.find("octaves")->as_number() == doctest::Approx(6.0));
+    REQUIRE(merged.value().layers.size() == 2);
+    CHECK(merged.value().layers[0].id == "layer_a");
+    CHECK(merged.value().layers[1].id == "layer_b");
+    CHECK(merged.value().layers[1].apply.weight == doctest::Approx(0.5));
+    REQUIRE(merged.value().domain_warp.size() == 1);
+    CHECK(merged.value().domain_warp[0].type == "warp_a");
+
+    const auto res = NoiseStackCompiler::compile(c, resolver, 9);
+    REQUIRE(res.ok());
+    CHECK(res.value().map_id == "c");
+    CHECK(res.value().generator_seed == 9);
+    REQUIRE(res.value().layers.size() == 2);
+    CHECK(res.value().layers[0].type_name == "t_a");
+    CHECK(res.value().layers[0].plugin->id() == "simplex");
+    CHECK(res.value().layers[0].raw_params.find("frequency")->as_number() ==
+          doctest::Approx(0.15));
+    CHECK(res.value().layers[1].raw_params.find("frequency")->as_number() ==
+          doctest::Approx(0.2));
+    CHECK(res.value().layers[1].raw_params.find("octaves")->as_number() ==
+          doctest::Approx(6.0));
+}
+
+TEST_CASE("merge: null and empty-map param overlays are no-ops; plugin override") {
+    const MapConfig base = makeBaseConfig();
+    const NoiseStackCompiler::ExtendsResolver none{};
+
+    // F5: layer params null must NOT erase type params (null = "not set").
+    {
+        MapConfig cfg = base;
+        cfg.layers[1].params = ParamValue::null();
+        const auto res = NoiseStackCompiler::compile(cfg, none, 1);
+        REQUIRE(res.ok());
+        const auto& raw = res.value().layers[1].raw_params;
+        REQUIRE(raw.is_map());
+        CHECK(raw.as_map().size() == 3);
+        CHECK(raw.find("frequency")->as_number() == doctest::Approx(0.02));
+        CHECK(raw.find("anisotropy")->as_number() == doctest::Approx(2.5));
+        CHECK(raw.find("orientation")->find("source")->as_string() ==
+              "connects_land");
+    }
+
+    // F5: override_noise_types params null must NOT erase type params.
+    {
+        MapConfig cfg = base;
+        NoiseTypeSpec ovr;
+        ovr.name = "fold_gabor";
+        ovr.params = ParamValue::null();
+        cfg.override_noise_types = {ovr};
+        const auto merged = NoiseStackCompiler::merge(cfg, none);
+        REQUIRE(merged.ok());
+        const NoiseTypeSpec* fold = findType(merged.value(), "fold_gabor");
+        REQUIRE(fold != nullptr);
+        CHECK(fold->plugin == "gabor");
+        CHECK(fold->params.find("frequency")->as_number() == doctest::Approx(0.02));
+        CHECK(fold->params.find("anisotropy")->as_number() == doctest::Approx(2.5));
+        CHECK(fold->params.find("orientation")->find("source")->as_string() ==
+              "connects_land");
+    }
+
+    // F7: empty-map overlay is a no-op for both layer params and type override.
+    {
+        MapConfig cfg = base;
+        cfg.layers[1].params = ParamValue::map();
+        NoiseTypeSpec ovr;
+        ovr.name = "fold_gabor";
+        ovr.params = ParamValue::map();
+        cfg.override_noise_types = {ovr};
+        const auto res = NoiseStackCompiler::compile(cfg, none, 1);
+        REQUIRE(res.ok());
+        const auto& raw = res.value().layers[1].raw_params;
+        REQUIRE(raw.is_map());
+        CHECK(raw.as_map().size() == 3);
+        CHECK(raw.find("frequency")->as_number() == doctest::Approx(0.02));
+        CHECK(raw.find("anisotropy")->as_number() == doctest::Approx(2.5));
+        CHECK(raw.find("orientation")->find("source")->as_string() ==
+              "connects_land");
+    }
+
+    // F7: override_noise_types plugin is replaced only when non-empty.
+    {
+        MapConfig cfg = base;
+        NoiseTypeSpec plugin_ovr;
+        plugin_ovr.name = "fold_gabor";
+        plugin_ovr.plugin = "simplex";  // replaces gabor
+        plugin_ovr.params = pmap({{"frequency", pnum(0.01)}});
+        NoiseTypeSpec keep_plugin;
+        keep_plugin.name = "curl_warp";
+        keep_plugin.plugin = "";  // empty -> keep "curl"
+        keep_plugin.params = pmap({{"amplitude", pnum(75.0)}});
+        cfg.override_noise_types = {plugin_ovr, keep_plugin};
+        const auto merged = NoiseStackCompiler::merge(cfg, none);
+        REQUIRE(merged.ok());
+        const NoiseTypeSpec* fold = findType(merged.value(), "fold_gabor");
+        REQUIRE(fold != nullptr);
+        CHECK(fold->plugin == "simplex");
+        CHECK(fold->params.find("frequency")->as_number() == doctest::Approx(0.01));
+        CHECK(fold->params.find("anisotropy")->as_number() == doctest::Approx(2.5));
+        const NoiseTypeSpec* curl = findType(merged.value(), "curl_warp");
+        REQUIRE(curl != nullptr);
+        CHECK(curl->plugin == "curl");
+        CHECK(curl->params.find("amplitude")->as_number() == doctest::Approx(75.0));
+        CHECK(curl->params.find("frequency")->as_number() == doctest::Approx(0.005));
+    }
+}
+
 TEST_CASE("merge: override_noise_stack domain_warp/post replacement and replace_noise_stack") {
     const MapConfig base = makeBaseConfig();
 
@@ -879,6 +1102,47 @@ TEST_CASE("fail: extends cycles, missing resolver and missing file") {
     empty_ext.layers = base.layers;
     empty_ext.noise_types = base.noise_types;
     expectCompileFailure(empty_ext, baseResolver(base), "extends path is empty");
+
+    // Rule 1 per extends node: a parent with version != 2 fails merge/compile
+    // even though the child itself declares version 2.
+    {
+        MapConfig parent_v1 = base;
+        parent_v1.version = 1;
+        const auto merged =
+            NoiseStackCompiler::merge(makeEuropaConfig(), baseResolver(parent_v1));
+        CHECK_FALSE(merged.ok());
+        if (!merged.ok()) {
+            INFO("error: " << merged.error());
+            CHECK(merged.error().find("version must be 2") != std::string::npos);
+        }
+        expectCompileFailure(makeEuropaConfig(), baseResolver(parent_v1),
+                             "version must be 2");
+    }
+
+    // Grandparent version != 2 fails through a two-level chain A -> B -> C.
+    {
+        MapConfig grand = base;
+        grand.version = 1;
+        MapConfig mid;
+        mid.map_id = "mid";
+        mid.extends = "base.yaml";
+        MapConfig child;
+        child.map_id = "child";
+        child.extends = "mid.yaml";
+        const NoiseStackCompiler::ExtendsResolver two_level =
+            [grand, mid](const std::string& path) -> Result<MapConfig> {
+            if (path == "base.yaml") return Result<MapConfig>::success(grand);
+            if (path == "mid.yaml") return Result<MapConfig>::success(mid);
+            return Result<MapConfig>::failure("no such map: " + path);
+        };
+        const auto merged = NoiseStackCompiler::merge(child, two_level);
+        CHECK_FALSE(merged.ok());
+        if (!merged.ok()) {
+            INFO("error: " << merged.error());
+            CHECK(merged.error().find("version must be 2") != std::string::npos);
+        }
+        expectCompileFailure(child, two_level, "version must be 2");
+    }
 }
 
 TEST_CASE("fail: layer type/plugin/id/stage validation (§6.7 rules)") {
@@ -903,6 +1167,24 @@ TEST_CASE("fail: layer type/plugin/id/stage validation (§6.7 rules)") {
         MapConfig cfg = makeBaseConfig();
         cfg.layers[1].id = "base_folds";
         expectCompileFailure(cfg, none, "duplicate layer id");
+    }
+
+    // Rule 11: empty layer id (plain layer and override_noise_stack patch).
+    {
+        MapConfig cfg = makeBaseConfig();
+        cfg.layers[0].id.clear();
+        expectCompileFailure(cfg, none, "has empty id");
+    }
+    {
+        MapConfig cfg = makeBaseConfig();
+        NoiseStackPatch patch;
+        NoiseLayerSpec l;
+        l.id.clear();
+        l.type = "fold_gabor";
+        l.apply.mode = ApplyMode::Add;
+        patch.layers = std::vector<NoiseLayerSpec>{l};
+        cfg.override_noise_stack = patch;
+        expectCompileFailure(cfg, none, "override_noise_stack layer has empty id");
     }
 
     // Rule 1: version must be 2.
@@ -1125,7 +1407,9 @@ TEST_CASE("fail: noise_types merge errors (duplicate / override unknown)") {
 TEST_CASE("parse hook: P0 stub failure keeps params empty, raw preserved; success validates") {
     const MapConfig base = makeBaseConfig();
 
-    // 1) Hook calls the real plugin parse_params() stub (fails without yaml-cpp).
+    // 1) P0 stub opt-in (allow_params_parse_failure = true): hook calls the
+    // real plugin parse_params() stub (fails without yaml-cpp); failure is
+    // tolerated, params stays empty and raw params are preserved.
     {
         struct State {
             int calls = 0;
@@ -1133,6 +1417,7 @@ TEST_CASE("parse hook: P0 stub failure keeps params empty, raw preserved; succes
         };
         auto state = std::make_shared<State>();
         CompileOptions opt;
+        opt.allow_params_parse_failure = true;  // P0 stub opt-in (not strict)
         opt.parse_params = [state](const NoisePlugin& plugin,
                                    const ParamValue&) -> Result<ParamsPtr> {
             YAML::Node node;
@@ -1155,9 +1440,11 @@ TEST_CASE("parse hook: P0 stub failure keeps params empty, raw preserved; succes
               doctest::Approx(3.0));
     }
 
-    // 2) Successful parse + plugin validate path.
+    // 2) Successful parse + plugin validate path. The mixed hook has no parser
+    // for ridged_simplex, so this P0 opt-in tolerates that one layer's failure.
     {
         CompileOptions opt;
+        opt.allow_params_parse_failure = true;  // P0 opt-in for unparsed layer[2]
         opt.parse_params = [](const NoisePlugin& plugin,
                               const ParamValue&) -> Result<ParamsPtr> {
             if (plugin.id() == "gabor") {
@@ -1195,6 +1482,110 @@ TEST_CASE("parse hook: P0 stub failure keeps params empty, raw preserved; succes
     }
 }
 
+TEST_CASE("parse hook: strict default fails on hook failure/null; opt-in tolerates") {
+    const MapConfig base = makeBaseConfig();
+
+    // Strict default (allow_params_parse_failure == false): hook failure fails
+    // compilation with layer/plugin/reason — never a silent empty params green.
+    {
+        CompileOptions opt;
+        opt.parse_params = [](const NoisePlugin& plugin,
+                              const ParamValue&) -> Result<ParamsPtr> {
+            return Result<ParamsPtr>::failure("yaml-cpp adapter (C1/B1): " +
+                                              std::string(plugin.id()) +
+                                              " parser unavailable");
+        };
+        const auto res = NoiseStackCompiler::compile(base, opt, 7);
+        REQUIRE_FALSE(res.ok());
+        CHECK(res.error().find("parse_params failed") != std::string::npos);
+        CHECK(res.error().find("layer 'base_folds'") != std::string::npos);
+        CHECK(res.error().find("plugin 'gabor'") != std::string::npos);
+        CHECK(res.error().find("parser unavailable") != std::string::npos);
+    }
+
+    // Strict default: success with a null ParamsPtr is a failure too.
+    {
+        CompileOptions opt;
+        opt.parse_params = [](const NoisePlugin&,
+                              const ParamValue&) -> Result<ParamsPtr> {
+            return Result<ParamsPtr>::success(ParamsPtr{});  // nullptr
+        };
+        const auto res = NoiseStackCompiler::compile(base, opt, 7);
+        REQUIRE_FALSE(res.ok());
+        CHECK(res.error().find("returned null params") != std::string::npos);
+        CHECK(res.error().find("layer 'base_folds'") != std::string::npos);
+        CHECK(res.error().find("plugin 'gabor'") != std::string::npos);
+    }
+
+    // Strict default: success with real params is validated and stored.
+    {
+        CompileOptions opt;
+        opt.parse_params = [](const NoisePlugin& plugin,
+                              const ParamValue&) -> Result<ParamsPtr> {
+            if (plugin.id() == "gabor") {
+                auto p = std::make_unique<GaborParams>();
+                p->frequency = 0.25;
+                p->anisotropy = 1.5;
+                return Result<ParamsPtr>::success(std::move(p));
+            }
+            auto p = std::make_unique<RidgedSimplexParams>();
+            p->frequency = 0.05;
+            return Result<ParamsPtr>::success(std::move(p));
+        };
+        const auto res = NoiseStackCompiler::compile(base, opt, 7);
+        REQUIRE(res.ok());
+        REQUIRE(res.value().layers.size() == 3);
+        for (const auto& layer : res.value().layers) {
+            REQUIRE(layer.params.has_value());
+            REQUIRE(layer.params->get() != nullptr);
+        }
+        const auto* gp =
+            dynamic_cast<const GaborParams*>(res.value().layers[0].params->get());
+        REQUIRE(gp != nullptr);
+        CHECK(gp->frequency == doctest::Approx(0.25));
+        CHECK(gp->anisotropy == doctest::Approx(1.5));
+        const auto* rp = dynamic_cast<const RidgedSimplexParams*>(
+            res.value().layers[2].params->get());
+        REQUIRE(rp != nullptr);
+        CHECK(rp->frequency == doctest::Approx(0.05));
+    }
+
+    // Explicit P0 opt-in: stub failure tolerates, params stays empty.
+    {
+        CompileOptions opt;
+        opt.allow_params_parse_failure = true;
+        opt.parse_params = [](const NoisePlugin& plugin,
+                              const ParamValue&) -> Result<ParamsPtr> {
+            return Result<ParamsPtr>::failure(std::string(plugin.id()) +
+                                              ": stub failure");
+        };
+        const auto res = NoiseStackCompiler::compile(base, opt, 7);
+        REQUIRE(res.ok());
+        for (const auto& layer : res.value().layers) {
+            CHECK_FALSE(layer.params.has_value());
+            CHECK(layer.raw_params.is_map());
+            CHECK_FALSE(layer.raw_params.as_map().empty());
+        }
+        CHECK(res.value().layers[1].raw_params.find("anisotropy")->as_number() ==
+              doctest::Approx(3.0));
+    }
+
+    // Explicit P0 opt-in: null ParamsPtr also tolerated (params empty).
+    {
+        CompileOptions opt;
+        opt.allow_params_parse_failure = true;
+        opt.parse_params = [](const NoisePlugin&,
+                              const ParamValue&) -> Result<ParamsPtr> {
+            return Result<ParamsPtr>::success(ParamsPtr{});
+        };
+        const auto res = NoiseStackCompiler::compile(base, opt, 7);
+        REQUIRE(res.ok());
+        for (const auto& layer : res.value().layers) {
+            CHECK_FALSE(layer.params.has_value());
+        }
+    }
+}
+
 // ===========================================================================
 // 5. yaml_hash: determinism, sensitivity, canonical format, order independence
 // ===========================================================================
@@ -1227,7 +1618,7 @@ TEST_CASE("hash: deterministic, canonical config string, seed-independent") {
 
     // Canonical config is a ParamValue map of 7 sorted keys with format tag.
     CHECK(canon1.rfind("M7{", 0) == 0);
-    CHECK(canon1.find("S32:riftfall.noise_stack.canonical/1;") != std::string::npos);
+    CHECK(canon1.find("S32:riftfall.noise_stack.canonical/2;") != std::string::npos);
     // Use value prefixes so nested keys (e.g. layer "post") do not match the
     // top-level key entries.
     const std::size_t p_domain = canon1.find("S11:domain_warp;L1:[");
@@ -1236,7 +1627,7 @@ TEST_CASE("hash: deterministic, canonical config string, seed-independent") {
     const std::size_t p_mapid = canon1.find("S6:map_id;S4:base;");
     const std::size_t p_types = canon1.find("S11:noise_types;L3:[");
     const std::size_t p_post = canon1.find("S4:post;L2:[");
-    const std::size_t p_version = canon1.find("S7:version;D2;");
+    const std::size_t p_version = canon1.find("S7:version;Dx4000000000000000;");
     REQUIRE(p_domain != std::string::npos);
     REQUIRE(p_format != std::string::npos);
     REQUIRE(p_layers != std::string::npos);
@@ -1400,4 +1791,127 @@ TEST_CASE("hash: insertion-order and type-definition-order independence") {
     const auto ls_res = NoiseStackCompiler::compile(layer_swapped, 7);
     REQUIRE(ls_res.ok());
     CHECK(ls_res.value().yaml_hash != base_hash);
+}
+
+TEST_CASE("hash: composite mask children (all/any/not/blend) in canonical + yaml_hash") {
+    auto makeComposite = [](const std::string& type, std::vector<MaskSpec> children,
+                            ParamValue params) {
+        MaskSpec m;
+        m.type = type;
+        m.falloff = "linear";
+        m.params = std::move(params);
+        m.children = std::move(children);
+        return m;
+    };
+
+    auto buildBlendMask = [&makeComposite]() {
+        MaskSpec leaf_all = distanceToBoundaryMask();
+        MaskSpec leaf_blend = makeComposite("biome", {},
+                                            pmap({{"id", pstr("tundra")}}));
+        MaskSpec leaf_any = elevationRangeMask();
+        MaskSpec leaf_not = makeComposite("plate_id", {}, ParamValue::map());
+        MaskSpec child_all =
+            makeComposite("all", {leaf_all, leaf_blend}, ParamValue::map());
+        MaskSpec child_any =
+            makeComposite("any", {leaf_any, leaf_not}, ParamValue::map());
+        MaskSpec child_not = makeComposite("not", {child_any}, ParamValue::map());
+        MaskSpec blend = makeComposite("blend", {child_all, child_not},
+                                       pmap({{"weight", pnum(0.25)}}));
+        blend.falloff = "smoothstep";
+        return blend;
+    };
+
+    MapConfig cfg = makeBaseConfig();
+    cfg.layers[1].apply.mask = buildBlendMask();
+    const auto res = NoiseStackCompiler::compile(cfg, 7);
+    REQUIRE(res.ok());
+    const std::uint64_t base_hash = res.value().yaml_hash;
+
+    const auto merged =
+        NoiseStackCompiler::merge(cfg, NoiseStackCompiler::ExtendsResolver{});
+    REQUIRE(merged.ok());
+    const std::string canon =
+        NoiseStackCompiler::canonical_config_string(merged.value());
+    // Composite mask structure is serialized: children lists + all four types.
+    CHECK(canon.find("S8:children;L2:[") != std::string::npos);
+    CHECK(canon.find("S4:type;S3:all;") != std::string::npos);
+    CHECK(canon.find("S4:type;S3:any;") != std::string::npos);
+    CHECK(canon.find("S4:type;S3:not;") != std::string::npos);
+    CHECK(canon.find("S4:type;S5:blend;") != std::string::npos);
+    CHECK(canon.find("S4:type;S8:plate_id;") != std::string::npos);
+    CHECK(canon.find("S4:type;S5:biome;") != std::string::npos);
+
+    // Changing a deeply nested child param changes yaml_hash.
+    {
+        MapConfig changed = cfg;
+        changed.layers[1].apply.mask->children[0].children[0]
+            .params.as_map()["max_distance"] = pnum(900.0);
+        const auto r = NoiseStackCompiler::compile(changed, 7);
+        REQUIRE(r.ok());
+        CHECK(r.value().yaml_hash != base_hash);
+    }
+    // Reordering children changes yaml_hash (child order is semantic).
+    {
+        MapConfig swapped = cfg;
+        std::swap(swapped.layers[1].apply.mask->children[0].children[0],
+                  swapped.layers[1].apply.mask->children[0].children[1]);
+        const auto r = NoiseStackCompiler::compile(swapped, 7);
+        REQUIRE(r.ok());
+        CHECK(r.value().yaml_hash != base_hash);
+    }
+    // Changing a composite type changes yaml_hash.
+    {
+        MapConfig changed = cfg;
+        changed.layers[1].apply.mask->children[0].type = "any";
+        const auto r = NoiseStackCompiler::compile(changed, 7);
+        REQUIRE(r.ok());
+        CHECK(r.value().yaml_hash != base_hash);
+    }
+    // Changing a 'not' child operand count changes yaml_hash.
+    {
+        MapConfig changed = cfg;
+        changed.layers[1].apply.mask->children[1].children.clear();
+        const auto r = NoiseStackCompiler::compile(changed, 7);
+        REQUIRE(r.ok());
+        CHECK(r.value().yaml_hash != base_hash);
+    }
+    // Rebuilding the same composite mask independently gives the same hash.
+    {
+        MapConfig same = makeBaseConfig();
+        same.layers[1].apply.mask = buildBlendMask();
+        const auto r = NoiseStackCompiler::compile(same, 7);
+        REQUIRE(r.ok());
+        CHECK(r.value().yaml_hash == base_hash);
+    }
+}
+
+TEST_CASE("hash: bit-exact number canonicalization (1.0 vs 1.0000001, -0.0 vs 0.0)") {
+    MapConfig base = makeBaseConfig();
+
+    // 1.0 vs 1.0000001 differ in bits -> different hash.
+    MapConfig a = base;
+    a.layers[1].apply.weight = 1.0;
+    MapConfig b = base;
+    b.layers[1].apply.weight = 1.0000001;
+    const auto ra = NoiseStackCompiler::compile(a, 7);
+    const auto rb = NoiseStackCompiler::compile(b, 7);
+    REQUIRE(ra.ok());
+    REQUIRE(rb.ok());
+    CHECK(ra.value().yaml_hash != rb.value().yaml_hash);
+
+    // -0.0 and +0.0 normalize to the same token -> same hash.
+    MapConfig zero_pos = singleLayerConfig("simplex_t", "simplex", Stage::Runtime);
+    zero_pos.layers[0].apply.weight = 0.0;
+    zero_pos.noise_types[0].params = pmap({{"frequency", pnum(0.0)}});
+    MapConfig zero_neg = zero_pos;
+    zero_neg.layers[0].apply.weight = -0.0;
+    zero_neg.noise_types[0].params = pmap({{"frequency", pnum(-0.0)}});
+    const auto rzp = NoiseStackCompiler::compile(zero_pos, 7);
+    const auto rzn = NoiseStackCompiler::compile(zero_neg, 7);
+    REQUIRE(rzp.ok());
+    REQUIRE(rzn.ok());
+    CHECK(rzp.value().yaml_hash == rzn.value().yaml_hash);
+    CHECK(NoiseStackCompiler::canonical_config_string(
+              NoiseStackCompiler::merge(zero_pos, CompileOptions{}).value())
+              .find("Dx0000000000000000;") != std::string::npos);
 }

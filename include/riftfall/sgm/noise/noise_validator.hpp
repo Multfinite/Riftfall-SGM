@@ -68,7 +68,8 @@
 //   Rule 9  domain_warp contains_warp : merged/config (registry by type). In
 //                                       plan only when ctx.warp_plugin is set.
 //   Rule 10 params_mode_replace =>
-//           params present/non-null   : merged/config + compile path. In plan
+//           params present non-null
+//           map                       : merged/config + compile path. In plan
 //                                       CompiledLayer has no
 //                                       params_mode_replace flag [G]. The
 //                                       "complete" half is plugin-owned and is
@@ -397,13 +398,15 @@ inline core::Result<void> validate_merged_impl(const MapConfig& cfg,
             }
         }
 
-        // Rule 10: params_mode_replace requires explicit (non-null) params.
+        // Rule 10: params_mode_replace requires explicit map params
+        // ("null" means absent; scalar/sequence is not a params map).
         // "Complete" is plugin-owned (B14) and checked by plugin.validate.
         if (ls.params_mode_replace) {
-            if (!ls.params.has_value() || ls.params->is_null()) {
-                return R::failure("rule 10: layer '" + ls.id +
-                                  "': params_mode_replace requires explicit "
-                                  "params");
+            if (!ls.params.has_value() || !ls.params->is_map()) {
+                return R::failure(
+                    "rule 10: layer '" + ls.id +
+                    "': params_mode_replace requires explicit params "
+                    "(non-null map)");
             }
         }
     }

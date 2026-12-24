@@ -24,14 +24,20 @@
 //   bump/smoothstep/scale/bias): `op` name, `weight` in [0,1] (default 1.0),
 //   and op-specific `params` (e.g. terrace.steps, clamp.min/max).
 //
-// Canonical serialization format [G] ("param-canon/1", used by yaml_hash):
+// Canonical serialization format [G] ("param-canon/2", used by yaml_hash):
 //   Null      : `N;`
 //   Bool      : `B1;` | `B0;`
-//   Number    : `D<text>;` where <text> is:
-//                 "nan" | "inf" | "-inf" for non-finite values,
-//                 "0" for both +0.0 and -0.0 (sign of zero normalized),
-//                 otherwise std::to_chars shortest round-trip decimal text
-//                 (locale-independent, deterministic for a given libstdc++).
+//   Number    : `D<token>;` where <token> is a bit-exact IEEE-754 binary64
+//                 encoding, independent of std::to_chars, libstdc++/MSVC and
+//                 locale (required for cross-platform yaml_hash and the SHM
+//                 bake/runtime hash):
+//                   "nan"        any NaN (payload and sign normalized),
+//                   "inf"        +infinity,
+//                   "-inf"       -infinity,
+//                   "x" + 16 lowercase hex digits of the big-endian uint64
+//                                bit pattern for every finite double, with
+//                                -0.0 normalized to +0.0 (so +0.0 and -0.0
+//                                both encode as x0000000000000000).
 //   String    : `S<len>:<bytes>;`  (decimal byte length + ':' + raw bytes + ';')
 //   Sequence  : `L<count>:[` element... `]`     (elements in order)
 //   Map       : `M<count>{` (key-encoded value-encoded)... `}` with keys
@@ -42,15 +48,14 @@
 #include "riftfall/sgm/core/stage.hpp"
 #include "riftfall/sgm/noise/seed_resolver.hpp"
 
-#include <charconv>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <map>
 #include <optional>
 #include <string>
 #include <string_view>
-#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -161,17 +166,29 @@ private:
 };
 
 // ---------------------------------------------------------------------------
-// Canonical scalar / ParamValue serialization ("param-canon/1").
+// Canonical scalar / ParamValue serialization ("param-canon/2").
 // ---------------------------------------------------------------------------
 
+// Bit-exact IEEE-754 binary64 token (no to_chars/locale dependence):
+//   NaN -> "nan" (all payloads/signs canonicalized), +/-inf -> "inf"/"-inf",
+//   every finite double -> "x" + 16 lowercase hex digits of the big-endian
+//   uint64 bit pattern; -0.0 is normalized to +0.0.
 inline std::string canonical_number_text(double v) {
     if (std::isnan(v)) return "nan";
     if (std::isinf(v)) return v < 0.0 ? "-inf" : "inf";
-    if (v == 0.0) return "0";  // normalizes -0.0
-    char buf[64];
-    const auto res = std::to_chars(buf, buf + sizeof(buf), v);
-    if (res.ec == std::errc()) return std::string(buf, res.ptr);
-    return "0";  // unreachable for finite doubles in a 64-byte buffer
+    static_assert(sizeof(std::uint64_t) == sizeof(double),
+                  "canonical_number_text requires IEEE-754 binary64");
+    std::uint64_t bits = 0;
+    std::memcpy(&bits, &v, sizeof(bits));
+    if (bits == 0x8000000000000000ULL) bits = 0;  // normalize -0.0 to +0.0
+    constexpr char kHex[] = "0123456789abcdef";
+    std::string out(17, ' ');
+    out[0] = 'x';
+    for (int i = 0; i < 16; ++i) {
+        out[static_cast<std::size_t>(16 - i)] =
+            kHex[static_cast<std::size_t>((bits >> (4 * i)) & 0xFU)];
+    }
+    return out;
 }
 
 inline void append_canonical_param(std::string& out, const ParamValue& v) {
@@ -346,9 +363,10 @@ struct DomainWarpSpec {
 // Layer spec (§6.3 `layers[]`).
 // - `type` references a named noise type (never `plugin`/`params` definitions).
 // - `seed` and `seed_mask` are mutually exclusive (§6.5, rule 5).
-// - `params` is a partial override of the type params (recursive merge);
-//   with `params_mode_replace == true` it fully replaces type params and must
-//   be present (§6.7 rule 10).
+// - `params` is a partial override of the type params (recursive merge; a
+//   null or empty-map overlay is a no-op); with
+//   `params_mode_replace == true` it fully replaces type params and must be
+//   present as a non-null map (§6.7 rule 10).
 // - `apply` applies after `post` (§6.6 order: layer.post -> apply.mode).
 struct NoiseLayerSpec {
     std::string id;
