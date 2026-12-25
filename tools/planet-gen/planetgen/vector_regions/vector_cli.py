@@ -148,7 +148,6 @@ def vector_result_to_cli_climate(vector_result, *, field, params, seed=0, rng_al
 
     climate = {
         "version": 1,
-        "mesh_mode": "vector",
         "climate_engine": "vector",
         "nx": nx,
         "ny": ny,

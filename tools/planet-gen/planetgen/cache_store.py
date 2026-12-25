@@ -1,8 +1,9 @@
-"""Загрузка/проверка кеша прогона для export-only режима (MVP).
+"""Загрузка/проверка кеша полного климата для export-only режима (MVP).
 
-Полный климат (результат run_pipeline) сохраняется в cache.pkl как
-``climate_full``. Старые cache.pkl содержат только preview (ключ ``climate``)
-и для export-only несовместимы — это честная ошибка.
+Export-only путь использует ``climate_full`` из cache.pkl. Если cache.pkl
+содержит только preview (ключ ``climate``) без ``climate_full``, экспорт
+несовместим — это честная ошибка. В vector pipeline полный climate кладётся
+в cache.pkl (cache_pipeline_fields / путь vector_result).
 """
 
 from __future__ import annotations

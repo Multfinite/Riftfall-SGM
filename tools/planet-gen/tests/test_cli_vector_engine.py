@@ -49,7 +49,7 @@ def _minimal_vector_climate(params):
     t_month = np.zeros((12, ny, nx))
     model = {"dummy": True}
     return {
-        "version": 1, "mesh_mode": "vector", "climate_engine": "vector",
+        "version": 1, "climate_engine": "vector",
         "nx": nx, "ny": ny, "lat": lat, "lon": lon,
         "height_m": zeros, "is_water": np.zeros(shape, dtype=bool),
         "insolation": {"annual": zeros, "monthly": t_month},

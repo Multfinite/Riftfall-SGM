@@ -97,7 +97,7 @@ def test_vector_writers_currents_layer_present_even_when_empty():
 def test_vector_overlays_manifest_not_clobbered_by_skeleton_rewrite():
     """Regression for V4c-b2c1-R1 blocker.
 
-    cli-level write_overlays(extra=[]) used to overwrite the full vector writer
+    a stale overlays-manifest rewrite used to overwrite the full vector writer
     manifest, dropping climate/wind/currents layers. The writer-owned overlays.json
     must keep all vector layers; a skeleton-only manifest is the known-bad shape.
     """

@@ -220,6 +220,19 @@ def test_cli_projection_rejects_wrong_shapes():
     climate = vector_result_to_cli_climate(bad_len, field=None, params=_Params(), seed=1)
     check("cli wrong annual len: ice None", climate.get("ice") is None, climate.get("ice"))
 
+    # Wrong annual thickness length is skipped component-only; valid annual fraction remains.
+    bad_thick_len = _vector_result({
+        "ice_fraction_annual": np.array([0.0, 0.8]),
+        "ice_thickness_annual": np.array([0.0, 1.5, 2.0]),  # wrong domain count
+    })
+    climate_t = vector_result_to_cli_climate(bad_thick_len, field=None, params=_Params(), seed=1)
+    ice_t = climate_t.get("ice")
+    check("cli bad annual thickness len: ice block present (fraction valid)", isinstance(ice_t, dict), type(ice_t))
+    check("cli bad annual thickness len: annual fraction projected", np.asarray(ice_t.get("ice_fraction_annual")).shape == (12, 24), np.asarray((ice_t or {}).get("ice_fraction_annual")).shape)
+    check("cli bad annual thickness len: bad thickness skipped", "ice_thickness_annual" not in (ice_t or {}), list((ice_t or {}).keys()))
+    ann_t = np.asarray((ice_t or {}).get("ice_fraction_annual"))
+    check("cli bad annual thickness len: fraction values preserved", float(np.max(ann_t)) > 0.0, float(np.max(ann_t)) if ann_t.size else None)
+
     # Wrong monthly shape is skipped component-only; valid annual remains.
     bad_month = _vector_result({
         "ice_fraction_annual": np.array([0.0, 0.8]),
@@ -236,11 +249,28 @@ def test_cli_projection_rejects_wrong_shapes():
     check("cli bad monthly: annual thickness kept", "ice_thickness_annual" in ice2, list((ice2 or {}).keys()))
 
 
+def test_cli_projection_bad_annual_thickness_length_component_only():
+    # Characterizes S1: annual thickness wrong length is skipped (component-only),
+    # while valid annual fraction remains projected (no exception, no silent resize).
+    bad_thick_len = _vector_result({
+        "ice_fraction_annual": np.array([0.0, 0.8]),
+        "ice_thickness_annual": np.array([0.0, 1.5, 2.0]),  # wrong domain count
+    })
+    climate_t = vector_result_to_cli_climate(bad_thick_len, field=None, params=_Params(), seed=1)
+    ice_t = climate_t.get("ice")
+    check("cli bad annual thickness len: ice block present (fraction valid)", isinstance(ice_t, dict), type(ice_t))
+    check("cli bad annual thickness len: annual fraction projected", np.asarray((ice_t or {}).get("ice_fraction_annual")).shape == (12, 24), np.asarray((ice_t or {}).get("ice_fraction_annual")).shape)
+    check("cli bad annual thickness len: bad thickness skipped", "ice_thickness_annual" not in (ice_t or {}), list((ice_t or {}).keys()))
+    ann_t = np.asarray((ice_t or {}).get("ice_fraction_annual"))
+    check("cli bad annual thickness len: fraction values preserved", float(np.max(ann_t)) > 0.0, float(np.max(ann_t)) if ann_t.size else None)
+
+
 def main() -> int:
     test_pipeline_all_zero_normalized_to_none()
     test_pipeline_nonzero_real_ice_preserved()
     test_cli_projection_rejects_wrong_shapes()
-    print(f"\nИтог: {'все прошло' if FAILURES == 0 else f'провалов {FAILURES}'}")
+    test_cli_projection_bad_annual_thickness_length_component_only()
+    print(f"\nItog: {'vse proshlo' if FAILURES == 0 else f'provalov {FAILURES}'}")
     return 0 if FAILURES == 0 else 1
 
 

@@ -217,27 +217,6 @@ def build_manifest(seed: str, rng: str, maps: Path,
     }
 
 
-def write_overlays(maps: Path, seed: str, rng: str,
-                   extra: list[dict] | None = None) -> dict:
-    """Пишет гратикулу и `maps/overlays.json`; возвращает блок отчёта.
-
-    Контракт отчёта: `{file, bytes, layers}` — файл, размер, число слоёв.
-    Манифест перед записью проходит `validate_manifest`: битый каркас
-    не пишется — исключение вместо файла.
-    """
-    write_graticule_files(maps)
-    manifest = build_manifest(seed, rng, maps, extra=extra)
-    errors = validate_manifest(manifest, maps)
-    if errors:
-        raise ValueError("каркас оверлеев невалиден: " + "; ".join(errors))
-    target = Path(maps) / "overlays.json"
-    text = json.dumps(manifest, ensure_ascii=False, indent=2) + "\n"
-    target.write_text(text, encoding="utf-8", newline="\n")
-    return {"file": str(target),
-            "bytes": len(text.encode("utf-8")),
-            "layers": len(manifest["layers"])}
-
-
 def _is_color(value) -> bool:
     return (isinstance(value, str) and len(value) == 7 and value[0] == "#"
             and all(c in "0123456789abcdefABCDEF" for c in value[1:]))

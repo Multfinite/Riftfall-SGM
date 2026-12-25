@@ -537,14 +537,18 @@ def run_pipeline_vector(seed: int = 0,
     sea_ice_result = None
     sea_ice_diag: dict[str, Any] = {}
     try:
-        _sea_ice_raw = domain_ocean.sea_ice_fields_domains(
-            graph,
-            t_month=None,
-            t_sfc=temp_dom,
-            is_water=is_water,
-            cfg=None,
-            params=None,
-        )
+        if int(n) == 0:
+            # Graceful edge case: no domains -> no sea ice, no exception.
+            _sea_ice_raw = None
+        else:
+            _sea_ice_raw = domain_ocean.sea_ice_fields_domains(
+                graph,
+                t_month=None,
+                t_sfc=temp_dom,
+                is_water=is_water,
+                cfg=None,
+                params=None,
+            )
         _sea_ice_candidate = _sea_ice_raw if isinstance(_sea_ice_raw, dict) else None
         _sia_raw = None if _sea_ice_candidate is None else _sea_ice_candidate.get("ice_fraction_annual")
         if _sia_raw is None:
