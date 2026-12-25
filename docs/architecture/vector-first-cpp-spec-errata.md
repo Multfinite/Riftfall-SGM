@@ -1,14 +1,15 @@
-# Errata / decisions: vector-first C++ (full M1–M10: W0–W18, W7, Fix-R1…R16, W19, W20)
+# Errata / decisions: vector-first C++ (full M1–M10: W0–W18, W7, Fix-R1…R16, W19, W20, W21)
 
 **Статус:** сводный документ errata/decisions/open-questions для владельца, ПВУ и АВУ.
 **База:** `docs/architecture/vector-first-cpp-spec-v2.md` (spec v2.0, коммит `00d273d`) и
 owner decisions Q1–Q4; реализация — `include/riftfall/sgm/**`, тесты — `tests/test_*.cpp`,
-срезы W0–W18 (включая отдельный W7), fix-срезы Fix-R1…R16 и финальный fix-wave W19
-(по findings `aud-dept-full`) на ветке `agent/l1-l3-work` (**HEAD `44dad86`** = W19
-`66868b9` + Fix-R16 `44dad86` + Doc Sync Final — этот документ, in-place поверх
-`44dad86`; Fix-R6 не существует — его замечания закрыты в P0 Cleanup).
-**Статус реализации:** full M1–M10 implemented (W0–W18, W7, Fix-R1…R16, W19); P0-история
-сохранена в §5.
+срезы W0–W18 (включая отдельный W7), fix-срезы Fix-R1…R16, финальный fix-wave W19
+(по findings `aud-dept-full`), W20 (production Gabor/Simplex) и W21 (split accumulation,
+owner variant C) на ветке `agent/l1-l3-work` (**HEAD `d159a77`** = W20; W21 — этот
+документ + код/тесты, in-place поверх `d159a77`; Fix-R6 не существует — его замечания
+закрыты в P0 Cleanup).
+**Статус реализации:** full M1–M10 implemented (W0–W18, W7, Fix-R1…R16, W19, W20, W21);
+P0-история сохранена в §5.
 
 Документ фиксирует:
 
@@ -109,16 +110,24 @@ owner decisions Q1–Q4; реализация — `include/riftfall/sgm/**`, т�
    `evaluate_bake` идёт по слоям `stage == Bake`, `evaluate_full_stack` — по всем
    слоям в порядке плана.
 
-4. **B4 (Σ Ocean accum == |V|) vs Stage 4 literal accumulate — OPEN.**
-   `FlowGraph::accumulate` (W8, буквальный Stage 4, W9 не менял) сбрасывает
-   накопление в 1.0 и добавляет **полное** накопление по каждому исходящему ребру.
-   При ветвлении (out-degree > 1, например cave entrance на склоне сохраняет
-   surface-ребро и получает Subterranean-ребро) масса дублируется, и сумма по
-   Ocean превышает `|V|` (тесты честно наблюдают 9/8 и 11/8). B4 выполняется для
-   **functional routing** (out-degree <= 1). Открытый вопрос владельцу/ПВУ:
-   квалифицировать B4 (scoped to functional routing) или изменить accumulate
-   (делить массу между ветвями) в следующей волне; `massConserved()`,
-   `allNonOceanSingleOut()`, `branchingNodes()` — диагностические помощники.
+4. **B4 (Σ Ocean accum == |V|) vs Stage 4 literal accumulate — CLOSED W21
+   (owner decision «2. Вариант C»).** `FlowGraph::accumulate` (W8) раньше
+   сбрасывал накопление в 1.0 и добавлял **полное** накопление по каждому
+   исходящему ребру; при ветвлении (out-degree > 1, например cave entrance на
+   склоне сохраняет surface-ребро и получает Subterranean-ребро) масса
+   дублировалась, и сумма по Ocean превышала `|V|` (тесты честно наблюдали 9/8
+   и 11/8). Решение владельца: **вариант C — равное деление массы между
+   исходящими рёбрами**. W21: out-degree `k == 0` — нет распространения;
+   `k == 1` — literal Stage 4 (`acc[to] += acc[v]`, functional routing не
+   изменился); `k > 1` — `share = acc[v] / k` каждому исходящему ребру
+   (параллельные/дублирующие рёбра считаются отдельными долями); рабочий
+   буфер `double`, запись `float`. Следствие: **B4 выполняется для любого
+   DAG, где все узлы достигают Ocean (`allReachOcean`), независимо от
+   ветвления**; Stage 4 literal заменён owner-approved вариантом C
+   (`flow_graph.hpp` `[G]` 10, `connect_flow.hpp` `[G]` 8). `massConserved()` —
+   проверка B4; `allNonOceanSingleOut()` и `branchingNodes()` остаются
+   диагностическими помощниками (не предусловие B4). Тесты: 9/8 → 8/8,
+   11/8 → 8/8; см. §2 п.21.
 
 5. **B7 literal `count(erosionDelta != 0) < 0.1 * |TIN_VERTEX|` incoherent с Q4
    sparse.** В Sparse-режиме `TIN_VERTEX` содержит только исключения, поэтому
@@ -290,12 +299,14 @@ owner decisions Q1–Q4; реализация — `include/riftfall/sgm/**`, т�
     validate_plan после arena/hash/map_id гейтов, поэтому tampered arena
     по-прежнему сообщает arena/gate-ошибку первой), F11 (stale docs:
     fixtures README/yaml-комментарии, `bake.hpp` rivers W13, эта errata) —
-    закрыты W19. F2 закрыт W20 (§2 п.20); F4/F5/F6 и minor F7–F10/F14
-    остаются OPEN/известными ограничениями (см. §3 #7, #12, #18, #23–#30).
+    закрыты W19. F2 закрыт W20 (§2 п.20); F4 закрыт W21 (split accumulation,
+    §2 п.21); F5/F6 и minor F7–F10/F14 остаются OPEN/известными ограничениями
+    (см. §3 #12, #18, #23–#30).
     Явный список остающихся open items (без ложного green):
     - **F2** CLOSED W20: gabor/simplex minimal kernels заменены production-ядрами
       (sparse-convolution Gabor + canonical 2D/3D Simplex, §2 п.20, §3 #10);
-    - **F4** B4 vs branching — literal accumulate дублирует массу (§3 #7, §2.4);
+    - **F4** CLOSED W21: split accumulation вариант C — равное деление массы по
+      out-edge, B4 безусловно для DAG с `allReachOcean` (§2 п.4/п.21, §3 #7);
     - **F5** M10 transport remainder: `chunkCoord`/сетка, `readMacroSlice`, `mmap`,
       chip streaming (§3 #18, §2.16);
     - **F6** seed/plates §9.2: `generator_seed` меняет геометрию плит, structure
@@ -368,6 +379,43 @@ owner decisions Q1–Q4; реализация — `include/riftfall/sgm/**`, т�
       `test_adaptive_tin_h1` 25/466 — без изменений; **18/18 PASS**; header
       standalone gabor.hpp/simplex.hpp OK.
 
+21. **W21 — split accumulation (owner decision «2. Вариант C»; закрывает F4).**
+    - `tin/flow_graph.hpp` `FlowGraph::accumulate` (`[G]` 10): сброс
+      `accumulation = 1.0`; `topoSort` (цикл/out-of-range -> reset без
+      распространения); в topo-порядке для каждого узла `v` по исходящим рёбрам
+      (rebuildAdjacency -> `outEdges[v]` в порядке `g.edges`, не зависит от
+      устаревшего кэша; параллельные/дублирующие рёбра — отдельные доли):
+      `k == 0` — ничего; `k == 1` — `acc[to] += acc[v]` (literal Stage 4,
+      functional routing прежний); `k > 1` — equal split
+      `share = acc[v] / k` каждому исходящему ребру. Рабочий буфер `double`,
+      запись `float`. B4 (Σ Ocean accum == |V|) теперь выполняется для любого
+      DAG с `allReachOcean` безусловно.
+    - `flow/connect_flow.hpp` `[G]` 8 переписан: старый caveat «full acc по
+      каждому ребру дублирует массу» удалён; `massConserved()` — проверка B4;
+      `allNonOceanSingleOut()` / `branchingNodes()` — только диагностика (не
+      предусловие B4). `[G]` 4 (duplicate collapse) rationale обновлён: дубли
+      искажали бы число долей равного деления.
+    - Тесты: `test_tin_flow` +3 unit-теста (equal split k=2, дерево с
+      ветвлением/слиянием и k=3, параллельные рёбра как отдельные доли);
+      `test_flow_connects` branching-кейсы: ladder+cave 3->4 было 9/8 стало
+      8/8 (2.5/3.5/4.5/5.5/8.0), ladder+2 sub 4->6/4->2 было 11/8 стало 8/8
+      (3.0/3.5/2.5/8.0), hand-built 2 out-edges 4/3 -> 3/3, zero-length
+      branch 4/4; `test_river_stream_power` branching-графы: downstream accum
+      меньше (6/6 и 8/8), покрытие/Strahler прежние, aCrit 2.5/4.6 даёт пустую
+      сеть (демонстрирует split); `test_full_pipeline`: M4 теперь безусловно
+      `massConserved` / `Σ Ocean == |V|` (N=1124; g1 Ocean sum 1127 -> 1124),
+      M3/M5 добавлены B4 проверки для g2; фактические значения сценария:
+      N=1124, reaches=16, channelEdges=22, aCrit=11.3, particleNonzero=31,
+      deltaIds=31, erosionPoints=8, spChanged=730, sedChanged=86, g3edges=740,
+      bytesSparse=62199, bytesFull=120680 (прочие агрегаты совпали со старым
+      прогоном; жёстких чисел в тесте не было).
+    - Counts WSL g++ 14.2.0 `-O1 -Wall -Wextra -Wpedantic -Werror`:
+      `test_tin_flow` 39/3941 -> **42/3969**; `test_flow_connects` 31/4262 ->
+      **31/4282**; `test_river_stream_power` 35/1109 -> **35/1131**;
+      `test_full_pipeline` 17/132771 -> **17/132774**; остальные 14 сьютов без
+      изменений; **18/18 PASS**; standalone `flow_graph.hpp` (std-only) и
+      `connect_flow.hpp` (flecs path) OK; CMake не менялся.
+
 ## 2.20 Audit trail (aud-dept-p0, aud-dept-full, aud-general-full)
 
 - **aud-dept-p0** — verdict: **pass-with-findings**; findings F1–F4 закрыты
@@ -375,9 +423,9 @@ owner decisions Q1–Q4; реализация — `include/riftfall/sgm/**`, т�
   hardening `bakeToArena`, stale comment `connect_graph.hpp`).
 - **aud-dept-full** — verdict: **pass-with-findings**; major F1/F3/F11/F12/F13
   закрыты W19 (`66868b9`), F1/F3/F11/F12/F13 → CLOSED W19 (см. §2.19, §3 #27–#29,
-  #31, #32). F2 закрыт W20 (§2 п.20, §3 #10); открытыми остаются F4/F5/F6 +
-  minor F7–F10/F14 (owner/PVU; перечислены в §2.19 и §3 #7, #12, #18, #23–#26,
-  #30) — **не green**.
+  #31, #32). F2 закрыт W20 (§2 п.20, §3 #10); F4 закрыт W21 (§2 п.4/п.21, §3 #7);
+  открытыми остаются F5/F6 + minor F7–F10/F14 (owner/PVU; перечислены в §2.19
+  и §3 #12, #18, #23–#26, #30) — **не green**.
 - **aud-general-full** — verdict: **pass-with-findings**; единственное major
   finding **F-A1** — docs-only рассинхрон errata (W19 описан как незакоммиченный,
   MSVC W19 «за lead/не выполнялся»). F-A1 закрыт этим **Doc Sync Final**:
@@ -386,6 +434,10 @@ owner decisions Q1–Q4; реализация — `include/riftfall/sgm/**`, т�
   независимо AVU General), ASan/UBSan W19-затронутые **4/4 suite clean**
   (AVU General; те же counts). АВУ зафиксировал: 18/18 WSL + 18/18 MSVC +
   ASan 4/4 W19.
+- **W21 (in-place поверх `d159a77`, owner decision «2. Вариант C»)** — split
+  accumulation (`flow_graph.hpp [G] 10`, `connect_flow.hpp [G] 8`); F4 CLOSED:
+  B4 безусловно для DAG с `allReachOcean`; тесты/errata обновлены; WSL g++
+  14.2.0 **18/18 PASS**; см. §2 п.21 и §4.
 
 ---
 
@@ -428,6 +480,8 @@ remainder-ы, не входящие в literal M1–M10, перечислены 
   `FlowGraph` (включая mixed-маршрут Surface→Ponor→Subterranean→Spring→Surface),
   Strahler, сегментация на reach, seam-unwrapped полилинии. M4 — W9 mixed builder
   поверх flecs CONNECTS (Ponor/Spring/Subterranean/Portal) + W8 surface routing.
+  W21: `FlowGraph::accumulate` — equal split across out-edges (`[G]` 10),
+  B4 выполняется для любого DAG с `allReachOcean` (см. §2 п.4/п.21).
 - **M5.** `erosion::streamPowerErosion`: итеративное врезание, пишет `baseElevation`
   TIN и `node.elevation` FlowGraph; опциональный reroute callback после каждых 100
   завершённых итераций.
@@ -448,10 +502,11 @@ remainder-ы, не входящие в literal M1–M10, перечислены 
 
 Remainder-ы, явно **НЕ** закрытые literal M1–M10 (см. §3): W3-seam
 периодизация закрыта W19 (F1); warp границ полилиний (spec §246) — OPEN, но
-query-warp hook подключён W19 (F3, §2.12); B4 vs branching (literal accumulate);
-gabor/simplex production-ядра закрыты W20 (F2, §2 п.20); `parse_params(YAML::Node)`
-stubs; M10 transport remainder; full stage1 CMake path (не прогонялся). Minor
-остатки `aud-dept-full`: F7–F10, F14 (§3 #23–#26, #30).
+query-warp hook подключён W19 (F3, §2.12); B4 vs branching закрыт W21 (split
+accumulation вариант C, §2 п.4/п.21); gabor/simplex production-ядра закрыты
+W20 (F2, §2 п.20); `parse_params(YAML::Node)` stubs; M10 transport remainder;
+full stage1 CMake path (не прогонялся). Minor остатки `aud-dept-full`: F7–F10,
+F14 (§3 #23–#26, #30).
 
 ## 2.2 Новые модули W13–W18
 
@@ -669,7 +724,7 @@ stubs; M10 transport remainder; full stage1 CMake path (не прогонялс�
 | 4 | Spec §11.4: ядро RBF для `delta` (Shepard / гаусс / multiquadric) и радиус влияния | owner / PVU | CLOSED `[Г]` W11/W12 + Fix-R12: нормированный Shepard IDW `w = 1/(d²+eps²)`, `epsilon` guard `[1e-150, 1e150]` (Fix-R12), `supportRadius` 0 = без ограничения; владелец может пересмотреть, но текущее `[Г]` зафиксировано |
 | 5 | Spec §11.5: TIN в SHM vs аналитика (хранить только дельты, TIN восстанавливать) | owner | CLOSED (owner Q4): Sparse по умолчанию хранит только exception-вершины (`erosionDelta != 0` или `kind != Regular`), `TIN_FACE` пуст, `tin_storage = 0`, runtime пересобирает через `TinRebuilder`; Full — полный TIN; оба режима пишут `tin_vertex_total` |
 | 6 | Spec §11.6: кэш `OrientationProvider` в `CompiledPlan` vs запрос на лету | PVU | CLOSED `[Г]` W16: без кэша в `CompiledPlan`; `pipeline::PlateNoiseContext` — stateless const провайдер (запрос на лету к `PlateTectonics`), детерминированный; при `nullptr` — `FallbackOrientationProvider` (NaN → fallback плагина) |
-| 7 | B4 vs Stage 4 literal `accumulate`: квалифицировать B4 (functional routing, out-degree <= 1) или делить массу при ветвлении | owner / PVU | **OPEN (aud-dept-full F4)**; W8/W9 accumulate не менялся, тесты наблюдают 9/8 и 11/8 для ветвления; W13 RiverNetwork обрабатывает ветвления консервативно (каждая ветвь — новая reach) |
+| 7 | B4 vs Stage 4 literal `accumulate`: квалифицировать B4 (functional routing, out-degree <= 1) или делить массу при ветвлении | owner / PVU | **CLOSED W21 (owner «2. Вариант C», aud-dept-full F4)**: равное деление массы по исходящим рёбрам (`share = acc/k` при out-degree > 1; `k <= 1` — literal Stage 4); B4 (Σ Ocean == |V|) выполняется безусловно для любого DAG с `allReachOcean`; `allNonOceanSingleOut`/`branchingNodes` — диагностика; тесты 9/8→8/8, 11/8→8/8 (см. §2 п.4/п.21) |
 | 8 | Хранение границ под warp: `polyline` unwarped + warp только query vs искривление границ `warp(p)` при записи/SHM (spec §246/§248) | owner / PVU | Частично W19 (F3): query-warp hook (`makeCurlPlateWarp` + `PlateTectonics::setWarp`) подключён в full_pipeline; сохранённые полилинии границ по-прежнему **unwarped** — искривление при записи/SHM остаётся OPEN (см. §2.12) |
 | 9 | W3-seam для `gabor`, `simplex`, `value`, `perlin`, `ridged_simplex`: периодизация по lon как у curl | PVU / W3-follow-up | **CLOSED W19 (F1)**: все пять переведены на цилиндрическое/хордовое вложение, периодичны на seam `0/2π` и непрерывны (см. §2.13; тесты builtin/evaluator/full_pipeline) |
 | 10 | gabor/simplex минимальные ядра M1-B (шапки: «NOT production Gabor model» / «NOT final production simplex»): принять или заменить каноническими ядрами spec v2.0 | owner / PVU | **CLOSED W20 (F2)** owner «Заменить»: production Simplex (2D/3D канонический + FBM) и production Gabor (sparse-convolution, jittered lattice, Seam wrap, energy norm); ABI/params/стадии сохранены; `[Г]` формулы и counts — §2 п.20, §4; 18/18 PASS |
@@ -707,7 +762,8 @@ stubs; M10 transport remainder; full stage1 CMake path (не прогонялс�
   по `#include "flecs.h"` в CMake offline-пути). После cleanup-батча,
   Fix-R12/Fix-R13, волн W13–W18, Fix-R14/R15 и финального fix-wave **W19**
   (F1/F3/F11/F12/F13) все **18 сьютов PASS**; счётчики подтверждены
-  lead/Audit/exec по фактическому выводу (WSL g++ 14.2.0, включая W19):
+  lead/Audit/exec по фактическому выводу (WSL g++ 14.2.0, включая W19, W20,
+  W21):
 
   | Сьют | test cases | assertions |
   |---|---|---|
@@ -718,17 +774,17 @@ stubs; M10 transport remainder; full stage1 CMake path (не прогонялс�
   | `test_noise_validator` | 22 | 603 |
   | `test_noise_evaluator` | 63 | 909 |
   | `test_noise_stack_fixtures` | 19 | 939 |
-  | `test_tin_flow` | 39 | 3941 |
+  | `test_tin_flow` | 42 | 3969 |
   | `test_plate_voronoi` | 45 | 34486 |
-  | `test_flow_connects` | 31 | 4262 |
+  | `test_flow_connects` | 31 | 4282 |
   | `test_bake_shm` | 39 | 4653 |
   | `test_runtime` | 47 | 9963 |
-  | `test_river_stream_power` | 35 | 1109 |
+  | `test_river_stream_power` | 35 | 1131 |
   | `test_thermal_particle_erosion` | 27 | 2953 |
   | `test_streamlines_sedimentation` | 8 | 3258 |
   | `test_adaptive_tin_h1` | 25 | 466 |
   | `test_yaml_loader` | 48 | 1569 |
-  | `test_full_pipeline` | 17 | 132771 |
+  | `test_full_pipeline` | 17 | 132774 |
 
   Прирост к P0-базе: `runtime` 38/7208 → 44/9894 (W18 sparse-overlay тесты +
   Fix-R15 `h_tect` тесты) → **47/9963** (W19 F12 RBF overflow, F13 validate_plan
@@ -750,6 +806,17 @@ stubs; M10 transport remainder; full stage1 CMake path (не прогонялс�
   адаптивного TIN/ассертов из-за более детального Gabor; жёстких ожиданий
   444 вершин/33 sparse в тестах не было); остальные 16 сьютов без изменений;
   **18/18 PASS**; standalone-компиляция `gabor.hpp`/`simplex.hpp` OK.
+  **W21** (split accumulation, §2 п.21): WSL g++ 14.2.0 — `tin_flow`
+  39/3941 → **42/3969** (+3 unit-теста: equal split k=2, ветвление+слияние
+  k=3, параллельные рёбра), `flow_connects` 31/4262 → **31/4282** (branching
+  9/8→8/8, 11/8→8/8, hand-built 4/3→3/3, zero-length 4/4), `river_stream_power`
+  35/1109 → **35/1131** (split accum checks + aCrit 2.5/4.6 empty-network),
+  `full_pipeline` 17/132771 → **17/132774** (M4 безусловный B4, M3/M5 B4 для
+  g2; сценарий N=1124: g1 Ocean sum 1127→1124, reaches=16, channelEdges=22,
+  aCrit=11.3, particleNonzero=31, deltaIds=31, erosionPoints=8, spChanged=730,
+  sedChanged=86, g3edges=740, bytesSparse=62199, bytesFull=120680); остальные
+  14 сьютов без изменений; **18/18 PASS**; standalone `flow_graph.hpp`
+  (std-only) и `connect_flow.hpp` (flecs path) OK; CMake не менялся.
 
 - **ASan/UBSan:** три независимых прогона, все clean:
   - P0-подмножество (W0–W12) — `aud-dept-p0`;
@@ -806,12 +873,12 @@ stubs; M10 transport remainder; full stage1 CMake path (не прогонялс�
 
 ---
 
-## 5. Срезы/коммиты (ветка `agent/l1-l3-work`: P0 + W7 + Fix-R1…R16 + W13–W19)
+## 5. Срезы/коммиты (ветка `agent/l1-l3-work`: P0 + W7 + Fix-R1…R16 + W13–W21)
 
-Актуальные хеши из `git log --oneline` (**HEAD `44dad86`** = Fix-R16; ниже по
-истории W19 `66868b9`, затем Doc Sync `cd70c6b`; ветка `agent/l1-l3-work`).
-Doc Sync Final — этот документ, in-place поверх `44dad86` (рабочее дерево;
-коммит создаёт lead):
+Актуальные хеши из `git log --oneline` (**HEAD `d159a77`** = W20; ниже по
+истории `44dad86` = Fix-R16, затем W19 `66868b9`, Doc Sync `cd70c6b`; ветка
+`agent/l1-l3-work`). W21 — этот документ + код/тесты, in-place поверх
+`d159a77` (рабочее дерево; коммит создаёт lead):
 
 | Срез | Коммит | Содержание |
 |---|---|---|
@@ -851,16 +918,17 @@ Doc Sync Final — этот документ, in-place поверх `44dad86` (�
 | W19 | `66868b9` | `fix(noise/plate/runtime): W19 final fix-wave - seam-periodic plugins, curl plate warp, RBF guard, validate_plan` — финальный fix-wave по `aud-dept-full`: F1 seam-периодизация W3-плагинов (`noise/plugins/{gabor,simplex,value,perlin,ridged_simplex}.hpp`), F3 curl warp hook в `pipeline/h1.hpp` + `test_full_pipeline`, F12 RBF overflow guard (`runtime/rbf.hpp`), F13 `validate_plan` в `runtime/chunk_gen.hpp` + `[G]` 11/12, F11 docs (`fixtures/noise` README/yaml-комментарии, `bake/bake.hpp` rivers, эта errata); тесты `test_noise_plugins_builtin` 21/1080, `test_noise_evaluator` 63/909, `test_runtime` 47/9963, `test_full_pipeline` 17/60785; 18/18 PASS |
 | Fix-R16 | `44dad86` | `test: Fix-R16 - rename MSVC far macro identifier in test_runtime (W19 regression)` — в `tests/test_runtime.cpp` переименован идентификатор, конфликтовавший с MSVC-макросом `far` (W19-регрессия); после него MSVC offline build + `ctest` 18/18 Passed |
 | Doc Sync Final | рабочее дерево поверх `44dad86` (in-place, `worktree:false`; коммит создаёт lead) | `docs: sync spec-errata` — закрытие F-A1 (`aud-general-full`, docs-only): HEAD `44dad86` (= W19 `66868b9` + Fix-R16 `44dad86`), §4 MSVC `ctest` 18/18 Passed после W19/Fix-R16, ASan/UBSan W19 4/4 clean (AVU General), §2.20 audit trail, явный список open items; код/тесты/CMake/spec v2.0 не менялись |
-| W20 | рабочее дерево поверх `44dad86` (in-place, `worktree:false`; коммит создаёт lead) | `feat(noise): W20 production Gabor + Simplex` — `noise/plugins/simplex.hpp` (канонический Simplex 2D/3D + FBM), `noise/plugins/gabor.hpp` (sparse-convolution Gabor: jittered lattice на цилиндре, wrap lon-ячеек по M, Gabor kernel с анизотропией, orientation provider/fallback, energy norm), `tests/test_noise_plugins_builtin.cpp` (21/1080 → 27/2406), errata §2 п.20/#10/F2/counts; ABI/params/стадии сохранены; `full_pipeline` 17/60785 → 17/132771 без правки теста; WSL g++ 14.2.0 **18/18 PASS** |
+| W20 | `d159a77` (поверх `44dad86`; in-place, `worktree:false`; коммит создал lead) | `feat(noise): W20 production Gabor + Simplex` — `noise/plugins/simplex.hpp` (канонический Simplex 2D/3D + FBM), `noise/plugins/gabor.hpp` (sparse-convolution Gabor: jittered lattice на цилиндре, wrap lon-ячеек по M, Gabor kernel с анизотропией, orientation provider/fallback, energy norm), `tests/test_noise_plugins_builtin.cpp` (21/1080 → 27/2406), errata §2 п.20/#10/F2/counts; ABI/params/стадии сохранены; `full_pipeline` 17/60785 → 17/132771 без правки теста; WSL g++ 14.2.0 **18/18 PASS** |
+| W21 | рабочее дерево поверх `d159a77` (in-place, `worktree:false`; коммит создаёт lead) | `feat(tin/flow): W21 split accumulation (owner variant C)` — `FlowGraph::accumulate`: equal split по out-edges при out-degree > 1 (`flow_graph.hpp [G] 10`), `connect_flow.hpp [G] 8` переписан (B4 безусловно для DAG с `allReachOcean`; helpers — диагностика), `test_tin_flow` 42/3969, `test_flow_connects` 31/4282, `test_river_stream_power` 35/1131, `test_full_pipeline` 17/132774 (M4 безусловный B4; N=1124, g1 Ocean sum 1127→1124), errata §2 п.4/п.21, §3 #7 closed, F4 closed; WSL g++ 14.2.0 **18/18 PASS** |
 
 Примечания к таблице:
 
 - Отдельного коммита `Fix-R6` в истории нет: R6-замечания были non-blocking
   (косметика/документация) и закрыты в P0 Cleanup (`6ba8377`) вместе с R9–R11;
   коммитов `Fix-R9`/`Fix-R10`/`Fix-R11` также нет.
-- Таблица упорядочена по логическим срезам W0–W18 + Fix-R1…R16 + W19;
-  фактический линейный `git log --oneline` (новые сверху) на HEAD `44dad86`:
-  Fix-R16 (`44dad86`), W19 (`66868b9`), Doc Sync (`cd70c6b`), Fix-R15
+- Таблица упорядочена по логическим срезам W0–W18 + Fix-R1…R16 + W19 + W20 + W21;
+  фактический линейный `git log --oneline` (новые сверху) на HEAD `d159a77`:
+  W20 (`d159a77`), Fix-R16 (`44dad86`), W19 (`66868b9`), Doc Sync (`cd70c6b`), Fix-R15
   (`38a6a71`), W18 (`5931ac6`), W17 (`7aba6ae`),
   W16 (`ebd06b6`), W15 (`78cb253`), W14 (`8ed770a`), W13 (`f71604d`),
   Fix-R14 (`6f48304`), Fix-R13 (`8f13dd4`), Fix-R12 (`50d2249`),
@@ -880,10 +948,12 @@ Doc Sync Final — этот документ, in-place поверх `44dad86` (�
   добавляют новые модули M3–M10; Fix-R15 (`38a6a71`) добавляет optional
   `tectonics` в runtime (default `nullptr` сохраняет W12 путь); W19 (`66868b9`)
   — финальный fix-wave F1/F3/F11/F12/F13; Fix-R16 (`44dad86`) — MSVC-rename
-  `far`-идентификатора в `test_runtime.cpp`.
-- Документ синхронизирован по факту: HEAD `44dad86` = W19 `66868b9` + Fix-R16
-  `44dad86`; Doc Sync Final и W20 внесены in-place (`worktree:false`, один
-  writer на срез; коммит создаёт lead).
+  `far`-идентификатора в `test_runtime.cpp`; W20 (`d159a77`) — production
+  Gabor/Simplex; W21 — split accumulation (меняет production-поведение
+  `FlowGraph::accumulate` для ветвления, functional routing без изменений).
+- Документ синхронизирован по факту: HEAD `d159a77` = W20 (поверх `44dad86` =
+  W19 `66868b9` + Fix-R16 `44dad86`); W21 внесён in-place поверх `d159a77`
+  (`worktree:false`, один writer на срез; коммит создаёт lead).
 
 ---
 
@@ -926,11 +996,13 @@ Doc Sync Final — этот документ, in-place поверх `44dad86` (�
   `noise/map_config_loader.hpp`, `noise/plugin_params_adapter.hpp` — W17:
   std-only YAML subset границы, строгий парсинг MapConfig, `ParamValue` adapter
   для builtin plugins (W17; `parse_params(YAML::Node)` заглушки остаются).
-- `include/riftfall/sgm/tin/flow_graph.hpp` — `[G]` 1–9 (surface routing,
-  breaching, Ponor exclusion, B1 tension, B4 helper).
+- `include/riftfall/sgm/tin/flow_graph.hpp` — `[G]` 1–10 (surface routing,
+  breaching, Ponor exclusion, B1 tension, B4 helper; `[G]` 10 — equal-split
+  accumulation variant C, B4 безусловно для DAG с `allReachOcean`).
 - `include/riftfall/sgm/flow/connect_flow.hpp`, `flow/connect_graph.hpp` — `[G]`
   Q2/Q3, классификация Ponor/Spring, duplicate-collapse, Ocean-outgoing fail,
-  B4 caveat.
+  `[G]` 8 — split accumulation variant C, B4 unconditional; helpers
+  (`massConserved`, `allNonOceanSingleOut`, `branchingNodes`) — диагностика.
 - `include/riftfall/sgm/plate/cylinder_voronoi.hpp`,
   `plate/plate_tectonics.hpp` — `[G]` Delaunay на universal cover, per-component
   границы, warp hook (OPEN).

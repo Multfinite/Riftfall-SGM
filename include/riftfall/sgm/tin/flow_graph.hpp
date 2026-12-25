@@ -78,8 +78,10 @@
 //    means from appears earlier than to). Ready set = min-heap by vertex id
 //    ascending (deterministic tie-break). Covers all nodes; any cycle or
 //    out-of-range edge endpoint -> failure Result. accumulate() resets all
-//    accumulations to 1.0, then propagates in topo order; on a cyclic graph
-//    topoSort fails and accumulation is left at the reset value (idempotent).
+//    accumulations to 1.0, then propagates in topo order with split
+//    accumulation across out-edges (owner decision variant C, see [G] 10); on
+//    a cyclic graph topoSort fails and accumulation is left at the reset
+//    value (idempotent).
 //
 // 7. B1 tension (spec Appendix B.1 vs Stage 3 breaching). Literal B1 says
 //    "kind == Regular => steepestDescent(v) != v OR kind in {Ponor, Ocean}"
@@ -99,9 +101,30 @@
 //    flow/connect_flow.hpp fills it. This header stays std-only (no flecs).
 //
 // 9. B2 / B4 helpers: reachableToOcean(), allReachOcean(),
-//    allNonOceanRouted(), oceanHasNoOutgoing(); accumulation uses float and
-//    B4 (sum of Ocean accumulations == |V| when every node reaches Ocean) is
-//    checked in tests with a small tolerance.
+//    allNonOceanRouted(), oceanHasNoOutgoing(). Accumulation is computed in a
+//    double working buffer and stored as float ([G] 10); B4 (sum of Ocean
+//    accumulations == |V|) holds for every acyclic graph in which every node
+//    reaches Ocean (allReachOcean) and is checked in tests with a small
+//    tolerance.
+//
+// 10. Split accumulation across out-edges (owner decision "variant C",
+//     RESOLVED B4/Stage 4 conflict). For each node v in topo order, with
+//     k = out-degree(v) counting EVERY edge in g.edges whose from == v
+//     (parallel/duplicate edges count as separate shares):
+//       - k == 0: no propagation;
+//       - k == 1: acc[to] += acc[v] (Stage 4 literal; functional routing is
+//         unchanged, including exact integer accumulation values);
+//       - k > 1: EQUAL SPLIT - share = acc[v] / k, added to every outgoing
+//         edge's target.
+//     Outgoing edges come from the rebuilt adjacency (outEdges[v] is filled in
+//     g.edges order by rebuildAdjacency), so the result is deterministic and
+//     independent of any stale caller cache. The working buffer is double
+//     (mass-conservation precision), converted to float when written back to
+//     nodes[i].accumulation. Consequence: B4 now holds for ANY acyclic graph
+//     with allReachOcean, independently of branching; the old "full acc along
+//     every out-edge" duplication caveat is removed. allNonOceanSingleOut() /
+//     branchingNodes() in flow/connect_flow.hpp stay diagnostic helpers only
+//     (not a B4 precondition).
 
 #include <algorithm>
 #include <cmath>
@@ -229,19 +252,36 @@ public:
         return core::Result<std::vector<std::uint32_t>>::success(std::move(order));
     }
 
-    // Reset accumulation to 1.0 and propagate downstream in topo order
-    // (idempotent; no-op propagation on a cyclic graph). See header [G] 6.
+    // Reset accumulation to 1.0 and propagate downstream in topo order using
+    // EQUAL SPLIT across out-edges for branching nodes (out-degree > 1);
+    // out-degree <= 1 keeps the Stage 4 literal behaviour. Owner decision
+    // "variant C"; see header [G] 6 and [G] 10. Idempotent; no-op propagation
+    // on a cyclic graph leaves accumulation at the reset value.
     void accumulate() {
         for (FlowNode& n : nodes) n.accumulation = 1.0f;
         const auto order = topoSort();
         if (!order.ok()) return;
-        rebuildAdjacency();
+        rebuildAdjacency();  // deterministic: outEdges[v] in g.edges order
+        const std::size_t n = nodes.size();
+        std::vector<double> acc(n, 1.0);
         for (std::uint32_t v : order.value()) {
-            const float acc = nodes[v].accumulation;
-            for (std::uint32_t ei : outEdges[v]) {
-                const std::uint32_t to = edges[ei].to;
-                nodes[to].accumulation += acc;
+            const std::vector<std::uint32_t>& out = outEdges[v];
+            const std::size_t k = out.size();
+            if (k == 0) continue;
+            if (k == 1) {
+                // Stage 4 literal for functional routing (unchanged).
+                acc[edges[out[0]].to] += acc[v];
+                continue;
             }
+            // Variant C: equal split; every outgoing edge (including parallel
+            // or duplicate edges) receives its own share.
+            const double share = acc[v] / static_cast<double>(k);
+            for (std::uint32_t ei : out) {
+                acc[edges[ei].to] += share;
+            }
+        }
+        for (std::size_t i = 0; i < n; ++i) {
+            nodes[i].accumulation = static_cast<float>(acc[i]);
         }
     }
 

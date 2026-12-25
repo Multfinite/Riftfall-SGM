@@ -814,6 +814,18 @@ TEST_CASE("river: branching out-degree 2 (surface + sub) covers all channel edge
         {3, 5, FlowEdgeKind::Subterranean},
     };
     const tin_ns::FlowGraph g = makeGraph(std::move(nodes), links);
+    // Variant C split: 0->1 gives 1 acc 2; node 1 (out-degree 2) splits 2
+    // equally (1 each) into 2 and 3 -> downstream accum is smaller than the
+    // old duplication values (old: 2=3, 3=3, 4=4, 5=4).
+    CHECK(g.nodes[0].accumulation == doctest::Approx(1.0f));
+    CHECK(g.nodes[1].accumulation == doctest::Approx(2.0f));
+    CHECK(g.nodes[2].accumulation == doctest::Approx(2.0f));
+    CHECK(g.nodes[3].accumulation == doctest::Approx(2.0f));
+    CHECK(g.nodes[4].accumulation == doctest::Approx(3.0f));
+    CHECK(g.nodes[5].accumulation == doctest::Approx(3.0f));
+    CHECK(flow_ns::oceanAccumulationSum(g) == doctest::Approx(6.0).epsilon(1e-5));
+    CHECK(flow_ns::massConserved(g));
+
     auto res = river::extractRiverNetwork(g, 0.5f);
     REQUIRE(res.ok());
     const river::RiverNetwork& net = res.value();
@@ -843,6 +855,12 @@ TEST_CASE("river: branching out-degree 2 (surface + sub) covers all channel edge
     for (std::size_t i = 1; i < cov.size(); ++i) {
         CHECK(cov[i] != cov[i - 1]);
     }
+
+    // With split accumulation the branch nodes have acc 2 (< 2.5), so aCrit
+    // 2.5 yields no channel edges (old duplication had 3 and would not).
+    auto high = river::extractRiverNetwork(g, 2.5f);
+    REQUIRE(high.ok());
+    CHECK(high.value().reaches.empty());
 }
 
 TEST_CASE("river: W9 ladder branching cave entrance (surface + Subterranean) coverage") {
@@ -865,6 +883,22 @@ TEST_CASE("river: W9 ladder branching cave entrance (surface + Subterranean) cov
     }
     CHECK(out1 == 2u);
 
+    // Variant C split (node 1 out-degree 2: surface 1->6 + sub 1->7):
+    //   0:1, 1:1, 2:1, 3:1, 5:1,
+    //   4 = 1 + 1(0) + 1(5) = 3 (Ponor -> sole sub out 4->6),
+    //   6 = 1 + 0.5(1) + 3(4) = 4.5,
+    //   7(Ocean) = 1 + 1(2) + 1(3) + 0.5(1) + 4.5(6) = 8.0 == |V|.
+    CHECK(g.nodes[0].accumulation == doctest::Approx(1.0f));
+    CHECK(g.nodes[1].accumulation == doctest::Approx(1.0f));
+    CHECK(g.nodes[2].accumulation == doctest::Approx(1.0f));
+    CHECK(g.nodes[3].accumulation == doctest::Approx(1.0f));
+    CHECK(g.nodes[4].accumulation == doctest::Approx(3.0f));
+    CHECK(g.nodes[5].accumulation == doctest::Approx(1.0f));
+    CHECK(g.nodes[6].accumulation == doctest::Approx(4.5f));
+    CHECK(g.nodes[7].accumulation == doctest::Approx(8.0f));
+    CHECK(flow_ns::oceanAccumulationSum(g) == doctest::Approx(8.0).epsilon(1e-5));
+    CHECK(flow_ns::massConserved(g));
+
     auto res = river::extractRiverNetwork(g, 0.5f);
     REQUIRE(res.ok());
     CHECK(coveredEdgeKeys(res.value(), g) == channelEdgeKeys(g, 0.5f));
@@ -882,6 +916,12 @@ TEST_CASE("river: W9 ladder branching cave entrance (surface + Subterranean) cov
         if (std::get<0>(k) == 1u && std::get<1>(k) == 7u) ++count17;
     }
     CHECK(count17 == 1u);
+
+    // Split makes downstream accum smaller (old duplication gave node 6 = 5):
+    // at aCrit 4.6 no non-Ocean node exceeds the threshold -> empty network.
+    auto high = river::extractRiverNetwork(g, 4.6f);
+    REQUIRE(high.ok());
+    CHECK(high.value().reaches.empty());
 }
 
 TEST_CASE("river: extraction is deterministic 2x (bitwise identical networks)") {

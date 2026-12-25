@@ -34,7 +34,7 @@
 // [G5] Thermal: criticalTan=0.15, iters=3, rate=0.05.
 // [G6] Particle: particles=8, iterations=6, seed = genSeed ^ 0xABCDEF
 //      (budget tuned so the natural nonzero-delta density stays < 10% = B7;
-//      observed 35/444 = 7.9%).
+//      observed 31/1124 = 2.8% under W21 split accumulation).
 // [G7] aCrit is chosen adaptively: first of {maxAccum*0.10, maxAccum*0.05,
 //      maxAccum*0.02, 20, 10, 5, 3, 2, 1.5} that yields a non-empty network.
 // [G8] Streamline params: widthScale=0.002, floodplainFactor=2.5,
@@ -1258,7 +1258,7 @@ TEST_CASE("M2/M3: adaptive TIN refines h1_bake, canonical lon, deterministic") {
 // M4 — CONNECTS flow: 2 Subterranean + 1 Portal, B2/B3, topoSort
 // ===========================================================================
 
-TEST_CASE("M4: CONNECTS flow (2 Subterranean + 1 Portal), B2/B3, branching note") {
+TEST_CASE("M4: CONNECTS flow (2 Subterranean + 1 Portal), B2/B3/B4, branching split") {
     const RunResult& R = sameSeedRun();
     const std::size_t N = R.tinFinal.vertices.size();
     REQUIRE(R.g1.nodes.size() == N);
@@ -1308,17 +1308,15 @@ TEST_CASE("M4: CONNECTS flow (2 Subterranean + 1 Portal), B2/B3, branching note"
     CHECK(R.connectIds[0] != R.connectIds[2]);
 
     // Branching is expected (high sources keep their surface edge and gain a
-    // Subterranean edge): B4 massConserved is NOT required when branching;
-    // it is asserted only for functional single-out routing (spec §5 Stage 4
-    // / W9 [G] 8).
+    // Subterranean/Portal edge). Variant C equal split ([G] 8): B4 holds
+    // unconditionally for this DAG because every node reaches Ocean;
+    // allNonOceanSingleOut()/branchingNodes() are diagnostic only.
     const std::vector<std::uint32_t> br = flow_ns::branchingNodes(R.g1);
     CHECK(!br.empty());
     CHECK(!flow_ns::allNonOceanSingleOut(R.g1));
-    if (flow_ns::allNonOceanSingleOut(R.g1)) {
-        CHECK(flow_ns::massConserved(R.g1));
-    } else {
-        CHECK(flow_ns::oceanAccumulationSum(R.g1) > 0.0);
-    }
+    CHECK(flow_ns::massConserved(R.g1));
+    CHECK(flow_ns::oceanAccumulationSum(R.g1) ==
+          doctest::Approx(static_cast<double>(N)).epsilon(1e-4));
 }
 
 // ===========================================================================
@@ -1470,6 +1468,9 @@ TEST_CASE("M3/M5: post-erosion flow + river extraction (non-empty, coverage, B6)
     CHECK(R.g2.oceanHasNoOutgoing());
     CHECK(flow_ns::allSubterraneanHaveConnect(R.g2));
     CHECK(flow_ns::allSurfaceEdgesArePlain(R.g2));
+    CHECK(flow_ns::massConserved(R.g2));  // B4 (variant C split)
+    CHECK(flow_ns::oceanAccumulationSum(R.g2) ==
+          doctest::Approx(static_cast<double>(N)).epsilon(1e-4));
     auto topo = R.g2.topoSort();
     CHECK(topo.ok());
 

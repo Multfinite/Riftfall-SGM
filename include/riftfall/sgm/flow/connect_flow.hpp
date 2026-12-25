@@ -56,8 +56,10 @@
 // 4. Duplicate CONNECTS flow entities that resolve to the SAME DIRECTED pair
 //    (from, to) are COLLAPSED into one FlowEdge: the entity with the smallest
 //    flecs id (first in iteration order) supplies connect_id and medium_type;
-//    the duplicates stay in flecs untouched. Rationale: parallel FlowEdges
-//    would duplicate mass under FlowGraph::accumulate (see [G] 8).
+//    the duplicates stay in flecs untouched. Rationale: one CONNECTS pair is
+//    one physical route; parallel FlowEdges would also count as extra
+//    outgoing edges at the same node and distort the equal-split share under
+//    FlowGraph::accumulate (see [G] 8).
 //    Flow entities with DIFFERENT directed pairs are all kept, including
 //    several out-edges from one vertex (branching, see [G] 8) and opposite
 //    directions (which form a cycle -> failure, [G] 7).
@@ -104,25 +106,26 @@
 //    Final checks: oceanHasNoOutgoing(), allNonOceanRouted(),
 //    allSubterraneanHaveConnect(), allReachOcean() (B2) - failure otherwise.
 //
-// 8. B4 / accumulate caveat + SPEC-QUALIFICATION [G]. FlowGraph::accumulate
-//    (W8, spec Stage 4 literal; NOT modified by W9) resets accumulation to
-//    1.0 and adds the FULL accumulation along EVERY outgoing edge. B4
-//    (sum of Ocean accumulations == |V|, Appendix B) is a spec invariant that
-//    holds for FUNCTIONAL routing, i.e. every non-Ocean node has out-degree
-//    <= 1 (the mixed chain Surface -> Ponor -> Subterranean -> Spring ->
-//    Surface -> Ocean and any CONNECTS layout without branching nodes). A
-//    BRANCHING node (out-degree > 1: a cave entrance on a slope keeps its
-//    surface edge and gains a Subterranean edge, or several caves leave one
-//    vertex) duplicates upstream mass per branch, so the Ocean sum exceeds
-//    |V|. This is a SPEC CONFLICT between Stage 4 literal accumulate and
-//    Appendix B4: W9 keeps the Stage 4 literal behaviour (tests honestly
-//    observe 9/8 and 11/8) and escalates to the owner/PVU for qualification
-//    (errata) - either B4 is scoped to functional routing (out-degree <= 1)
-//    or accumulate splits mass across branches in a later wave.
-//    massConserved() and allNonOceanSingleOut() are DIAGNOSTIC helpers (not
-//    build gates); branchingNodes() lists the nodes with out-degree > 1 for
-//    W11/W12 diagnostics. All three count g.edges directly and do not depend
-//    on the adjacency cache (g.outEdges).
+// 8. B4 / accumulate: SPLIT ACCUMULATION, variant C (RESOLVED). FlowGraph::
+//    accumulate (tin/flow_graph.hpp [G] 10) resets accumulation to 1.0 and
+//    propagates downstream in topo order with EQUAL SPLIT across out-edges:
+//      - out-degree k == 0: no propagation;
+//      - k == 1: acc[to] += acc[v] (Stage 4 literal; functional routing);
+//      - k > 1: each outgoing edge receives share = acc[v] / k (parallel or
+//        duplicate edges count as separate shares).
+//    This is the owner-approved resolution of the Stage 4 literal vs Appendix
+//    B4 conflict: no upstream mass is duplicated. B4 (sum of Ocean
+//    accumulations == |V|) therefore holds for EVERY acyclic graph in which
+//    every node reaches Ocean (allReachOcean), independent of branching
+//    (the two ladder branching layouts that previously observed 9/8 and 11/8
+//    now observe 8/8). The old Stage 4 literal "full acc along every out-edge"
+//    behaviour is superseded by variant C.
+//    massConserved() is the B4 check (allReachOcean + Ocean sum within
+//    relTol); allNonOceanSingleOut() and branchingNodes() remain DIAGNOSTIC
+//    helpers only (functional-routing indicator / list of nodes with
+//    out-degree > 1 for W11/W12 diagnostics) and are NOT B4 preconditions.
+//    All helpers count g.edges directly and do not depend on the adjacency
+//    cache (g.outEdges).
 //
 // 9. Edge emission order (deterministic): surface edges ascending by from id,
 //    then Subterranean edges ascending by connect entity id. TIN elevations
@@ -172,6 +175,7 @@ inline bool allSurfaceEdgesArePlain(const tin::FlowGraph& g) {
 
 // [G] 8 diagnostic: nodes with out-degree > 1 (branching), ascending node id.
 // Counts g.edges directly so it does not depend on the g.outEdges cache.
+// Diagnostic only: not a B4 precondition after split accumulation (variant C).
 inline std::vector<std::uint32_t> branchingNodes(const tin::FlowGraph& g) {
     const std::size_t n = g.nodes.size();
     std::vector<std::uint8_t> outCount(n, 0);
@@ -186,9 +190,11 @@ inline std::vector<std::uint32_t> branchingNodes(const tin::FlowGraph& g) {
     return out;
 }
 
-// B4 precondition [G] 8: every non-Ocean node has at most one outgoing edge.
-// Reads g.edges directly (via branchingNodes), not the adjacency cache, so
-// hand-built graphs do not need rebuildAdjacency() first.
+// Functional-routing diagnostic [G] 8: every non-Ocean node has at most one
+// outgoing edge. Reads g.edges directly (via branchingNodes), not the
+// adjacency cache, so hand-built graphs do not need rebuildAdjacency() first.
+// Diagnostic only: B4 (massConserved) does not require single-out after split
+// accumulation (variant C).
 inline bool allNonOceanSingleOut(const tin::FlowGraph& g) {
     for (std::uint32_t v : branchingNodes(g)) {
         if (g.nodes[v].kind != core::NodeKind::Ocean) return false;
@@ -206,7 +212,8 @@ inline double oceanAccumulationSum(const tin::FlowGraph& g) {
 }
 
 // B4: every node reaches Ocean AND sum of Ocean accumulations == |V|
-// (relative tolerance relTol, absolute floor 1 node). See [G] 8.
+// (relative tolerance relTol, absolute floor 1 node). Holds for any DAG with
+// allReachOcean after split accumulation (variant C; [G] 8).
 inline bool massConserved(const tin::FlowGraph& g, float relTol = 1e-5f) {
     if (!g.allReachOcean()) return false;
     const double n = static_cast<double>(g.nodes.size());

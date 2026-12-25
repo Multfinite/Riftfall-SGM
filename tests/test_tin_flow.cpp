@@ -806,6 +806,107 @@ TEST_CASE("FlowGraph: J-shaped confluence accumulation exact values") {
     CHECK(oceanAccumulationSum(g) == doctest::Approx(5.0));
 }
 
+TEST_CASE("FlowGraph: branching splits accumulation equally across 2 out-edges") {
+    // Hand-built DAG: 0 branches to 1 and 2, both merge into Ocean 3.
+    // Variant C [G] 10: out-degree 2 -> share = acc[0] / 2 = 0.5 each.
+    FlowGraph g;
+    g.nodes.resize(4);
+    for (std::uint32_t i = 0; i < 4; ++i) {
+        g.nodes[i].id = i;
+        g.nodes[i].elevation = static_cast<float>(10 - i);
+    }
+    g.nodes[3].kind = NodeKind::Ocean;
+    auto mkEdge = [](std::uint32_t a, std::uint32_t b) {
+        FlowEdge e;
+        e.from = a;
+        e.to = b;
+        e.length = 1.0f;
+        return e;
+    };
+    g.edges = {mkEdge(0, 1), mkEdge(0, 2), mkEdge(1, 3), mkEdge(2, 3)};
+    g.rebuildAdjacency();
+
+    g.accumulate();
+    CHECK(g.allReachOcean());
+    CHECK(g.nodes[0].accumulation == doctest::Approx(1.0f));
+    CHECK(g.nodes[1].accumulation == doctest::Approx(1.5f));  // 1 + 0.5
+    CHECK(g.nodes[2].accumulation == doctest::Approx(1.5f));  // 1 + 0.5
+    CHECK(g.nodes[3].accumulation == doctest::Approx(4.0f));  // 1 + 1.5 + 1.5
+    CHECK(oceanAccumulationSum(g) == doctest::Approx(4.0).epsilon(1e-6));
+
+    // Determinism + idempotence: repeat accumulate yields the same field.
+    g.accumulate();
+    CHECK(g.nodes[0].accumulation == doctest::Approx(1.0f));
+    CHECK(g.nodes[1].accumulation == doctest::Approx(1.5f));
+    CHECK(g.nodes[2].accumulation == doctest::Approx(1.5f));
+    CHECK(g.nodes[3].accumulation == doctest::Approx(4.0f));
+    CHECK(oceanAccumulationSum(g) == doctest::Approx(4.0).epsilon(1e-6));
+}
+
+TEST_CASE("FlowGraph: branching tree with merge and out-degree 3 conserves mass (B4)") {
+    // 0 -> {1,2,3}, each -> 4, 4 -> 5 (Ocean). Node 0 has out-degree 3.
+    // 0: 1; 1,2,3: 1 + 1/3; 4: 1 + 3*(4/3) = 5; 5: 1 + 5 = 6 == |V|.
+    FlowGraph g;
+    g.nodes.resize(6);
+    for (std::uint32_t i = 0; i < 6; ++i) {
+        g.nodes[i].id = i;
+        g.nodes[i].elevation = static_cast<float>(12 - i);
+    }
+    g.nodes[5].kind = NodeKind::Ocean;
+    auto mkEdge = [](std::uint32_t a, std::uint32_t b) {
+        FlowEdge e;
+        e.from = a;
+        e.to = b;
+        e.length = 1.0f;
+        return e;
+    };
+    g.edges = {mkEdge(0, 1), mkEdge(0, 2), mkEdge(0, 3), mkEdge(1, 4),
+               mkEdge(2, 4), mkEdge(3, 4), mkEdge(4, 5)};
+    g.rebuildAdjacency();
+
+    g.accumulate();
+    CHECK(g.allReachOcean());
+    CHECK(g.nodes[0].accumulation == doctest::Approx(1.0f));
+    for (std::uint32_t v = 1; v <= 3; ++v) {
+        CHECK(g.nodes[v].accumulation == doctest::Approx(4.0f / 3.0f));
+    }
+    CHECK(g.nodes[4].accumulation == doctest::Approx(5.0f));
+    CHECK(g.nodes[5].accumulation == doctest::Approx(6.0f));
+    CHECK(oceanAccumulationSum(g) == doctest::Approx(6.0).epsilon(1e-6));
+
+    // Two accumulate passes are bitwise identical (determinism).
+    std::vector<float> first;
+    for (const FlowNode& n : g.nodes) first.push_back(n.accumulation);
+    g.accumulate();
+    for (std::size_t i = 0; i < g.nodes.size(); ++i) {
+        CHECK(g.nodes[i].accumulation == first[i]);
+    }
+}
+
+TEST_CASE("FlowGraph: parallel out-edges count as separate shares") {
+    // 0 has two parallel edges to Ocean 1: k = 2, each gets 0.5, total 2 == |V|.
+    FlowGraph g;
+    g.nodes.resize(2);
+    g.nodes[0].id = 0;
+    g.nodes[0].elevation = 5.0f;
+    g.nodes[1].id = 1;
+    g.nodes[1].elevation = 0.0f;
+    g.nodes[1].kind = NodeKind::Ocean;
+    auto mkEdge = [](std::uint32_t a, std::uint32_t b) {
+        FlowEdge e;
+        e.from = a;
+        e.to = b;
+        e.length = 1.0f;
+        return e;
+    };
+    g.edges = {mkEdge(0, 1), mkEdge(0, 1)};
+    g.rebuildAdjacency();
+    g.accumulate();
+    CHECK(g.nodes[0].accumulation == doctest::Approx(1.0f));
+    CHECK(g.nodes[1].accumulation == doctest::Approx(2.0f));
+    CHECK(oceanAccumulationSum(g) == doctest::Approx(2.0));
+}
+
 TEST_CASE("FlowGraph: ocean classification and no outgoing ocean edges") {
     const auto rt = buildTriangle();  // heights 10, 20, 40
     REQUIRE(rt.ok());

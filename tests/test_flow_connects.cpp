@@ -1065,7 +1065,7 @@ TEST_CASE("FlowConnect: declared dry Tin Ponor fails honestly; with outlet it bu
     }())));
 }
 
-TEST_CASE("FlowConnect: Spring sink is breached; branching cave source duplicates mass") {
+TEST_CASE("FlowConnect: Spring sink is breached; branching cave source splits mass (B4)") {
     const auto rt = buildLadder();
     REQUIRE(rt.ok());
     const Tin& tin = rt.value();
@@ -1109,14 +1109,28 @@ TEST_CASE("FlowConnect: Spring sink is breached; branching cave source duplicate
 
     // Branching: vertex 3 now has surface out AND Subterranean out.
     CHECK(g.outEdgesOf(3).size() == 2u);
-    CHECK_FALSE(flow::allNonOceanSingleOut(g));
+    CHECK_FALSE(flow::allNonOceanSingleOut(g));  // diagnostic only
     CHECK(flow::branchingNodes(g) == std::vector<std::uint32_t>{3u});
     g.accumulate();
-    // [G] 8: W8 accumulate duplicates upstream mass across branches -> B4 off.
-    CHECK_FALSE(flow::massConserved(g));
-    CHECK(flow::oceanAccumulationSum(g) > 8.0);
-    // Vertex 3's own unit is counted twice (surface 3->7 and sub 3->4): 8 + 1.
-    CHECK(flow::oceanAccumulationSum(g) == doctest::Approx(9.0).epsilon(1e-4));
+    // Variant C [G] 8: equal split across 3's two out-edges (share 0.5 each).
+    // Topology after breaching: 0->4, 3->7(S), 3->4(Sub), 6->7, 4->5, and
+    // the minimax breach path 4->5->1->2->7 reorients 5->1 and 1->2.
+    //   0:1, 3:1, 6:1,
+    //   4 = 1 + 1(0) + 0.5(3) = 2.5,
+    //   5 = 1 + 2.5(4) = 3.5,
+    //   1 = 1 + 3.5(5) = 4.5,
+    //   2 = 1 + 4.5(1) = 5.5,
+    //   7(Ocean) = 1 + 1(6) + 0.5(3) + 5.5(2) = 8.0 == |V|.
+    CHECK(g.nodes[0].accumulation == doctest::Approx(1.0f));
+    CHECK(g.nodes[1].accumulation == doctest::Approx(4.5f));
+    CHECK(g.nodes[2].accumulation == doctest::Approx(5.5f));
+    CHECK(g.nodes[3].accumulation == doctest::Approx(1.0f));
+    CHECK(g.nodes[4].accumulation == doctest::Approx(2.5f));
+    CHECK(g.nodes[5].accumulation == doctest::Approx(3.5f));
+    CHECK(g.nodes[6].accumulation == doctest::Approx(1.0f));
+    CHECK(g.nodes[7].accumulation == doctest::Approx(8.0f));
+    CHECK(flow::oceanAccumulationSum(g) == doctest::Approx(8.0).epsilon(1e-4));
+    CHECK(flow::massConserved(g));
 }
 
 TEST_CASE("FlowConnect: explicit cycles fail topoSort (sub-sub and sub-surface)") {
@@ -1405,10 +1419,24 @@ TEST_CASE("FlowConnect: zero-length CONNECTS edge guard and helpers") {
     }
     // Vertex 0 keeps its surface edge 0->1 and gains the sub edge (branching).
     CHECK(g.outEdgesOf(0).size() == 2u);
-    CHECK_FALSE(flow::allNonOceanSingleOut(g));
+    CHECK_FALSE(flow::allNonOceanSingleOut(g));  // diagnostic only
     CHECK(g.allReachOcean());
     CHECK(g.oceanHasNoOutgoing());
     requireTopoValid(g);
+
+    // Variant C split: node 0's unit is split 0.5/0.5 across 0->1 and 0->3.
+    //   1 = 1 + 0.5 = 1.5; 2 = 1; 3(Ocean) = 1 + 0.5(0) + 1.5(1) + 1(2) = 4.
+    const FlowGraph split = ([&g] {
+        FlowGraph c = g;
+        c.accumulate();
+        return c;
+    }());
+    CHECK(split.nodes[0].accumulation == doctest::Approx(1.0f));
+    CHECK(split.nodes[1].accumulation == doctest::Approx(1.5f));
+    CHECK(split.nodes[2].accumulation == doctest::Approx(1.0f));
+    CHECK(split.nodes[3].accumulation == doctest::Approx(4.0f));
+    CHECK(flow::oceanAccumulationSum(split) == doctest::Approx(4.0));
+    CHECK(flow::massConserved(split));
 }
 
 TEST_CASE("FlowConnect: determinism across builds and separate ConnectGraphs") {
@@ -1532,7 +1560,7 @@ TEST_CASE("FlowConnect: B2/B3/B4 helper edge cases on hand-built graphs") {
     CHECK_FALSE(g.allReachOcean());
     CHECK_FALSE(flow::massConserved(g));
 
-    // Two out-edges from one node -> single-out precondition false.
+    // Two out-edges from one node -> equal split (variant C), B4 holds.
     g.nodes.resize(3);
     g.nodes[2].id = 2;
     g.nodes[2].kind = NodeKind::Ocean;
@@ -1542,11 +1570,15 @@ TEST_CASE("FlowConnect: B2/B3/B4 helper edge cases on hand-built graphs") {
     e2.to = 2;
     g.edges = {e1, e2};
     g.rebuildAdjacency();
-    CHECK_FALSE(flow::allNonOceanSingleOut(g));
+    CHECK_FALSE(flow::allNonOceanSingleOut(g));  // diagnostic only
+    CHECK(flow::branchingNodes(g) == std::vector<std::uint32_t>{0u});
     g.accumulate();
-    // Two Ocean nodes each get base 1 + 0's 1 = 2 -> sum 4 (0's unit twice).
-    CHECK(flow::oceanAccumulationSum(g) == doctest::Approx(4.0));
-    CHECK_FALSE(flow::massConserved(g));
+    // Node 0's unit is split 0.5 + 0.5 across Ocean 1 and Ocean 2:
+    // each Ocean gets base 1 + 0.5 = 1.5 -> sum 3.0 == |V| (3 nodes).
+    CHECK(g.nodes[1].accumulation == doctest::Approx(1.5f));
+    CHECK(g.nodes[2].accumulation == doctest::Approx(1.5f));
+    CHECK(flow::oceanAccumulationSum(g) == doctest::Approx(3.0));
+    CHECK(flow::massConserved(g));
 
     // allNonOceanSingleOut()/branchingNodes() read g.edges directly, so a
     // hand-built graph does NOT need rebuildAdjacency() (g.outEdges empty).
@@ -1617,14 +1649,23 @@ TEST_CASE("FlowConnect: branching via multiple Subterranean out-edges") {
     requireTopoValid(g);
 
     g.accumulate();
-    // 0,5 -> 4 (clamped acc 3), 4 splits 3 to 6 (1+1+3=5) and 2 (1+3=4);
-    // Ocean 7 = 1 + 3's 1 + 6's 5 + 2's 4 = 11 (> |V| = 8).
+    // Variant C [G] 8: 0,5 -> 4 (acc 3); node 4 splits 3 equally (1.5 each)
+    // across sub 4->6 and sub 4->2:
+    //   0:1, 1:1, 3:1, 5:1,
+    //   4 = 1 + 1(0) + 1(5) = 3,
+    //   6 = 1 + 1(1) + 1.5(4) = 3.5,
+    //   2 = 1 + 1.5(4) = 2.5,
+    //   7(Ocean) = 1 + 1(3) + 2.5(2) + 3.5(6) = 8.0 == |V|.
+    CHECK(g.nodes[0].accumulation == doctest::Approx(1.0f));
+    CHECK(g.nodes[1].accumulation == doctest::Approx(1.0f));
+    CHECK(g.nodes[2].accumulation == doctest::Approx(2.5f));
+    CHECK(g.nodes[3].accumulation == doctest::Approx(1.0f));
     CHECK(g.nodes[4].accumulation == doctest::Approx(3.0f));
-    CHECK(g.nodes[6].accumulation == doctest::Approx(5.0f));
-    CHECK(g.nodes[2].accumulation == doctest::Approx(4.0f));
-    CHECK(g.nodes[7].accumulation == doctest::Approx(11.0f));
-    CHECK(flow::oceanAccumulationSum(g) == doctest::Approx(11.0).epsilon(1e-4));
-    CHECK_FALSE(flow::massConserved(g));
+    CHECK(g.nodes[5].accumulation == doctest::Approx(1.0f));
+    CHECK(g.nodes[6].accumulation == doctest::Approx(3.5f));
+    CHECK(g.nodes[7].accumulation == doctest::Approx(8.0f));
+    CHECK(flow::oceanAccumulationSum(g) == doctest::Approx(8.0).epsilon(1e-4));
+    CHECK(flow::massConserved(g));
 }
 
 TEST_CASE("FlowConnect: synthetic bowl TIN with CONNECTS (Ponor -> Spring, B1-B5)") {
