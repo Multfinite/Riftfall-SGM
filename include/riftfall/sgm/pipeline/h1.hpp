@@ -46,9 +46,13 @@
 //                           "divergent"  -> Convergence::Divergent only;
 //                           "transform"  -> Convergence::Transform only.
 //                           Result = minimum wrap-aware distance over matching
-//                           components of tect.boundaries(), measured from
-//                           tect.warpPoint(p) (matches hTect/plateAt when a
-//                           warp is set; with the identity warp it is p).
+//                           components of tect.boundaries(), measured from p
+//                           in p-space [G] W23: the stored polylines are the
+//                           warped boundary contours (inverse warp of Voronoi
+//                           edges when a warp is set), so NO warpPoint(p) is
+//                           applied; matches tect.hTect/plateAt semantics.
+//                           With identity/no warp the polylines are unwarped
+//                           and this equals the previous measurement.
 //                           Unknown target OR no matching component =>
 //                           +infinity (W6 treats a non-finite distance as
 //                           mask weight 0; an absent boundary class gives no
@@ -69,8 +73,9 @@
 //              plate motion magnitude is always >= 0.5*motionScale > 0).
 //       "boundary" | "plate_boundary"
 //           -> atan2(ny, nx) of the normal (from plateA to plateB, W10
-//              boundaryNormal) of the boundary component nearest to
-//              warpPoint(p); ties resolved by first in boundaries() order.
+//              boundaryNormal; geometric warped normal when a warp is set)
+//              of the boundary component nearest to p in p-space (W23, no
+//              warpPoint); ties resolved by first in boundaries() order.
 //              NaN when no boundaries exist.
 //       "default" -> 0.0.
 //       anything else / empty -> quiet NaN (plugins apply their configured
@@ -90,9 +95,13 @@
 //     function of its arguments + those explicit inputs).
 //   Therefore: same (structureSeed, plan + generator_seed, options) =>
 //   bit-identical h1; changing generator_seed at the same structureSeed
-//   changes h1/evaluator output while plateAt/hTect/boundaries/masks stay
-//   identical (spec §9.2 "same structure"); changing structureSeed changes
-//   the plate structure, not the noise plan.
+//   changes h1/evaluator output while the UNWARPED plate structure
+//   (voronoi(), plates, plateAt/hTect when the warp hook is seed-independent
+//   or absent) stays identical (spec §9.2 "same structure"); W23 full_pipeline
+//   wires the curl warp seeded by generator_seed, so there the stored warped
+//   contours also change with generator_seed while the unwarped Voronoi
+//   geometry stays the same. Changing structureSeed changes the plate
+//   structure, not the noise plan.
 //
 // H1Field (h1 = h_tect + noise_stack, spec lines 257-263):
 //   evaluateBake(p)    = finite_float(hTect(p) + eval.evaluate_bake(p))
@@ -214,10 +223,13 @@ inline const H1DefaultOrientationProvider& h1DefaultOrientation() noexcept {
 //   Periodicity: curl is 2*pi-periodic in lon (Fix-R4 cylindrical embedding),
 //   c.lon is wrapped and neighbours are wrap-safe, so the warp is continuous
 //   and periodic across the lon seam (lon=0 and lon=2pi give the same result).
-//   Boundary polylines stored in PlateTectonics stay UNWARPED (open #8): the
-//   warp changes the query point only (plateAt/hTect/distanceToBoundary all
-//   evaluate in warped space); whether to bend SHM boundary polylines is still
-//   an open owner/PVU question.
+//   Boundary polylines stored in PlateTectonics are WARPED in p-space (W23,
+//   errata #8 CLOSED): setWarp() stores the inverse warp of the Voronoi edges
+//   (preimage warp^{-1}(VoronoiEdge)); plateAt(p) stays Voronoi(warp(p)),
+//   hTect/PlateNoiseContext evaluate distance to those warped contours in
+//   p-space, and convergence is classified with the warped boundary normal.
+//   With no warp (identity) boundaries stay unwarped and all behaviour is
+//   unchanged.
 //   Determinism: pure function of (p, params, amplitude, seed); no state.
 //   Lifetime: when curlParams is a CurlParams (the builtin case) the helper
 //   COPIES it into the returned std::function, so the warp stays valid after
@@ -364,11 +376,12 @@ public:
             // mask weight 0) [G].
             return std::numeric_limits<double>::infinity();
         }
-        const core::CylCoord w = tect_->warpPoint(p);
+        // W23: stored boundary polylines are already warped in p-space; measure
+        // from p directly (no warpPoint(p)).
         double best = std::numeric_limits<double>::infinity();
         for (const auto& b : tect_->boundaries()) {
             if (!all && b.convergence != want) continue;
-            const double d = tect_->distanceToBoundary(w, b);
+            const double d = tect_->distanceToBoundary(p, b);
             if (d < best) best = d;
         }
         return best;
@@ -402,11 +415,11 @@ public:
             return std::atan2(my, mx);
         }
         if (s == "boundary" || s == "plate_boundary") {
-            const core::CylCoord w = tect_->warpPoint(p);
+            // W23: p-space distance to warped boundaries (no warpPoint).
             double best = std::numeric_limits<double>::infinity();
             const plate::PlateBoundary* bestB = nullptr;
             for (const auto& b : tect_->boundaries()) {
-                const double d = tect_->distanceToBoundary(w, b);
+                const double d = tect_->distanceToBoundary(p, b);
                 if (d < best) {
                     best = d;
                     bestB = &b;

@@ -49,15 +49,37 @@
 //   implementation generalizes to the minimum distance over all CONVERGENT
 //   boundary components incident to the plate and takes the tallest ridge
 //   (MAX, not sum) [G].
-// - Warp and boundary geometry [G]: warp(p) is applied to the query point
-//   only - plateAt and hTect evaluate in warped coordinates, which is
-//   internally consistent. PlateBoundary.polyline is stored in UNWARPED
-//   site geometry (Voronoi edges of the site coordinates). Spec line 246
-//   mentions warp(p) curvature of boundaries; with a non-trivial curl warp
-//   the stored W11 contours and the plateAt regions would diverge. OPEN
-//   DECISION for W11/SHM: whether to write warp(polyline points) into the
-//   plate boundary buffer. Behaviour is unchanged in W10; the translational
-//   fake warp in tests does not observe this.
+// - Warp and boundary geometry [G] (W23, errata #8 CLOSED): the query
+//   model is plateAt(p) = Voronoi(warp(p)). Therefore the REAL boundary
+//   between plates A and B in p-space is the preimage
+//   warp^{-1}(VoronoiEdge_AB), not warp(VoronoiEdge). PlateBoundary.polyline
+//   stored in PlateMap is this PREIMAGE in p-space whenever a warp is active
+//   (warp hook non-empty): every Voronoi edge sample q is mapped back with a
+//   deterministic fixed-point inverse warp p_{k+1} = wrap(p_k + (q - warp(p_k)))
+//   (wrap-aware lon, lat clamp, up to 64 iterations, |residual| <= 1e-11;
+//   fallback = best iterate if a pathological warp does not contract); a
+//   warped boundary is resampled to max(boundarySamples, 17) samples [G] for
+//   curve accuracy. Point 0 is canonical [0, 2*pi); following points are
+//   lifted continuously to the nearest periodic image (|dlon| < pi, B6);
+//   lat stays in [-pi/2, pi/2]. With NO warp (empty hook, identity) the
+//   stored polylines are the unwarped Voronoi edges and all behaviour is
+//   bit-identical to W10/W22. Warp can be supplied explicitly through
+//   PlateTectonicsConfig::warp (build-time) or via setWarp()/clearWarp()
+//   (post-build recompute).
+// - Convergence normal [G] W23: with a warp active the A->B normal used for
+//   convergence is the geometric normal of the WARPED boundary at its
+//   midpoint (perpendicular to the local tangent of the warped polyline),
+//   oriented deterministically so that an offset toward B makes siteB closer
+//   (plateAt == B); without a warp it remains the lifted site-vector
+//   (B - A) normal documented below.
+// - distance/h_tect/PlateNoiseContext [G] W23: distanceToBoundary(p, b)
+//   measures from canonical p to the stored polyline (no warpPoint(p)); hTect
+//   uses plateAt(p) (query warp) and p-space distance to incident CONVERGENT
+//   warped components; PlateNoiseContext::distanceToBoundary and orientation
+//   "boundary" use the same p-space distances. With identity/no warp this is
+//   identical to the previous behaviour. hTect(p) is therefore NOT
+//   base.hTect(warp(p)) for a non-trivial warp: the ridge is evaluated in
+//   p-space against the warped contours, consistent with plateAt.
 // - Configuration defaults [G]:
 //     plateCount          = 12   (valid 3..24)
 //     structureSeed       = 0    (any uint64; explicit plate-structure seed)
@@ -68,8 +90,10 @@
 //     convergenceEps      = 1e-3
 //     boundarySamples     = 9    (valid 5..129)
 //     minSeparationFactor = 0.25 (fraction of mean site spacing)
-//   The warp callback is owned by PlateTectonics (plate_tectonics.hpp),
-//   default identity, NOT by this plain-data config [G].
+//     warp                = {}   (empty => identity; explicit W23 hook)
+//   The warp callback is explicit in PlateTectonicsConfig::warp [G] W23;
+//   PlateTectonics::setWarp()/clearWarp() remain as post-build mutators and
+//   recompute the warped boundaries/convergence.
 // - Seeding [G] (W22, explicit structure seed; spec §8 / §9.2):
 //   `structureSeed` is the ONLY seed for the plate structure: it drives the
 //   Voronoi site layout (CylinderVoronoi::generateSites), plate motions,
@@ -85,6 +109,7 @@
 
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <optional>
@@ -110,6 +135,14 @@ inline constexpr double kSiteLatBand = 0.4 * core::kPi;
 inline constexpr std::uint32_t kMinBoundarySamples = 5;
 inline constexpr std::uint32_t kMaxBoundarySamples = 129;
 inline constexpr std::uint32_t kDefaultBoundarySamples = 9;
+
+// Minimum sample count of a WARPED boundary polyline [G] W23: the inverse
+// image of a straight Voronoi edge is curved, so a warped map resamples each
+// component to max(boundarySamples, kMinWarpedBoundarySamples) points.
+inline constexpr std::uint32_t kMinWarpedBoundarySamples = 17;
+
+// Explicit warp hook type [G] W23: empty function => identity.
+using PlateWarpFn = std::function<core::CylCoord(const core::CylCoord&)>;
 
 // Minimum clipped bisector length (in rad) for an edge to count as a Delaunay
 // edge / Voronoi boundary. Shorter (degenerate, e.g. cocircular diagonal)
@@ -254,6 +287,11 @@ struct PlateTectonicsConfig {
 
     std::uint32_t boundarySamples = kDefaultBoundarySamples;
     double minSeparationFactor = 0.25;
+
+    // Explicit boundary warp hook [G] W23 (empty => identity, unwarped map).
+    // When set, build() stores boundary polylines in p-space as the inverse
+    // warp of the Voronoi edges (see the header comment).
+    PlateWarpFn warp = {};
 };
 
 // Validate a PlateTectonicsConfig. Returns Result<void>::failure with a

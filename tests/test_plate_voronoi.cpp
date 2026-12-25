@@ -3,6 +3,8 @@
 
 #include "riftfall/sgm/core/cyl_coord.hpp"
 #include "riftfall/sgm/core/result.hpp"
+#include "riftfall/sgm/noise/plugins/curl.hpp"
+#include "riftfall/sgm/pipeline/h1.hpp"
 #include "riftfall/sgm/plate/cylinder_voronoi.hpp"
 #include "riftfall/sgm/plate/plate_tectonics.hpp"
 #include "riftfall/sgm/plate/plate_types.hpp"
@@ -10,6 +12,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <map>
 #include <set>
@@ -18,6 +21,9 @@
 
 using namespace riftfall::sgm::core;
 using namespace riftfall::sgm::plate;
+
+namespace noise = riftfall::sgm::noise;
+namespace pipeline = riftfall::sgm::pipeline;
 
 namespace {
 
@@ -204,9 +210,13 @@ sampledEdges(const CylinderVoronoi& v, int nLon, int nLat) {
 }
 
 // Independent re-computation of the documented h_tect formula using only
-// public queries (used to cross-check PlateTectonics::hTect).
+// public queries (used to cross-check PlateTectonics::hTect). W23 semantics:
+// plateAt(p) uses the query warp; the ridge distance is measured in p-space
+// from canonical p to the stored boundaries (which are warped when a warp is
+// set).
 double expectedHTect(const PlateTectonics& pt, const CylCoord& p) {
-    const CylCoord w = pt.warpPoint(p);
+    CylCoord pc = p;
+    pc.wrap();
     const std::uint32_t pid = pt.plateAt(p);
     const double base = static_cast<double>(pt.baseElev(pid));
     const double dMax = pt.config().dMax;
@@ -216,7 +226,7 @@ double expectedHTect(const PlateTectonics& pt, const CylCoord& p) {
     for (const auto& b : pt.boundaries()) {
         if (b.plateA != pid && b.plateB != pid) continue;
         if (b.convergence != Convergence::Convergent) continue;
-        const double d = pt.distanceToBoundary(w, b);
+        const double d = pt.distanceToBoundary(pc, b);
         if (!(d < dMax)) continue;
         const double ridge = 1.0 - d / dMax;
         const Plate& a = pt.plates()[b.plateA];
@@ -236,7 +246,8 @@ double expectedHTect(const PlateTectonics& pt, const CylCoord& p) {
 // Brute-force h_tect variant that lets ALL boundaries (wrongly) contribute,
 // used to prove that non-convergent boundaries are excluded.
 double allBoundariesHTect(const PlateTectonics& pt, const CylCoord& p) {
-    const CylCoord w = pt.warpPoint(p);
+    CylCoord pc = p;
+    pc.wrap();
     const std::uint32_t pid = pt.plateAt(p);
     const double base = static_cast<double>(pt.baseElev(pid));
     const double dMax = pt.config().dMax;
@@ -245,7 +256,7 @@ double allBoundariesHTect(const PlateTectonics& pt, const CylCoord& p) {
     bool has = false;
     for (const auto& b : pt.boundaries()) {
         if (b.plateA != pid && b.plateB != pid) continue;
-        const double d = pt.distanceToBoundary(w, b);
+        const double d = pt.distanceToBoundary(pc, b);
         if (!(d < dMax)) continue;
         const double ridge = 1.0 - d / dMax;
         const Plate& a = pt.plates()[b.plateA];
@@ -260,6 +271,46 @@ double allBoundariesHTect(const PlateTectonics& pt, const CylCoord& p) {
         }
     }
     return base + (has ? best : 0.0);
+}
+
+// W23 test helper: deterministic curl plate warp (fixture curl params:
+// frequency 0.005, amplitude 50) with an explicit seed.
+std::function<CylCoord(const CylCoord&)> makeCurlWarp(std::uint64_t seed) {
+    const noise::NoisePlugin* curlPlugin =
+        noise::NoisePluginRegistry::instance().find("curl");
+    REQUIRE(curlPlugin != nullptr);
+    noise::CurlParams params;
+    params.frequency = 0.005;
+    params.amplitude = 50.0;
+    return pipeline::makeCurlPlateWarp(*curlPlugin, params, params.amplitude, seed);
+}
+
+// W23 test helper: wrap-aware distance from q to the unwarped Voronoi edge
+// samples of component `geom` (min over point-segment distance with periodic
+// lon images; lat linear).
+double distanceToUnwarpedEdge(const PlateBoundaryGeometry& geom,
+                              const CylCoord& q) {
+    double best = std::numeric_limits<double>::infinity();
+    const auto& poly = geom.polyline;
+    for (std::size_t k = 0; k + 1 < poly.size(); ++k) {
+        const auto& a = poly[k];
+        const auto& b = poly[k + 1];
+        for (int img = -1; img <= 1; ++img) {
+            const double qx = wrapLon(q.lon) + img * kTwoPi;
+            const double dx = b.lon - a.lon;
+            const double dy = b.lat - a.lat;
+            const double len2 = dx * dx + dy * dy;
+            double t = 0.0;
+            if (len2 > 0.0) {
+                t = ((qx - a.lon) * dx + (q.lat - a.lat) * dy) / len2;
+                t = std::max(0.0, std::min(1.0, t));
+            }
+            const double ex = qx - (a.lon + t * dx);
+            const double ey = q.lat - (a.lat + t * dy);
+            best = std::min(best, std::sqrt(ex * ex + ey * ey));
+        }
+    }
+    return best;
 }
 
 } // namespace
@@ -1754,7 +1805,7 @@ TEST_CASE("warp: default is identity and explicit identity warp changes nothing"
     CHECK(pt.hTect(p) == doctest::Approx(hBefore));
 }
 
-TEST_CASE("warp: fake shift warp evaluates plate/h_tect in warped space") {
+TEST_CASE("warp: fake shift warp evaluates plate via warp, h_tect on warped boundaries (W23)") {
     PlateTectonicsConfig cfg;
     cfg.plateCount = 12;
     cfg.structureSeed = 0;
@@ -1769,6 +1820,12 @@ TEST_CASE("warp: fake shift warp evaluates plate/h_tect in warped space") {
     warped.setWarp([](const CylCoord& q) {
         return CylCoord{q.lon + 0.4, q.lat - 0.1, 0.0};
     });
+    // W23: setWarp recomputes boundaries as inverse-warped p-space polylines
+    // (resampled to max(boundarySamples, 17)) and convergence with the warped
+    // normal.
+    CHECK(warped.boundaries().size() == base.boundaries().size());
+    REQUIRE(!warped.boundaries().empty());
+    CHECK(warped.boundaries()[0].polyline.size() == kMinWarpedBoundarySamples);
     for (int a = 0; a < 17; ++a) {
         for (int b = 0; b < 9; ++b) {
             const CylCoord p{kTwoPi * (static_cast<double>(a) + 0.11) / 17.0,
@@ -1777,8 +1834,12 @@ TEST_CASE("warp: fake shift warp evaluates plate/h_tect in warped space") {
             CylCoord w{p.lon + 0.4, p.lat - 0.1, 0.0};
             w.wrap();
             CHECK(warped.plateAt(p) == base.plateAt(w));
-            CHECK(warped.hTect(p) ==
-                  doctest::Approx(static_cast<double>(base.hTect(w))).epsilon(1e-6));
+            // New semantics [G] W23: hTect is baseElev(plateAt(p)) plus the
+            // ridge in p-space against the warped boundary contours.
+            CHECK(static_cast<double>(warped.hTect(p)) ==
+                  doctest::Approx(expectedHTect(warped, p)).epsilon(1e-6));
+            const auto nrm = warped.boundaryNormal(warped.boundaries()[0]);
+            CHECK(std::abs(std::hypot(nrm.first, nrm.second) - 1.0) < 1e-12);
         }
     }
     // Large shift wraps periodically.
@@ -1789,8 +1850,11 @@ TEST_CASE("warp: fake shift warp evaluates plate/h_tect in warped space") {
     CylCoord w{p.lon + 0.4, p.lat - 0.1, 0.0};
     w.wrap();
     CHECK(warped.plateAt(p) == base.plateAt(w));
-    CHECK(warped.hTect(p) ==
-          doctest::Approx(static_cast<double>(base.hTect(w))).epsilon(1e-6));
+    CHECK(static_cast<double>(warped.hTect(p)) ==
+          doctest::Approx(expectedHTect(warped, p)).epsilon(1e-6));
+    // clearWarp restores the unwarped map bitwise (W23 recompute).
+    warped.clearWarp();
+    CHECK(samePlateMapBitwise(warped.map(), base.map()));
 }
 
 TEST_CASE("warp: non-finite warp result falls back to identity") {
@@ -1993,4 +2057,331 @@ TEST_CASE("PlateTectonics: two builds are bit-identical and build rejects bad co
     auto rb5 = CylinderVoronoi::build(bad);
     CHECK(!rb5.ok());
     CHECK(!rb5.error().empty());
+}
+
+// ---------------------------------------------------------------------------
+// W23 — warped boundary polylines (owner #5 "Да", errata #8 CLOSED)
+// ---------------------------------------------------------------------------
+
+TEST_CASE("W23 warp: config.warp == setWarp, clearWarp restores, samples/determinism") {
+    const auto curlWarp = makeCurlWarp(0xC0FFEEULL);
+    PlateTectonicsConfig baseCfg;
+    baseCfg.plateCount = 12;
+    baseCfg.structureSeed = 0;
+    baseCfg.boundarySamples = 9;
+
+    auto baseRes = PlateTectonics::build(baseCfg);
+    REQUIRE(baseRes.ok());
+    const PlateTectonics base = baseRes.value();
+
+    PlateTectonicsConfig warpedCfg = baseCfg;
+    warpedCfg.warp = curlWarp;
+    auto w1Res = PlateTectonics::build(warpedCfg);
+    auto w2Res = PlateTectonics::build(warpedCfg);
+    REQUIRE(w1Res.ok());
+    REQUIRE(w2Res.ok());
+    const PlateTectonics& w1 = w1Res.value();
+    const PlateTectonics& w2 = w2Res.value();
+
+    // Same explicit inputs => bitwise identical warped PlateMap (incl.
+    // boundaries and warped-normal convergence).
+    CHECK(samePlateMapBitwise(w1.map(), w2.map()));
+    CHECK(w1.boundaries().size() == base.boundaries().size());
+    CHECK(w1.boundaries().size() == w1.voronoi().boundaries().size());
+    REQUIRE(!w1.boundaries().empty());
+    for (const auto& b : w1.boundaries()) {
+        CHECK(b.polyline.size() == kMinWarpedBoundarySamples);  // max(9, 17)
+        CHECK(b.polyline.size() >= 2);
+        CHECK(b.plateA < b.plateB);
+    }
+
+    // Post-build setWarp produces the exact same map as config.warp.
+    PlateTectonics viaSet = base;
+    viaSet.setWarp(curlWarp);
+    CHECK(samePlateMapBitwise(viaSet.map(), w1.map()));
+
+    // clearWarp restores the unwarped map bitwise.
+    viaSet.clearWarp();
+    CHECK(samePlateMapBitwise(viaSet.map(), base.map()));
+    CHECK(viaSet.boundaries()[0].polyline.size() == baseCfg.boundarySamples);
+
+    // boundarySamples above the minimum keeps the larger count after warp.
+    PlateTectonicsConfig bigCfg = warpedCfg;
+    bigCfg.boundarySamples = 21;
+    auto bigRes = PlateTectonics::build(bigCfg);
+    REQUIRE(bigRes.ok());
+    CHECK(bigRes.value().boundaries()[0].polyline.size() == 21);
+
+    // Explicit post-build identity warp keeps plateAt/hTect semantics.
+    PlateTectonics ident = base;
+    ident.setWarp([](const CylCoord& q) { return q; });
+    for (int a = 0; a < 13; ++a) {
+        for (int b = 0; b < 7; ++b) {
+            const CylCoord p{kTwoPi * (static_cast<double>(a) + 0.27) / 13.0,
+                             -kHalfPi + kPi * (static_cast<double>(b) + 0.31) / 7.0,
+                             0.0};
+            CHECK(ident.plateAt(p) == base.plateAt(p));
+            CHECK(ident.hTect(p) == doctest::Approx(base.hTect(p)).epsilon(1e-6));
+        }
+    }
+}
+
+TEST_CASE("W23 warp: boundaries == warp^-1(Voronoi edges), normals/convergence/distance/hTect") {
+    struct Case {
+        std::uint32_t n;
+        std::uint64_t structureSeed;
+        std::uint64_t warpSeed;
+    };
+    const Case cases[] = {
+        {12u, 0ULL, 0ULL},
+        {12u, 0ULL, 0xC0FFEE1234ULL},
+        {6u, 42ULL, 42ULL},
+    };
+    for (const Case& cs : cases) {
+        PlateTectonicsConfig cfg;
+        cfg.plateCount = cs.n;
+        cfg.structureSeed = cs.structureSeed;
+        cfg.boundarySamples = 9;
+        cfg.dMax = 0.4;
+        cfg.kTect = 1.25;
+        const auto warpFn = makeCurlWarp(cs.warpSeed);
+        cfg.warp = warpFn;
+        auto wRes = PlateTectonics::build(cfg);
+        REQUIRE(wRes.ok());
+        const PlateTectonics& pt = wRes.value();
+
+        // Unwarped reference (same structure) for hTect-vs-base comparison.
+        PlateTectonicsConfig baseCfg = cfg;
+        baseCfg.warp = nullptr;
+        auto bRes = PlateTectonics::build(baseCfg);
+        REQUIRE(bRes.ok());
+        const PlateTectonics& base = bRes.value();
+
+        const auto& sites = pt.voronoi().sites();
+        const auto& vgeoms = pt.voronoi().boundaries();
+        REQUIRE(pt.boundaries().size() == vgeoms.size());
+        REQUIRE(!pt.boundaries().empty());
+
+        int seamComponents = 0;
+        int awaySamples = 0;
+        int convergentMidpoints = 0;
+        for (std::size_t bi = 0; bi < pt.boundaries().size(); ++bi) {
+            const PlateBoundary& b = pt.boundaries()[bi];
+            const PlateBoundaryGeometry& geom = vgeoms[bi];
+            CHECK(b.plateA == geom.plateA);
+            CHECK(b.plateB == geom.plateB);
+            REQUIRE(b.polyline.size() == kMinWarpedBoundarySamples);
+            CHECK(b.polyline.size() >= 2);
+
+            // (c) finite / canonical first / continuous |dlon| < pi / strip.
+            bool leavesCanonical = false;
+            for (std::size_t k = 0; k < b.polyline.size(); ++k) {
+                const CylCoord& p = b.polyline[k];
+                CHECK(std::isfinite(p.lon));
+                CHECK(std::isfinite(p.lat));
+                CHECK(std::abs(p.lat) <= kHalfPi + 1e-12);
+                if (k == 0) {
+                    CHECK(p.lon >= 0.0);
+                    CHECK(p.lon < kTwoPi);
+                } else {
+                    CHECK(std::abs(p.lon - b.polyline[k - 1].lon) < kPi);
+                }
+                if (p.lon < 0.0 || p.lon >= kTwoPi) leavesCanonical = true;
+            }
+            if (leavesCanonical) ++seamComponents;
+
+            // (a)/(e) midpoint (and interior points away from polar clamp
+            // saturation) lies on the unwarped Voronoi edge of A/B:
+            // warp(p) is equidistant to sites A/B, no other site is closer,
+            // and within tolerance of the unwarped Voronoi edge geometry.
+            const std::size_t mid = b.polyline.size() / 2;
+            const auto& cm = b.polyline[mid];
+            const CylCoord qm = pt.warpPoint(cm);
+            const double eqMid = std::abs(
+                qm.distanceTo(CylCoord{sites[b.plateA].lon, sites[b.plateA].lat, 0.0}) -
+                qm.distanceTo(CylCoord{sites[b.plateB].lon, sites[b.plateB].lat, 0.0}));
+            CHECK(eqMid <= 1e-3);
+            CHECK(distanceToUnwarpedEdge(geom, qm) <= 1e-3);
+            const double dAm = qm.distanceTo(
+                CylCoord{sites[b.plateA].lon, sites[b.plateA].lat, 0.0});
+            for (const auto& s : sites) {
+                const double dC = qm.distanceTo(CylCoord{s.lon, s.lat, 0.0});
+                CHECK(dC >= dAm - 1e-3);
+            }
+
+            // Several interior samples away from the poles (there the output
+            // lat clamp of makeCurlPlateWarp can make the pole-adjacent target
+            // lat unreachable; documented [G] W23).
+            for (std::size_t k = 0; k < b.polyline.size(); ++k) {
+                const CylCoord& ptk = b.polyline[k];
+                if (std::abs(ptk.lat) > kHalfPi - 0.45) continue;
+                const CylCoord qk = pt.warpPoint(ptk);
+                const double eq = std::abs(
+                    qk.distanceTo(CylCoord{sites[b.plateA].lon, sites[b.plateA].lat, 0.0}) -
+                    qk.distanceTo(CylCoord{sites[b.plateB].lon, sites[b.plateB].lat, 0.0}));
+                CHECK(eq <= 1e-3);
+                ++awaySamples;
+            }
+
+            // (b) normal points A -> B in p-space: +/- delta offsets land in
+            // different plates A and B.
+            const auto nrm = pt.boundaryNormal(b);
+            CHECK(std::abs(std::hypot(nrm.first, nrm.second) - 1.0) < 1e-12);
+            const double delta = 2e-3;
+            CylCoord pB{wrapLon(cm.lon + delta * nrm.first),
+                        clampLat(cm.lat + delta * nrm.second), 0.0};
+            CylCoord pA{wrapLon(cm.lon - delta * nrm.first),
+                        clampLat(cm.lat - delta * nrm.second), 0.0};
+            CHECK(pt.plateAt(pB) == b.plateB);
+            CHECK(pt.plateAt(pA) == b.plateA);
+
+            // (d) convergence formula consistent with the warped normal.
+            const Plate& pa = pt.plates()[b.plateA];
+            const Plate& pb = pt.plates()[b.plateB];
+            const double dmx =
+                static_cast<double>(pa.motionX) - static_cast<double>(pb.motionX);
+            const double dmy =
+                static_cast<double>(pa.motionY) - static_cast<double>(pb.motionY);
+            CHECK(b.convergence == PlateTectonics::classifyConvergence(
+                                       dmx, dmy, nrm.first, nrm.second,
+                                       cfg.convergenceEps));
+            CHECK(static_cast<std::uint8_t>(b.convergence) <= 2);
+
+            // distanceToBoundary is zero on the warped polyline.
+            CHECK(pt.distanceToBoundary(CylCoord{cm.lon, cm.lat, 0.0}, b) <= 1e-12);
+
+            // Convergent midpoint: hTect peak >= base + |dm|*K.
+            if (b.convergence == Convergence::Convergent) {
+                ++convergentMidpoints;
+                const CylCoord pm{cm.lon, cm.lat, 0.0};
+                const std::uint32_t pid = pt.plateAt(pm);
+                REQUIRE((pid == b.plateA || pid == b.plateB));
+                const double dm = std::hypot(dmx, dmy);
+                const double baseElev = static_cast<double>(pt.baseElev(pid));
+                const double got = static_cast<double>(pt.hTect(pm));
+                CHECK(got >= baseElev + dm * cfg.kTect - 1e-3);
+                CHECK(got == doctest::Approx(expectedHTect(pt, pm)).epsilon(1e-6));
+            }
+        }
+        CHECK(convergentMidpoints > 0);
+        CHECK(awaySamples > 20);
+        // Seam-crossing warped polylines exist and stay continuous (checked
+        // per sample above). For every case at least one component leaves the
+        // canonical range; a seam check is explicit for the first case.
+        if (cs.n == 12u && cs.warpSeed == 0ULL) {
+            CHECK(seamComponents > 0);
+        }
+        // Wrapped seam recovery: warp(point) near the seam still lies on the
+        // unwarped boundary (equidistance checked on midpoint above; check a
+        // seam-leaving component's representative sample).
+        for (std::size_t bi = 0; bi < pt.boundaries().size(); ++bi) {
+            const PlateBoundary& b = pt.boundaries()[bi];
+            bool leaves = false;
+            for (const auto& p : b.polyline) {
+                if (p.lon < 0.0 || p.lon >= kTwoPi) leaves = true;
+            }
+            if (!leaves) continue;
+            // wrapped queries are invariant under +/- 2*pi on the polyline.
+            const auto& cmid = b.polyline[b.polyline.size() / 2];
+            const double d1 = pt.distanceToBoundary(
+                CylCoord{cmid.lon, cmid.lat, 0.0}, b);
+            const double d2 = pt.distanceToBoundary(
+                CylCoord{wrapLon(cmid.lon), cmid.lat, 0.0}, b);
+            const double d3 = pt.distanceToBoundary(
+                CylCoord{cmid.lon + kTwoPi, cmid.lat, 0.0}, b);
+            CHECK(d1 <= 1e-12);
+            CHECK(d2 <= 1e-12);
+            CHECK(d3 <= 1e-12);
+            break;
+        }
+
+        // hTect grid: documented p-space formula, differs from base(warp(p))
+        // for the nontrivial curl warp.
+        int vsBaseDiff = 0;
+        for (int a = 0; a < 17; ++a) {
+            for (int bl = 0; bl < 9; ++bl) {
+                const CylCoord p{kTwoPi * (static_cast<double>(a) + 0.37) / 17.0,
+                                 -kHalfPi + kPi * (static_cast<double>(bl) + 0.21) / 9.0,
+                                 0.0};
+                const double got = static_cast<double>(pt.hTect(p));
+                CHECK(got == doctest::Approx(expectedHTect(pt, p)).epsilon(1e-6));
+                const CylCoord w = pt.warpPoint(p);
+                if (std::fabs(got - static_cast<double>(base.hTect(w))) > 1e-5) {
+                    ++vsBaseDiff;
+                }
+                if (pt.plateAt(p) != base.plateAt(w)) {
+                    // plateAt stays Voronoi(warp(p)) by definition [G].
+                    CHECK(false);
+                }
+            }
+        }
+        CHECK(vsBaseDiff > 0);
+
+        // Ridge decay / zero beyond dMax: find a grid point whose distance to
+        // every incident CONVERGENT component is >= dMax => pure baseElev.
+        bool foundFlat = false;
+        for (int a = 0; a < 23 && !foundFlat; ++a) {
+            for (int bl = 0; bl < 11 && !foundFlat; ++bl) {
+                const CylCoord p{kTwoPi * (static_cast<double>(a) + 0.19) / 23.0,
+                                 -kHalfPi + kPi * (static_cast<double>(bl) + 0.41) / 11.0,
+                                 0.0};
+                const std::uint32_t pid = pt.plateAt(p);
+                bool allFar = true;
+                for (const auto& b : pt.boundaries()) {
+                    if (b.plateA != pid && b.plateB != pid) continue;
+                    if (b.convergence != Convergence::Convergent) continue;
+                    const CylCoord pc{p.lon, p.lat, 0.0};
+                    if (pt.distanceToBoundary(pc, b) < cfg.dMax) {
+                        allFar = false;
+                        break;
+                    }
+                }
+                if (!allFar) continue;
+                foundFlat = true;
+                CHECK(static_cast<double>(pt.hTect(p)) ==
+                      doctest::Approx(static_cast<double>(pt.baseElev(pid))).epsilon(1e-6));
+            }
+        }
+        CHECK(foundFlat);
+
+        // distanceToBoundary grows monotonically moving away from a warped
+        // boundary along its normal (choose a convergent component whose
+        // local distance is monotone up to 0.1 rad).
+        bool foundMono = false;
+        for (const auto& b : pt.boundaries()) {
+            if (b.convergence != Convergence::Convergent) continue;
+            const auto nrm = pt.boundaryNormal(b);
+            const auto& cm = b.polyline[b.polyline.size() / 2];
+            const double sVals[4] = {0.0, 0.02, 0.05, 0.10};
+            double dVals[4];
+            bool mono = true;
+            for (int k = 0; k < 4; ++k) {
+                const double s = sVals[k];
+                const CylCoord p{wrapLon(cm.lon + s * nrm.first),
+                                 clampLat(cm.lat + s * nrm.second), 0.0};
+                dVals[k] = pt.distanceToBoundary(p, b);
+                if (k > 0 && !(dVals[k] > dVals[k - 1])) mono = false;
+            }
+            if (!mono) continue;
+            CHECK(dVals[0] <= 1e-12);
+            foundMono = true;
+            break;
+        }
+        CHECK(foundMono);
+
+        // Determinism 2x: same explicit inputs => bitwise identical hTect.
+        auto againRes = PlateTectonics::build(cfg);
+        REQUIRE(againRes.ok());
+        const PlateTectonics& again = againRes.value();
+        CHECK(samePlateMapBitwise(pt.map(), again.map()));
+        for (int a = 0; a < 9; ++a) {
+            for (int bl = 0; bl < 5; ++bl) {
+                const CylCoord p{kTwoPi * (static_cast<double>(a) + 0.43) / 9.0,
+                                 -kHalfPi + kPi * (static_cast<double>(bl) + 0.29) / 5.0,
+                                 0.0};
+                CHECK(pt.hTect(p) == again.hTect(p));
+                CHECK(pt.plateAt(p) == again.plateAt(p));
+            }
+        }
+    }
 }

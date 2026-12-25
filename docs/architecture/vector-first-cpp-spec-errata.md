@@ -1,16 +1,17 @@
-# Errata / decisions: vector-first C++ (full M1–M10: W0–W18, W7, Fix-R1…R16, W19, W20, W21, W22)
+# Errata / decisions: vector-first C++ (full M1–M10: W0–W18, W7, Fix-R1…R16, W19, W20, W21, W22, W23)
 
 **Статус:** сводный документ errata/decisions/open-questions для владельца, ПВУ и АВУ.
 **База:** `docs/architecture/vector-first-cpp-spec-v2.md` (spec v2.0, коммит `00d273d`) и
-owner decisions Q1–Q4; реализация — `include/riftfall/sgm/**`, тесты — `tests/test_*.cpp`,
-срезы W0–W18 (включая отдельный W7), fix-срезы Fix-R1…R16, финальный fix-wave W19
-(по findings `aud-dept-full`), W20 (production Gabor/Simplex), W21 (split accumulation,
-owner variant C) и W22 (явный `structureSeed` плит, независимый от noise
-`generator_seed`) на ветке `agent/l1-l3-work` (**HEAD `f5683e0`** = W21; W22 — этот
-документ + код/тесты, in-place поверх `f5683e0`; Fix-R6 не существует — его замечания
-закрыты в P0 Cleanup).
+owner decisions Q1–Q4 + owner п.5 «Да» (W23); реализация — `include/riftfall/sgm/**`,
+тесты — `tests/test_*.cpp`, срезы W0–W18 (включая отдельный W7), fix-срезы Fix-R1…R16,
+финальный fix-wave W19 (по findings `aud-dept-full`), W20 (production Gabor/Simplex),
+W21 (split accumulation, owner variant C), W22 (явный `structureSeed` плит, независимый
+от noise `generator_seed`) и W23 (warp границ плит: `PLATE_BOUNDARY.polyline` =
+`warp^{-1}`(Voronoi edges) в p-space, согласованы с `plateAt`, owner п.5 «Да») на ветке
+`agent/l1-l3-work` (**HEAD `13931a8`** = W22; W23 — этот документ + код/тесты, in-place
+поверх `13931a8`; Fix-R6 не существует — его замечания закрыты в P0 Cleanup).
 **Статус реализации:** full M1–M10 implemented (W0–W18, W7, Fix-R1…R16, W19, W20, W21,
-W22); P0-история сохранена в §5.
+W22, W23); P0-история сохранена в §5.
 
 Документ фиксирует:
 
@@ -22,7 +23,7 @@ W22); P0-история сохранена в §5.
    W13–W18** и их ключевые `[G]` — §2.2;
 5. открытые вопросы к владельцу/ПВУ/АВУ;
 6. честный статус тестов и сборки;
-7. таблицу коммитов/срезов (P0 + W7 + Fix-R1…R16 + W13–W19).
+7. таблицу коммитов/срезов (P0 + W7 + Fix-R1…R16 + W13–W23).
 
 Все утверждения ниже сверены с шапками кода (`bake.hpp`, `shm_layout.hpp`,
 `chunk_gen.hpp`, `rbf.hpp`, `flow_graph.hpp`, `connect_flow.hpp`, `connect_graph.hpp`,
@@ -210,20 +211,47 @@ W22); P0-история сохранена в §5.
     зафиксирован `[G]` (Shepard IDW); см. §3 #4 — владелец может пересмотреть
     решение.
 
-12. **Stage 0 warp границ — warp hook подключён W19, границы полилиний — OPEN.**
-    `PlateBoundary.polyline` хранится в **unwarped** геометрии site'ов;
-    `warp(p)` применяется только к query (`warpPoint(p)`), Voronoi/`h_tect`
-    считаются в warped-координатах. W19 F3: `pipeline::makeCurlPlateWarp`
-    строит `PlateTectonics::WarpFn` из curl-плагина (та же схема, что W6
-    `apply_warps_`: `psi = curlPlugin.evaluate`, центральные разности `eps=1e-4`
-    с wrap-safe соседями, `u_lon = dpsi/dlat`, `u_lat = -dpsi/dlon`,
-    `displacement = amplitude * u`, clamp `±0.5` рад, canonical output) и
-    устанавливается на `PlateTectonics` в `test_full_pipeline` (production
-    путь) — раньше hook существовал, но в full_pipeline оставался identity.
-    Рекомендация amplitude 5–10% размера плиты — не enforcement. Сохранённые
-    контуры границ (W11/SHM) по-прежнему **не искривляются** warp'ом: вопрос
-    «искривлять ли границы `warp(p)` при записи в SHM» (spec §246/§248)
-    остаётся открытым (§3 #8).
+12. **Stage 0 warp границ — query-warp W19 + искривлённые границы W23 (CLOSED).**
+    Модель запроса: `plateAt(p) = Voronoi(warp(p))`; `warp(p)` применяется к
+    query (`warpPoint(p)`), Voronoi/`plateAt` считаются в warped-координатах.
+    W19 F3: `pipeline::makeCurlPlateWarp` строит `PlateTectonics::WarpFn` из
+    curl-плагина (та же схема, что W6 `apply_warps_`: `psi = curlPlugin.evaluate`,
+    центральные разности `eps=1e-4` с wrap-safe соседями, `u_lon = dpsi/dlat`,
+    `u_lat = -dpsi/dlon`, `displacement = amplitude * u`, clamp `±0.5` рад,
+    canonical output) и устанавливается на `PlateTectonics` в `test_full_pipeline`.
+    Рекомендация amplitude 5–10% размера плиты — **не enforcement**.
+    **W23 (owner п.5 «Да», §3 #8 CLOSED):** следствие query-warp — реальная
+    граница A/B в p-space есть **прообраз** `warp^{-1}(VoronoiEdge_AB)`, а не
+    `warp(VoronoiEdge)`. `PlateTectonics` при активном warp (явное поле
+    `PlateTectonicsConfig::warp` на build или `setWarp()` post-build; `clearWarp()`
+    возвращает unwarped) строит `map_.boundaries` в p-space:
+    - для каждой Voronoi-компоненты (per-component, W10/Fix-R8) и каждой
+      точки `q` (после ресемплинга до `max(boundarySamples, 17)` [G] для
+      точности кривой) решается `p = warp^{-1}(q)` детерминированным
+      fixed-point: `p_{k+1} = wrap(p_k + wrapSigned(q - warp(p_k)))`,
+      wrap-aware lon, clamp lat, до 64 итераций, критерий невязки `<= 1e-11`
+      рад; при нерастягивающем (патологическом) warp — best-iterate fallback [G];
+      у полюсов выходной clamp `makeCurlPlateWarp` может делать pole-adjacent
+      target lat недостижимым — это документированный предел [G] (см. тесты
+      на точки вдали от полярной зоны);
+    - точка 0 канонична `[0, 2π)`, последующие unwrap к ближайшему образу
+      (`|Δlon| < π`, B6), lat strip `[-π/2, π/2]`, `polyline >= 2`;
+    - нормаль A→B warped-компоненты — геометрическая нормаль warped-полилинии в
+      середине (перпендикуляр к локальной касательной), ориентированная
+      детерминированно так, чтобы смещение к B делало siteB ближе (эквивалентно
+      `plateAt == B` вдали от тройных точек); convergence пересчитывается
+      `classifyConvergence(dm, n)` (коды 0/1/2, полярность A→B прежняя);
+    - `plateAt(p) = Voronoi(warp(p))` не изменён;
+    - `distanceToBoundary(p, boundary)` и `hTect(p)` измеряются в p-space от
+      канонического p до warped-полилинии (БЕЗ дополнительного `warpPoint(p)`):
+      `pid = plateAt(p)`, ridge по incident CONVERGENT warped-компонентам;
+      поэтому `hTect(p) != base.hTect(warp(p))` в общем случае;
+    - `PlateNoiseContext::distanceToBoundary`/`orientation "boundary"` используют
+      те же p-space расстояния до warped-границ; `plateIdAt/plateTypeAt/
+      orientation from_plates` по-прежнему warp-aware через `plateAt`;
+    - без warp (empty hook / identity) границы unwarped и поведение W10/W22
+      бит-идентично; `setWarp/clearWarp/warpPoint` API сохранены.
+    SHM `PLATE_BOUNDARY` пишет уже warped-полилинии p-space (W11/SHM).
 
 13. **W3-seam: все W3-плагины периодичны по lon (CLOSED W19 F1).**
     `curl` после Fix-R4 использует цилиндрическое вложение
@@ -311,10 +339,12 @@ W22); P0-история сохранена в §5.
     - **F6** CLOSED W22: `structureSeed` плит вынесен явно и независим от noise
       `generator_seed`; §9.2 structure same проверен на геометрии плит (§2 п.22,
       §3 #12);
+    - **#8** CLOSED W23 (owner п.5 «Да»): `PLATE_BOUNDARY.polyline` =
+      `warp^{-1}`(Voronoi edges) в p-space, согласованы с `plateAt`; convergence по
+      warped-нормали; `distanceToBoundary`/`hTect`/`PlateNoiseContext` в p-space;
+      amplitude 5–10% плиты — рекомендация, не enforcement (§2 п.12/п.23, §3 #8);
     - **F5** M10 transport remainder: `chunkCoord`/сетка, `readMacroSlice`, `mmap`,
       chip streaming (§3 #18, §2.16);
-    - **#8** warp boundary polylines остаются unwarped (query-warp hook закрыт
-      W19 F3; искривление при записи/SHM — OPEN, §3 #8, §2.12);
     - minor **F7–F10/F14** — известные ограничения (§3 #23–#26, #30);
     - **full stage1 CMake path** (contracts/FetchContent) не прогонялся (§3 #22);
     - `parse_params(YAML::Node)` — заглушки (yaml-cpp нет; файловый путь W17
@@ -467,6 +497,53 @@ W22); P0-история сохранена в §5.
       изменений; **18/18 PASS**; header standalone (plate_types/cylinder_voronoi/
       plate_tectonics/h1) OK; CMake не менялся.
 
+23. **W23 — warp границ плит (owner п.5 «Да»; закрывает errata #8).**
+    - Семантика [Г]: `plateAt(p) = Voronoi(warp(p))`; граница A/B в p-space —
+      прообраз `warp^{-1}(VoronoiEdge)` (не `warp(VoronoiEdge)`). Хранимые
+      `PLATE_BOUNDARY.polyline` и вся производная семантика согласованы с
+      `plateAt` (подробно — §2 п.12).
+    - API: `PlateTectonicsConfig::warp` (явное поле `PlateWarpFn`, empty =>
+      identity) — build-time; `setWarp()/clearWarp()` post-build
+      пересчитывают boundaries/convergence (`recomputeBoundaries()`), API W19
+      сохранён. `resampleStraightPolyline` до `max(boundarySamples, 17)` [G];
+      `kMinWarpedBoundarySamples = 17` в `plate_types.hpp`.
+    - `plate_tectonics.hpp`: `inverseWarp` (fixed-point, 64 итерации, tol
+      `1e-11`, best-iterate fallback), `computeWarpedNormal` (геометрическая
+      нормаль warped-полилинии, знак по siteB-closer, fallback по site-vector),
+      `distanceToBoundary`/`hTect` в p-space без `warpPoint(p)`;
+      `plate_types.hpp` документирует [G] inverse warp/полярность/полярный
+      clamp; `pipeline/h1.hpp`: `PlateNoiseContext::distanceToBoundary` и
+      `orientation "boundary"` измеряют p-space расстояние до warped-границ
+      (без `warpPoint(p)`), `h1`/`makeCurlPlateWarp` docs обновлены.
+    - Тесты `test_plate_voronoi`: +2 test cases — (a) `config.warp == setWarp`,
+      `clearWarp` восстанавливает unwarped bitwise, размеры 17/21,
+      детерминизм; (b) для curl-warp (amp 50, freq 0.005, 3 конфигурации)
+      проверки по КАЖДОЙ warped-компоненте: середина/внутренние точки лежат на
+      unwarped Voronoi-границе (equidistance/no-other-closer/tolerance), нормаль
+      A→B разделяет плиты offset ±2e-3, convergence по warped-нормали,
+      B6-непрерывность/каноничность/seam, `distanceToBoundary=0` на границе и
+      монотонный рост, `hTect` пик на convergent границе и `baseElev` при
+      `d >= dMax`, отличие `hTect(p)` от `base.hTect(warp(p))`, детерминизм 2×.
+      `test_adaptive_tin_h1`: +1 тест — warped `PlateNoiseContext`:
+      `distanceToBoundary(target)` == p-space min по `tect.boundaries()` для
+      всех target, `distanceToCoast`, `orientation "boundary"` по p-space
+      ближайшей компоненте, convergent mask-слой активен на warped границе и
+      неактивен вдали, `H1Field`/`hTect` согласованы, `hTect != id.hTect(warp)`.
+      `test_full_pipeline`: F3 обновлён на новую семантику (hTect проверяется
+      p-space формулой, `hTect(p) != base.hTect(warp(p))`, consistency
+      warped-границ и `PlateNoiseContext`); §9.2/W22 сравнивают unwarped
+      `voronoi()`-структуру (warped contours зависят от seed curl-warp'а).
+    - Counts WSL g++ 14.2.0 `-O1 -Wall -Wextra -Wpedantic -Werror` (+flecs.o):
+      `test_plate_voronoi` 46/34501 -> **48/42363**; `test_adaptive_tin_h1`
+      27/568 -> **28/2900**; `test_full_pipeline` 18/145843 -> **18/142733**
+      (сценарий property-based; hTect по warped-границам изменил adaptive
+      TIN/rivers/erosion/SHM, жёстких числовых ожиданий в тесте нет; M1–M10
+      инварианты/B16/SHM byte-determinism 2×/sparse-full parity сохранены);
+      остальные 15 сьютов без изменений counts; **18/18 PASS**; standalone TU
+      `plate_types/plate_tectonics/cylinder_voronoi/pipeline/h1` OK; CMake не
+      менялся. MSVC offline/ASan после W23 не перепроверялись (опционально,
+      lead).
+
 ## 2.20 Audit trail (aud-dept-p0, aud-dept-full, aud-general-full)
 
 - **aud-dept-p0** — verdict: **pass-with-findings**; findings F1–F4 закрыты
@@ -495,19 +572,24 @@ W22); P0-история сохранена в §5.
   `bake_shm`/`runtime`); F6 CLOSED: §9.2 «same structure» выполняется на геометрии
   плит, `generator_seed` меняет только h1; одинаковые явные параметры => бит-идентичный
   h1/PlateMap/SHM; WSL g++ 14.2.0 **18/18 PASS**; см. §2 п.22 и §4.
+- **W23 (in-place поверх `13931a8` = W22, owner п.5 «Да»)** — warp границ плит:
+  `PlateBoundary.polyline` = `warp^{-1}`(Voronoi edges) в p-space, согласованы с
+  `plateAt(p)=Voronoi(warp(p))`; convergence по warped-нормали; `distanceToBoundary`/
+  `hTect`/`PlateNoiseContext` в p-space; errata #8 CLOSED; WSL g++ 14.2.0 **18/18
+  PASS** (counts — §2 п.23 и §4); см. §2 п.12/п.23.
 
 ---
 
 ## 2.1 Milestones M1–M10: статус реализации
 
 Статус: **все вехи M1–M10 реализованы** (W0–W18, включая отдельный W7,
-Fix-R1…R16, W19, W20, W21, W22). Ниже — что именно закрывает каждую веху и где это
+Fix-R1…R16, W19, W20, W21, W22, W23). Ниже — что именно закрывает каждую веху и где это
 лежит. Явные remainder-ы, не входящие в literal M1–M10, перечислены в конце и в §3.
 
 | Веха | Что реализовано | Где (модули) | Коммиты |
 |---|---|---|---|
 | **M1** | plugins + compiler/validator, fixtures/end-to-end (W7), YAML subset loader из файлов (W17) | `noise/plugins/*.hpp`, `noise/noise_plugin.hpp` (W2–W3); `noise/noise_stack_ast.hpp`, `noise/noise_stack_compiler.hpp` (W4); `noise/noise_validator.hpp` (W5); `noise/noise_evaluator.hpp` (W6); `noise/yaml_subset.hpp`, `noise/map_config_loader.hpp`, `noise/plugin_params_adapter.hpp` (W17) | W2 `479a23e`, W3 `48959de`, W4 `caa4ee9`, W5 `6503690`, W6 `7d09839`, W7 `789fde5`, W17 `7aba6ae` (+ Fix-R1…R4) |
-| **M2** | PlateTectonics Voronoi + `h1 = H1Field = h_tect + noise_stack` + adaptive TIN + noise stack; явный `structureSeed` плит, независимый от noise `generator_seed` (W22) | `plate/cylinder_voronoi.hpp`, `plate/plate_tectonics.hpp`, `plate/plate_types.hpp` (W10; `structureSeed` W22); `pipeline/h1.hpp` (W16; seeding docs W22); `tin/tin_adaptive.hpp` (W16); noise stack (W2–W6) | W10 `60ff5c4`, W16 `ebd06b6` (+ Fix-R8), W22 (in-place поверх `f5683e0`) |
+| **M2** | PlateTectonics Voronoi + `h1 = H1Field = h_tect + noise_stack` + adaptive TIN + noise stack; явный `structureSeed` плит, независимый от noise `generator_seed` (W22); искривлённые warp'ом границы плит, согласованные с `plateAt` (W23) | `plate/cylinder_voronoi.hpp`, `plate/plate_tectonics.hpp`, `plate/plate_types.hpp` (W10; `structureSeed` W22; warped boundaries W23); `pipeline/h1.hpp` (W16; seeding docs W22; p-space distances W23); `tin/tin_adaptive.hpp` (W16); noise stack (W2–W6) | W10 `60ff5c4`, W16 `ebd06b6` (+ Fix-R8), W22 `13931a8`, W23 (in-place поверх `13931a8`) |
 | **M3** | TIN/steepest/breaching/accumulate + Stage 5 RiverNetwork extraction | `tin/tin.hpp`, `tin/tin_synthetic.hpp`, `tin/flow_graph.hpp` (W8); `river/river_network.hpp` (W13) | W8 `730e6f8`, W13 `f71604d` |
 | **M4** | CONNECTS flecs flow (Ponor/Spring/Subterranean/Portal), mixed flow graph | `flow/connect_graph.hpp`, `flow/connect_flow.hpp` (W9) | W9 `9ebd82f` (+ Fix-R7) |
 | **M5** | Stream power итеративно (surface + subsurface) | `erosion/stream_power.hpp` (W13) | W13 `f71604d` |
@@ -536,7 +618,11 @@ Fix-R1…R16, W19, W20, W21, W22). Ниже — что именно закрыв
   плит (sites/motions/baseElev/boundaries/convergence/маски), не связанный с
   `generator_seed` шумового стека; `PlateNoiseContext`/`H1Field` имеют только явные
   входы (tect от `structureSeed`, eval от `plan.generator_seed` + `EvaluatorOptions`);
-  §9.2 «same structure» проверен на геометрии плит.
+  §9.2 «same structure» проверен на геометрии плит. W23: при активном warp
+  `PlateMap.boundaries` хранит прообраз `warp^{-1}(VoronoiEdge)` в p-space
+  (resample `max(boundarySamples,17)`, fixed-point inverse, warped-нормаль для
+  convergence), `distanceToBoundary`/`hTect`/`PlateNoiseContext` измеряют в p-space;
+  без warp — прежнее unwarped поведение.
 - **M3/M4.** Stage 5 (`river/river_network.hpp`) извлекает RiverNetwork из
   `FlowGraph` (включая mixed-маршрут Surface→Ponor→Subterranean→Spring→Surface),
   Strahler, сегментация на reach, seam-unwrapped полилинии. M4 — W9 mixed builder
@@ -565,12 +651,12 @@ Fix-R1…R16, W19, W20, W21, W22). Ниже — что именно закрыв
   `encode(arena)`, бит-идентичные h1/TIN.
 
 Remainder-ы, явно **НЕ** закрытые literal M1–M10 (см. §3): W3-seam
-периодизация закрыта W19 (F1); warp границ полилиний (spec §246) — OPEN, но
-query-warp hook подключён W19 (F3, §2.12); B4 vs branching закрыт W21 (split
-accumulation вариант C, §2 п.4/п.21); gabor/simplex production-ядра закрыты
-W20 (F2, §2 п.20); `parse_params(YAML::Node)` stubs; M10 transport remainder;
-full stage1 CMake path (не прогонялся). Minor остатки `aud-dept-full`: F7–F10,
-F14 (§3 #23–#26, #30).
+периодизация закрыта W19 (F1); warp границ полилиний закрыт W23 (owner п.5 «Да»,
+§2 п.12/п.23: `warp^{-1}(VoronoiEdge)` в p-space; query-warp hook W19 F3);
+B4 vs branching закрыт W21 (split accumulation вариант C, §2 п.4/п.21);
+gabor/simplex production-ядра закрыты W20 (F2, §2 п.20); `parse_params(YAML::Node)`
+stubs; M10 transport remainder; full stage1 CMake path (не прогонялся). Minor
+остатки `aud-dept-full`: F7–F10, F14 (§3 #23–#26, #30).
 
 ## 2.2 Новые модули W13–W18
 
@@ -748,7 +834,8 @@ F14 (§3 #23–#26, #30).
     `test_full_pipeline.cpp`: warp применён (plateAt/hTect/h1 меняются vs
     identity, `plateAt(p)==base.plateAt(warp(p))`), displacement ≤ 0.5,
     amplitude 0 = identity, seam-периодичен, детерминизм (независимый tect+warp
-    бит-в-бит). Границы-полилинии остаются unwarped (open #8).
+    бит-в-бит). На момент W19 границы-полилинии оставались unwarped; #8
+    закрыт W23 (§2 п.12/п.23): `warp^{-1}(VoronoiEdge)` в p-space.
   - **F12 (RBF overflow guard).** `runtime/rbf.hpp` `[G]` 7: два прохода,
     `maxWeight` и безразмерные `w_i/maxWeight ∈ (0,1]`; при `eps=1e-150`,
     `deltaZ=1e30..3e38` результат finite/~deltaZ вместо `inf/inf→0`; обычные
@@ -791,7 +878,7 @@ F14 (§3 #23–#26, #30).
 | 5 | Spec §11.5: TIN в SHM vs аналитика (хранить только дельты, TIN восстанавливать) | owner | CLOSED (owner Q4): Sparse по умолчанию хранит только exception-вершины (`erosionDelta != 0` или `kind != Regular`), `TIN_FACE` пуст, `tin_storage = 0`, runtime пересобирает через `TinRebuilder`; Full — полный TIN; оба режима пишут `tin_vertex_total` |
 | 6 | Spec §11.6: кэш `OrientationProvider` в `CompiledPlan` vs запрос на лету | PVU | CLOSED `[Г]` W16: без кэша в `CompiledPlan`; `pipeline::PlateNoiseContext` — stateless const провайдер (запрос на лету к `PlateTectonics`), детерминированный; при `nullptr` — `FallbackOrientationProvider` (NaN → fallback плагина) |
 | 7 | B4 vs Stage 4 literal `accumulate`: квалифицировать B4 (functional routing, out-degree <= 1) или делить массу при ветвлении | owner / PVU | **CLOSED W21 (owner «2. Вариант C», aud-dept-full F4)**: равное деление массы по исходящим рёбрам (`share = acc/k` при out-degree > 1; `k <= 1` — literal Stage 4); B4 (Σ Ocean == |V|) выполняется безусловно для любого DAG с `allReachOcean`; `allNonOceanSingleOut`/`branchingNodes` — диагностика; тесты 9/8→8/8, 11/8→8/8 (см. §2 п.4/п.21) |
-| 8 | Хранение границ под warp: `polyline` unwarped + warp только query vs искривление границ `warp(p)` при записи/SHM (spec §246/§248) | owner / PVU | Частично W19 (F3): query-warp hook (`makeCurlPlateWarp` + `PlateTectonics::setWarp`) подключён в full_pipeline; сохранённые полилинии границ по-прежнему **unwarped** — искривление при записи/SHM остаётся OPEN (см. §2.12) |
+| 8 | Хранение границ под warp: `polyline` unwarped + warp только query vs искривление границ `warp(p)` при записи/SHM (spec §246/§248) | owner / PVU | **CLOSED W23 (owner п.5 «Да»)**: query-модель `plateAt(p)=Voronoi(warp(p))`; хранимые `PLATE_BOUNDARY.polyline` = прообраз `warp^{-1}(VoronoiEdge)` в p-space (resample `max(boundarySamples,17)`, fixed-point inverse, best-iterate fallback [G]), согласованы с `plateAt`; convergence по warped-нормали A→B; `distanceToBoundary`/`hTect`/`PlateNoiseContext` в p-space (без `warpPoint(p)`); `PlateTectonicsConfig::warp` + `setWarp/clearWarp` recompute; без warp — прежнее unwarped поведение. Amplitude 5–10% плиты — рекомендация, не enforcement (см. §2 п.12/п.23) |
 | 9 | W3-seam для `gabor`, `simplex`, `value`, `perlin`, `ridged_simplex`: периодизация по lon как у curl | PVU / W3-follow-up | **CLOSED W19 (F1)**: все пять переведены на цилиндрическое/хордовое вложение, периодичны на seam `0/2π` и непрерывны (см. §2.13; тесты builtin/evaluator/full_pipeline) |
 | 10 | gabor/simplex минимальные ядра M1-B (шапки: «NOT production Gabor model» / «NOT final production simplex»): принять или заменить каноническими ядрами spec v2.0 | owner / PVU | **CLOSED W20 (F2)** owner «Заменить»: production Simplex (2D/3D канонический + FBM) и production Gabor (sparse-convolution, jittered lattice, Seam wrap, energy norm); ABI/params/стадии сохранены; `[Г]` формулы и counts — §2 п.20, §4; 18/18 PASS |
 | 11 | Подтвердить объём M3/M4: FlowGraph-level vs Stage 5 RiverNetwork extraction | owner / PVU | CLOSED W13: Stage 5 RiverNetwork extraction реализован (`A_crit`, Strahler, сегментация, mixed Surface→Ponor→Sub→Spring→Surface); M3/M4 приняты закрытыми |
@@ -815,7 +902,7 @@ F14 (§3 #23–#26, #30).
 | 29 | **aud-dept-full F13**: `RuntimeChunkGen::create` не валидировал план через `validate_plan`; TinRebuilder+tectonics контракт не документирован | AVU | **CLOSED W19**: `chunk_gen.hpp` вызывает `validate_plan(plan)` до RBF/evaluator/TIN (ошибка `noise_evaluator/validate_plan: ...`), `[G]` 11/12 (TinRebuilder обязан замыкать тот же `h_tect`); тесты в `test_runtime.cpp` |
 | 30 | **aud-dept-full F14**: particle erosion unit-scale performance (1e5–1e6 частиц) не измерялась | PVU | Известное ограничение (minor): корректность/детерминизм W14 проверены на unit-масштабе; бенчмарк/профиль на 1e5–1e6 частиц не проводился |
 | 31 | **aud-dept-full F1**: seam-периодизация W3-плагинов | PVU | **CLOSED W19** (см. #9, §2.13) |
-| 32 | **aud-dept-full F3**: curl-warp плит не подключён в pipeline/full_pipeline | PVU | **CLOSED W19 (query-warp)**: `makeCurlPlateWarp` + `PlateTectonics::setWarp` в full_pipeline; границы-полилинии unwarped остаются OPEN (#8) |
+| 32 | **aud-dept-full F3**: curl-warp плит не подключён в pipeline/full_pipeline | PVU | **CLOSED W19 (query-warp) + W23**: `makeCurlPlateWarp` + `PlateTectonics::setWarp` в full_pipeline; границы-полилинии теперь warped `warp^{-1}(VoronoiEdge)` в p-space, согласованы с `plateAt` (#8 CLOSED, §2 п.12/п.23) |
 
 ---
 
@@ -841,16 +928,16 @@ F14 (§3 #23–#26, #30).
   | `test_noise_evaluator` | 63 | 909 |
   | `test_noise_stack_fixtures` | 19 | 939 |
   | `test_tin_flow` | 42 | 3969 |
-  | `test_plate_voronoi` | 46 | 34501 |
+  | `test_plate_voronoi` | 48 | 42363 |
   | `test_flow_connects` | 31 | 4282 |
   | `test_bake_shm` | 39 | 4653 |
   | `test_runtime` | 47 | 9963 |
   | `test_river_stream_power` | 35 | 1131 |
   | `test_thermal_particle_erosion` | 27 | 2953 |
   | `test_streamlines_sedimentation` | 8 | 3258 |
-  | `test_adaptive_tin_h1` | 27 | 568 |
+  | `test_adaptive_tin_h1` | 28 | 2900 |
   | `test_yaml_loader` | 48 | 1569 |
-  | `test_full_pipeline` | 18 | 145843 |
+  | `test_full_pipeline` | 18 | 142733 |
 
   Прирост к P0-базе: `runtime` 38/7208 → 44/9894 (W18 sparse-overlay тесты +
   Fix-R15 `h_tect` тесты) → **47/9963** (W19 F12 RBF overflow, F13 validate_plan
@@ -900,6 +987,22 @@ F14 (§3 #23–#26, #30).
   `plate_tectonics.hpp`, `pipeline/h1.hpp` OK; CMake не менялся. MSVC offline
   после W22 не перепроверялся (опционально, lead); ASan/UBSan после W22 не
   прогонялся.
+  **W23** (warp границ плит, §2 п.12/п.23): WSL g++ 14.2.0 `-O1 -Wall -Wextra
+  -Wpedantic -Werror` (+flecs.o) — `plate` 46/34501 → **48/42363** (+2 теста:
+  config.warp==setWarp/clearWarp/размеры/детерминизм; curl-warp consistency по
+  каждой компоненте — midpoint/interior на unwarped Voronoi-границе, нормаль A→B
+  offset ±2e-3 = {A,B}, convergence по warped-нормали, B6/seam/каноничность,
+  distance=0/монотонность, hTect пик/плоско/отличие от base(warp(p)), 2×
+  детерминизм), `adaptive_tin_h1` 27/568 → **28/2900** (+1 тест warped
+  `PlateNoiseContext`: p-space дистанции по всем target, orientation «boundary»,
+  convergent mask активен на warped границе/неактивен вдали, H1Field/hTect
+  согласованы, `hTect != id.hTect(warp)`), `full_pipeline` 18/145843 →
+  **18/142733** (F3/§9.2/W22 обновлены на новую семантику; сценарий
+  property-based, жестких чисел нет; SHM byte-determinism 2×/sparse-full parity
+  сохранены), остальные 15 сьютов без изменений counts; **18/18 PASS**;
+  standalone TU `plate_types.hpp`, `plate_tectonics.hpp`, `cylinder_voronoi.hpp`,
+  `pipeline/h1.hpp` OK; CMake не менялся. MSVC offline/ASan после W23 не
+  перепроверялись (опционально, lead).
 
 - **ASan/UBSan:** три независимых прогона, все clean:
   - P0-подмножество (W0–W12) — `aud-dept-p0`;
@@ -946,6 +1049,8 @@ F14 (§3 #23–#26, #30).
   rbf/chunk_gen/bake) дополнительно проверены standalone TU без flecs.
   W22: `plate/plate_types.hpp`, `plate/cylinder_voronoi.hpp`,
   `plate/plate_tectonics.hpp`, `pipeline/h1.hpp` — standalone TU без flecs OK.
+  W23: те же четыре заголовка (`plate_types`, `cylinder_voronoi`,
+  `plate_tectonics`, `pipeline/h1`) — standalone TU без flecs OK.
 
 - **Cleanup-батч (non-blocking findings R6/R9/R10/R11):** без изменения
   production-поведения закрыты — R11 LOW широтный допуск (документирован `[G]` +
@@ -958,12 +1063,12 @@ F14 (§3 #23–#26, #30).
 
 ---
 
-## 5. Срезы/коммиты (ветка `agent/l1-l3-work`: P0 + W7 + Fix-R1…R16 + W13–W22)
+## 5. Срезы/коммиты (ветка `agent/l1-l3-work`: P0 + W7 + Fix-R1…R16 + W13–W23)
 
-Актуальные хеши из `git log --oneline` (**HEAD `f5683e0`** = W21; ниже по
-истории `d159a77` = W20, `44dad86` = Fix-R16, затем W19 `66868b9`, Doc Sync
-`cd70c6b`; ветка `agent/l1-l3-work`). W22 — этот документ + код/тесты, in-place
-поверх `f5683e0` (рабочее дерево; коммит создаёт lead):
+Актуальные хеши из `git log --oneline` (**HEAD `13931a8`** = W22; ниже по
+истории `f5683e0` = W21, `d159a77` = W20, `44dad86` = Fix-R16, затем W19 `66868b9`,
+Doc Sync `cd70c6b`; ветка `agent/l1-l3-work`). W23 — этот документ + код/тесты,
+in-place поверх `13931a8` (рабочее дерево; коммит создаёт lead):
 
 | Срез | Коммит | Содержание |
 |---|---|---|
@@ -1005,7 +1110,8 @@ F14 (§3 #23–#26, #30).
 | Doc Sync Final | рабочее дерево поверх `44dad86` (in-place, `worktree:false`; коммит создаёт lead) | `docs: sync spec-errata` — закрытие F-A1 (`aud-general-full`, docs-only): HEAD `44dad86` (= W19 `66868b9` + Fix-R16 `44dad86`), §4 MSVC `ctest` 18/18 Passed после W19/Fix-R16, ASan/UBSan W19 4/4 clean (AVU General), §2.20 audit trail, явный список open items; код/тесты/CMake/spec v2.0 не менялись |
 | W20 | `d159a77` (поверх `44dad86`; in-place, `worktree:false`; коммит создал lead) | `feat(noise): W20 production Gabor + Simplex` — `noise/plugins/simplex.hpp` (канонический Simplex 2D/3D + FBM), `noise/plugins/gabor.hpp` (sparse-convolution Gabor: jittered lattice на цилиндре, wrap lon-ячеек по M, Gabor kernel с анизотропией, orientation provider/fallback, energy norm), `tests/test_noise_plugins_builtin.cpp` (21/1080 → 27/2406), errata §2 п.20/#10/F2/counts; ABI/params/стадии сохранены; `full_pipeline` 17/60785 → 17/132771 без правки теста; WSL g++ 14.2.0 **18/18 PASS** |
 | W21 | `f5683e0` (рабочее дерево поверх `d159a77`, in-place; коммит создал lead) | `feat(tin/flow): W21 split accumulation (owner variant C)` — `FlowGraph::accumulate`: equal split по out-edges при out-degree > 1 (`flow_graph.hpp [G] 10`), `connect_flow.hpp [G] 8` переписан (B4 безусловно для DAG с `allReachOcean`; helpers — диагностика), `test_tin_flow` 42/3969, `test_flow_connects` 31/4282, `test_river_stream_power` 35/1131, `test_full_pipeline` 17/132774 (M4 безусловный B4; N=1124, g1 Ocean sum 1127→1124), errata §2 п.4/п.21, §3 #7 closed, F4 closed; WSL g++ 14.2.0 **18/18 PASS** |
-| W22 | рабочее дерево поверх `f5683e0` (in-place, `worktree:false`; коммит создаёт lead) | `feat(plate/pipeline): W22 explicit structureSeed (plates independent from noise generator_seed)` — `PlateTectonicsConfig::generatorSeed` → `structureSeed` (`plate/plate_types.hpp`, `cylinder_voronoi.hpp`, `plate_tectonics.hpp`; sites/motions/baseElev/boundaries/convergence/маски), `[G]`-доки явных входов в `pipeline/h1.hpp`; тесты `test_plate_voronoi` 46/34501 (+1), `test_adaptive_tin_h1` 27/568 (+2), `test_full_pipeline` 18/145843 (+1; `kStructureSeed=0xC0FFEE`), `bake_shm`/`runtime` обновлены на `structureSeed` (counts без изменений); errata §2 п.22, §3 #12 closed, F6 closed; WSL g++ 14.2.0 **18/18 PASS** |
+| W22 | `13931a8` (in-place поверх `f5683e0`; коммит создал lead) | `feat(plate): W22 explicit structureSeed for plate structure, independent from noise generator_seed (idempotency)` — `PlateTectonicsConfig::generatorSeed` → `structureSeed` (`plate/plate_types.hpp`, `cylinder_voronoi.hpp`, `plate_tectonics.hpp`; sites/motions/baseElev/boundaries/convergence/маски), `[G]`-доки явных входов в `pipeline/h1.hpp`; тесты `test_plate_voronoi` 46/34501 (+1), `test_adaptive_tin_h1` 27/568 (+2), `test_full_pipeline` 18/145843 (+1; `kStructureSeed=0xC0FFEE`), `bake_shm`/`runtime` обновлены на `structureSeed` (counts без изменений); errata §2 п.22, §3 #12 closed, F6 closed; WSL g++ 14.2.0 **18/18 PASS** |
+| W23 | рабочее дерево поверх `13931a8` (in-place, `worktree:false`; коммит создаёт lead) | `feat(plate/pipeline): W23 warp plate boundaries` — `PlateTectonicsConfig::warp` (`PlateWarpFn`), `PlateTectonics::setWarp/clearWarp` recompute warped boundaries as `warp^{-1}(VoronoiEdge)` in p-space (resample `max(boundarySamples,17)`, fixed-point inverse 64 итераций/tol `1e-11`/best-iterate fallback, B6 seam lift), warped-normal convergence, `distanceToBoundary`/`hTect` in p-space, `PlateNoiseContext` p-space distances/orientation; docs `plate_types.hpp`/`plate_tectonics.hpp`/`pipeline/h1.hpp`; тесты `test_plate_voronoi` 48/42363 (+2), `test_adaptive_tin_h1` 28/2900 (+1), `test_full_pipeline` 18/142733 (F3/§9.2/W22 обновлены, сценарий property-based); errata §2 п.12/п.23, #8 CLOSED, §3 #8/#32, counts/audit/§6; WSL g++ 14.2.0 **18/18 PASS** |
 
 Примечания к таблице:
 
@@ -1013,8 +1119,8 @@ F14 (§3 #23–#26, #30).
   (косметика/документация) и закрыты в P0 Cleanup (`6ba8377`) вместе с R9–R11;
   коммитов `Fix-R9`/`Fix-R10`/`Fix-R11` также нет.
 - Таблица упорядочена по логическим срезам W0–W18 + Fix-R1…R16 + W19 + W20 + W21 +
-  W22; фактический линейный `git log --oneline` (новые сверху) на HEAD `f5683e0`:
-  W21 (`f5683e0`), W20 (`d159a77`), Fix-R16 (`44dad86`), W19 (`66868b9`),
+  W22 + W23; фактический линейный `git log --oneline` (новые сверху) на HEAD `13931a8`:
+  W22 (`13931a8`), W21 (`f5683e0`), W20 (`d159a77`), Fix-R16 (`44dad86`), W19 (`66868b9`),
   Doc Sync (`cd70c6b`), Fix-R15
   (`38a6a71`), W18 (`5931ac6`), W17 (`7aba6ae`),
   W16 (`ebd06b6`), W15 (`78cb253`), W14 (`8ed770a`), W13 (`f71604d`),
@@ -1041,10 +1147,15 @@ F14 (§3 #23–#26, #30).
   W22 — явный `structureSeed` плит (переименование API `PlateTectonicsConfig::
   generatorSeed` → `structureSeed`, поведение плит при том же значении
   `structureSeed` бит-в-бит прежнее; noise `generator_seed` больше не влияет на
-  плиты; тестовый сценарий full_pipeline использует новый явный `kStructureSeed`).
-- Документ синхронизирован по факту: HEAD `f5683e0` = W21 (поверх `d159a77` = W20
-  поверх `44dad86` = W19 `66868b9` + Fix-R16 `44dad86`); W22 внесён in-place
-  поверх `f5683e0` (`worktree:false`, один writer на срез; коммит создаёт lead).
+  плиты; тестовый сценарий full_pipeline использует новый явный `kStructureSeed`);
+  W23 — warp границ плит (`PLATE_BOUNDARY.polyline = warp^{-1}(VoronoiEdge)` в
+  p-space, согласованы с `plateAt`; `distanceToBoundary`/`hTect`/`PlateNoiseContext`
+  в p-space; меняет production-поведение только при активном warp; без warp —
+  прежнее unwarped поведение).
+- Документ синхронизирован по факту: HEAD `13931a8` = W22 (поверх `f5683e0` = W21
+  поверх `d159a77` = W20 поверх `44dad86` = Fix-R16 поверх `66868b9` = W19); W23
+  внесён in-place поверх `13931a8` (`worktree:false`, один writer на срез; коммит
+  создаёт lead).
 
 ---
 
@@ -1085,7 +1196,9 @@ F14 (§3 #23–#26, #30).
   Stage 0 plate warp hook из curl (W19 F3, [Г] формула в шапке); W22 — `[G]`
   явных входов: tect от `PlateTectonicsConfig::structureSeed`, eval от
   `plan.generator_seed` + `EvaluatorOptions`, `PlateNoiseContextOptions` явные;
-  одинаковые явные входы => бит-идентичный h1.
+  одинаковые явные входы => бит-идентичный h1; W23 — `PlateNoiseContext::
+  distanceToBoundary`/`orientation "boundary"` измеряют p-space расстояние до
+  warped-границ (без `warpPoint(p)`), warp-полилинии хранятся в `tect.boundaries()`.
 - `include/riftfall/sgm/noise/yaml_subset.hpp`,
   `noise/map_config_loader.hpp`, `noise/plugin_params_adapter.hpp` — W17:
   std-only YAML subset границы, строгий парсинг MapConfig, `ParamValue` adapter
@@ -1099,9 +1212,14 @@ F14 (§3 #23–#26, #30).
   (`massConserved`, `allNonOceanSingleOut`, `branchingNodes`) — диагностика.
 - `include/riftfall/sgm/plate/plate_types.hpp`, `plate/cylinder_voronoi.hpp`,
   `plate/plate_tectonics.hpp` — `[G]` Delaunay на universal cover, per-component
-  границы, warp hook (OPEN); W22 — `PlateTectonicsConfig::structureSeed` (явный сид
+  границы, warp hook; W22 — `PlateTectonicsConfig::structureSeed` (явный сид
   sites/motions/baseElev/boundaries/convergence/масок, независимый от noise
-  `generator_seed`; одинаковые явные параметры => бит-идентичный PlateMap).
+  `generator_seed`; одинаковые явные параметры => бит-идентичный PlateMap);
+  W23 — `PlateTectonicsConfig::warp`, `PlateWarpFn`, `kMinWarpedBoundarySamples=17`,
+  `inverseWarp` (fixed-point 64/tol 1e-11/best-iterate), `resampleStraightPolyline`,
+  `computeWarpedNormal` (геометрическая нормаль, знак по siteB-closer), warped
+  boundaries = `warp^{-1}(VoronoiEdge)` в p-space, `distanceToBoundary`/`hTect` без
+  `warpPoint`; `setWarp/clearWarp` recompute; без warp — unwarped W10/W22.
 - `include/riftfall/sgm/noise/noise_stack_compiler.hpp`,
   `noise/noise_validator.hpp`, `noise/noise_evaluator.hpp`, `noise/plugins/*.hpp`,
   `core/stage.hpp` — Q1, parser hook/C1, правила 1–11, стадии, B16, seam curl;

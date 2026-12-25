@@ -186,6 +186,38 @@ bool approxEq(double a, double b, double tol) {
     return std::fabs(a - b) <= tol;
 }
 
+// W23: independent p-space h_tect formula (plateAt uses the query warp,
+// ridge distance is measured from canonical p to the stored boundaries, which
+// are warped contours when a warp is active).
+double expectedHTectP(const plate_ns::PlateTectonics& tect, const CylCoord& p) {
+    CylCoord pc = p;
+    pc.wrap();
+    const std::uint32_t pid = tect.plateAt(p);
+    const double base = static_cast<double>(tect.baseElev(pid));
+    const double dMax = tect.config().dMax;
+    const double kTect = tect.config().kTect;
+    double best = 0.0;
+    bool has = false;
+    for (const auto& b : tect.boundaries()) {
+        if (b.plateA != pid && b.plateB != pid) continue;
+        if (b.convergence != plate_ns::Convergence::Convergent) continue;
+        const double d = tect.distanceToBoundary(pc, b);
+        if (!(d < dMax)) continue;
+        const double ridge = 1.0 - d / dMax;
+        const plate_ns::Plate& a = tect.plates()[b.plateA];
+        const plate_ns::Plate& c = tect.plates()[b.plateB];
+        const double dmx = static_cast<double>(a.motionX) - static_cast<double>(c.motionX);
+        const double dmy = static_cast<double>(a.motionY) - static_cast<double>(c.motionY);
+        const double dm = std::sqrt(dmx * dmx + dmy * dmy);
+        const double contrib = ridge * ridge * dm * kTect;
+        if (!has || contrib > best) {
+            best = contrib;
+            has = true;
+        }
+    }
+    return base + (has ? best : 0.0);
+}
+
 bool contains(const std::string& haystack, const std::string& needle) {
     return haystack.find(needle) != std::string::npos;
 }
@@ -1161,6 +1193,7 @@ TEST_CASE("F3: curl plate warp hook is wired, applied to plateAt/hTect, determin
     int moved = 0;
     int plateDiff = 0;
     int hDiff = 0;
+    int warpedVsBaseDiff = 0;
     for (int a = 0; a < 17; ++a) {
         for (int b = 0; b < 9; ++b) {
             const CylCoord p{core::kTwoPi * (static_cast<double>(a) + 0.37) / 17.0,
@@ -1179,9 +1212,16 @@ TEST_CASE("F3: curl plate warp hook is wired, applied to plateAt/hTect, determin
             CHECK(std::fabs(dlon) <= 0.5 + 1e-9);
             CHECK(std::fabs(dlat) <= 0.5 + 1e-9);
             if (std::fabs(dlon) > 1e-6 || std::fabs(dlat) > 1e-6) ++moved;
-            // Warped space evaluation: plateAt/hTect at p == identity tect at w.
+            // W23: plateAt(p) = Voronoi(warp(p)) still equals the identity
+            // map evaluated at w; hTect now follows the p-space warped
+            // boundaries (NOT baseTect.hTect(w) in general).
             CHECK(warpedTect.plateAt(p) == baseTect.plateAt(w));
-            CHECK(approxEq(warpedTect.hTect(p), baseTect.hTect(w), 1e-4));
+            CHECK(approxEq(static_cast<double>(warpedTect.hTect(p)),
+                           expectedHTectP(warpedTect, p), 1e-4));
+            const double hWarped = static_cast<double>(warpedTect.hTect(p));
+            if (std::fabs(hWarped - static_cast<double>(baseTect.hTect(w))) > 1e-4) {
+                ++warpedVsBaseDiff;
+            }
             if (warpedTect.plateAt(p) != baseTect.plateAt(p)) ++plateDiff;
             if (std::fabs(static_cast<double>(warpedTect.hTect(p)) -
                           static_cast<double>(baseTect.hTect(p))) > 1e-6) {
@@ -1191,6 +1231,82 @@ TEST_CASE("F3: curl plate warp hook is wired, applied to plateAt/hTect, determin
     }
     CHECK(moved > 0);
     CHECK(plateDiff + hDiff > 0);
+    CHECK(warpedVsBaseDiff > 0);  // W23: hTect(p) != base.hTect(warp(p))
+
+    // W23: setWarp recomputes the stored boundaries as inverse-warped
+    // p-space polylines; midpoint lies on the unwarped Voronoi edge, normal
+    // separates A/B and convergence matches the warped normal.
+    CHECK(warpedTect.boundaries().size() == baseTect.boundaries().size());
+    REQUIRE(!warpedTect.boundaries().empty());
+    const auto& wsites = warpedTect.voronoi().sites();
+    for (const auto& b : warpedTect.boundaries()) {
+        CHECK(b.polyline.size() ==
+              std::max<std::uint32_t>(pc.boundarySamples,
+                                      plate_ns::kMinWarpedBoundarySamples));
+        for (std::size_t k = 1; k < b.polyline.size(); ++k) {
+            CHECK(std::fabs(b.polyline[k].lon - b.polyline[k - 1].lon) < core::kPi);
+        }
+        CHECK(b.polyline.front().lon >= 0.0);
+        CHECK(b.polyline.front().lon < core::kTwoPi);
+        const auto& cm = b.polyline[b.polyline.size() / 2];
+        const CylCoord qm = warpedTect.warpPoint(cm);
+        const double dA = qm.distanceTo(
+            CylCoord{wsites[b.plateA].lon, wsites[b.plateA].lat, 0.0});
+        const double dB = qm.distanceTo(
+            CylCoord{wsites[b.plateB].lon, wsites[b.plateB].lat, 0.0});
+        CHECK(std::fabs(dA - dB) <= 2e-3);
+        const auto nrm = warpedTect.boundaryNormal(b);
+        CHECK(std::abs(std::hypot(nrm.first, nrm.second) - 1.0) < 1e-12);
+        const double delta = 2e-3;
+        CylCoord pB{core::wrapLon(cm.lon + delta * nrm.first),
+                    core::clampLat(cm.lat + delta * nrm.second), 0.0};
+        CylCoord pA{core::wrapLon(cm.lon - delta * nrm.first),
+                    core::clampLat(cm.lat - delta * nrm.second), 0.0};
+        CHECK(warpedTect.plateAt(pB) == b.plateB);
+        CHECK(warpedTect.plateAt(pA) == b.plateA);
+        const plate_ns::Plate& pa = warpedTect.plates()[b.plateA];
+        const plate_ns::Plate& pb = warpedTect.plates()[b.plateB];
+        CHECK(b.convergence == plate_ns::PlateTectonics::classifyConvergence(
+                                   static_cast<double>(pa.motionX) - pb.motionX,
+                                   static_cast<double>(pa.motionY) - pb.motionY,
+                                   nrm.first, nrm.second, pc.convergenceEps));
+        CHECK(warpedTect.distanceToBoundary(CylCoord{cm.lon, cm.lat, 0.0}, b) <=
+              1e-12);
+    }
+
+    // W23: PlateNoiseContext distances/orientation use p-space warped
+    // boundaries (no warpPoint(p)).
+    {
+        pl::PlateNoiseContext ctxW(warpedTect);
+        int pSpaceChecked = 0;
+        for (int i = 0; i < 24; ++i) {
+            const CylCoord p{core::kTwoPi * (static_cast<double>(i % 6) + 0.31) / 6.0,
+                             -1.1 + 2.2 * (static_cast<double>(i / 6) + 0.27) / 4.0,
+                             0.0};
+            double direct = std::numeric_limits<double>::infinity();
+            for (const auto& b : warpedTect.boundaries()) {
+                direct = std::min(direct, warpedTect.distanceToBoundary(p, b));
+            }
+            CHECK(approxEq(ctxW.distanceToBoundary(p, "any"), direct, 1e-12));
+            CHECK(ctxW.distanceToBoundary(p, "any") ==
+                  ctxW.distanceToBoundary(p, ""));
+            CHECK(ctxW.distanceToBoundary(p, "any") ==
+                  ctxW.distanceToCoast(p));
+            CHECK(std::isfinite(ctxW.orientationAt(p, "boundary")));
+            ++pSpaceChecked;
+        }
+        CHECK(pSpaceChecked == 24);
+        // On a warped boundary midpoint the context distance is zero.
+        for (const auto& b : warpedTect.boundaries()) {
+            const auto& cm = b.polyline[b.polyline.size() / 2];
+            const CylCoord pm{cm.lon, cm.lat, 0.0};
+            CHECK(ctxW.distanceToBoundary(pm, "any") <= 1e-12);
+            if (b.convergence == plate_ns::Convergence::Convergent) {
+                CHECK(ctxW.distanceToBoundary(pm, "convergent") <= 1e-12);
+                break;
+            }
+        }
+    }
 
     // h1 = hTect + noise_stack changes too (same evaluator on both tects).
     {
@@ -1856,11 +1972,12 @@ TEST_CASE("§9.2: two same-seed runs -> byte-identical SHM; other seed differs")
     }
     CHECK(O.tect.plates().size() == R.tect.plates().size());
     // W22: the plate structure (explicit kStructureSeed) is identical across
-    // generator_seed values - only the noise/h1 changed above. (The warp hook
-    // is seeded by generator_seed, so compare the unwarped PlateMap.)
+    // generator_seed values - only the noise/h1 changed above. The warp hook
+    // is seeded by generator_seed and W23 stores warped contours in
+    // PlateMap.boundaries, so the UNWARPED Voronoi structure (voronoi()) is
+    // identical while the warped boundary polylines differ.
     CHECK(O.tect.config().structureSeed == R.tect.config().structureSeed);
     CHECK(O.tect.config().structureSeed == kStructureSeed);
-    REQUIRE(O.tect.boundaries().size() == R.tect.boundaries().size());
     for (std::size_t i = 0; i < R.tect.plates().size(); ++i) {
         CHECK(O.tect.plates()[i].id == R.tect.plates()[i].id);
         CHECK(O.tect.plates()[i].seedLon == R.tect.plates()[i].seedLon);
@@ -1869,21 +1986,36 @@ TEST_CASE("§9.2: two same-seed runs -> byte-identical SHM; other seed differs")
         CHECK(O.tect.plates()[i].motionY == R.tect.plates()[i].motionY);
         CHECK(O.tect.plates()[i].baseElev == R.tect.plates()[i].baseElev);
     }
+    const auto& vR = R.tect.voronoi().boundaries();
+    const auto& vO = O.tect.voronoi().boundaries();
+    REQUIRE(vO.size() == vR.size());
+    for (std::size_t i = 0; i < vR.size(); ++i) {
+        CHECK(vO[i].plateA == vR[i].plateA);
+        CHECK(vO[i].plateB == vR[i].plateB);
+        REQUIRE(vO[i].polyline.size() == vR[i].polyline.size());
+        for (std::size_t k = 0; k < vR[i].polyline.size(); ++k) {
+            CHECK(vO[i].polyline[k].lon == vR[i].polyline[k].lon);
+            CHECK(vO[i].polyline[k].lat == vR[i].polyline[k].lat);
+        }
+    }
+    REQUIRE(O.tect.boundaries().size() == R.tect.boundaries().size());
+    bool warpedBoundaryDiff = false;
     for (std::size_t i = 0; i < R.tect.boundaries().size(); ++i) {
         CHECK(O.tect.boundaries()[i].plateA == R.tect.boundaries()[i].plateA);
         CHECK(O.tect.boundaries()[i].plateB == R.tect.boundaries()[i].plateB);
-        CHECK(O.tect.boundaries()[i].convergence ==
-              R.tect.boundaries()[i].convergence);
         REQUIRE(O.tect.boundaries()[i].polyline.size() ==
                 R.tect.boundaries()[i].polyline.size());
         for (std::size_t k = 0; k < R.tect.boundaries()[i].polyline.size();
              ++k) {
-            CHECK(O.tect.boundaries()[i].polyline[k].lon ==
-                  R.tect.boundaries()[i].polyline[k].lon);
-            CHECK(O.tect.boundaries()[i].polyline[k].lat ==
-                  R.tect.boundaries()[i].polyline[k].lat);
+            if (O.tect.boundaries()[i].polyline[k].lon !=
+                    R.tect.boundaries()[i].polyline[k].lon ||
+                O.tect.boundaries()[i].polyline[k].lat !=
+                    R.tect.boundaries()[i].polyline[k].lat) {
+                warpedBoundaryDiff = true;
+            }
         }
     }
+    CHECK(warpedBoundaryDiff);
 }
 
 // ===========================================================================
@@ -1939,7 +2071,9 @@ TEST_CASE("W22: structureSeed explicit - plates/hTect independent from generator
     CHECK(structureSame);
 
     // The cached full-scenario runs (kGenSeed vs kOtherSeed, same
-    // kStructureSeed) also keep the unwarped PlateMap identical.
+    // kStructureSeed) keep the UNWARPED Voronoi structure identical; their
+    // stored warped boundaries differ because the curl warp is seeded by
+    // generator_seed (W23).
     const RunResult& R = sameSeedRun();
     const RunResult& O = otherSeedRun();
     REQUIRE(O.tect.plates().size() == R.tect.plates().size());
@@ -1950,20 +2084,17 @@ TEST_CASE("W22: structureSeed explicit - plates/hTect independent from generator
         CHECK(O.tect.plates()[i].motionY == R.tect.plates()[i].motionY);
         CHECK(O.tect.plates()[i].baseElev == R.tect.plates()[i].baseElev);
     }
-    REQUIRE(O.tect.boundaries().size() == R.tect.boundaries().size());
-    for (std::size_t i = 0; i < R.tect.boundaries().size(); ++i) {
-        CHECK(O.tect.boundaries()[i].convergence ==
-              R.tect.boundaries()[i].convergence);
-        REQUIRE(O.tect.boundaries()[i].polyline.size() ==
-                R.tect.boundaries()[i].polyline.size());
-        for (std::size_t k = 0; k < R.tect.boundaries()[i].polyline.size();
-             ++k) {
-            CHECK(O.tect.boundaries()[i].polyline[k].lon ==
-                  R.tect.boundaries()[i].polyline[k].lon);
-            CHECK(O.tect.boundaries()[i].polyline[k].lat ==
-                  R.tect.boundaries()[i].polyline[k].lat);
+    const auto& vrW = R.tect.voronoi().boundaries();
+    const auto& voW = O.tect.voronoi().boundaries();
+    REQUIRE(voW.size() == vrW.size());
+    for (std::size_t i = 0; i < vrW.size(); ++i) {
+        REQUIRE(voW[i].polyline.size() == vrW[i].polyline.size());
+        for (std::size_t k = 0; k < vrW[i].polyline.size(); ++k) {
+            CHECK(voW[i].polyline[k].lon == vrW[i].polyline[k].lon);
+            CHECK(voW[i].polyline[k].lat == vrW[i].polyline[k].lat);
         }
     }
+    REQUIRE(O.tect.boundaries().size() == R.tect.boundaries().size());
     // Same explicit inputs => identical evaluator/h1 (no hidden inputs).
     {
         pl::PlateNoiseContext ctxA(ta);

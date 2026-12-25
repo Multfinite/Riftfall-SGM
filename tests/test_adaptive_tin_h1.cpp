@@ -1445,6 +1445,163 @@ TEST_CASE("Evaluator masks: distance_to_boundary convergent vs divergent") {
     }
 }
 
+TEST_CASE("W23 warped PlateNoiseContext: p-space boundary distances + h1 mask") {
+    plate_ns::PlateTectonicsConfig cfg;
+    cfg.plateCount = 6;
+    cfg.structureSeed = 42;
+    cfg.boundarySamples = 9;
+    const noise::NoisePlugin* curlPlugin =
+        noise::NoisePluginRegistry::instance().find("curl");
+    REQUIRE(curlPlugin != nullptr);
+    if (curlPlugin == nullptr) return;
+    noise::CurlParams cp;
+    cp.frequency = 0.005;
+    cp.amplitude = 50.0;
+    cfg.warp = pipeline::makeCurlPlateWarp(*curlPlugin, cp, cp.amplitude, 777ULL);
+    auto tr = plate_ns::PlateTectonics::build(cfg);
+    REQUIRE(tr.ok());
+    const plate_ns::PlateTectonics& tect = tr.value();
+    pipeline::PlateNoiseContext ctx(tect);
+    REQUIRE(tect.boundaries().size() == tect.voronoi().boundaries().size());
+    REQUIRE(!tect.boundaries().empty());
+    for (const auto& b : tect.boundaries()) {
+        CHECK(b.polyline.size() ==
+              std::max<std::uint32_t>(cfg.boundarySamples,
+                                      plate_ns::kMinWarpedBoundarySamples));
+    }
+
+    // Context distanceToBoundary(target) == p-space min over tect.boundaries()
+    // with the same convergence filter (no warpPoint(p)).
+    for (int j = 0; j < 12; ++j) {
+        for (int i = 0; i < 24; ++i) {
+            const CylCoord p{kTwoPi * (static_cast<double>(i) + 0.37) / 24.0,
+                             -kHalfPi + kPi * (static_cast<double>(j) + 0.21) / 12.0,
+                             0.0};
+            const char* targets[5] = {"any", "", "convergent", "divergent",
+                                      "transform"};
+            for (const char* t : targets) {
+                bool all = (t[0] == '\0' || std::string_view(t) == "any");
+                plate_ns::Convergence want = plate_ns::Convergence::Transform;
+                if (std::string_view(t) == "convergent") {
+                    want = plate_ns::Convergence::Convergent;
+                } else if (std::string_view(t) == "divergent") {
+                    want = plate_ns::Convergence::Divergent;
+                } else if (std::string_view(t) == "transform") {
+                    want = plate_ns::Convergence::Transform;
+                }
+                double direct = std::numeric_limits<double>::infinity();
+                for (const auto& b : tect.boundaries()) {
+                    if (!all && b.convergence != want) continue;
+                    direct = std::min(direct, tect.distanceToBoundary(p, b));
+                }
+                const double got = ctx.distanceToBoundary(p, t);
+                if (std::isinf(direct)) {
+                    CHECK(std::isinf(got));
+                } else {
+                    CHECK(approx(got, direct, 1e-12));
+                }
+            }
+            CHECK(ctx.distanceToCoast(p) == ctx.distanceToBoundary(p, "any"));
+
+            // orientation "boundary": normal angle of the p-space nearest
+            // boundary component (ties by first in boundaries() order).
+            double best = std::numeric_limits<double>::infinity();
+            const plate_ns::PlateBoundary* nearest = nullptr;
+            for (const auto& b : tect.boundaries()) {
+                const double d = tect.distanceToBoundary(p, b);
+                if (d < best) {
+                    best = d;
+                    nearest = &b;
+                }
+            }
+            REQUIRE(nearest != nullptr);
+            const auto n = tect.boundaryNormal(*nearest);
+            const double expected = std::atan2(n.second, n.first);
+            CHECK(approx(ctx.orientationAt(p, "boundary"), expected, 1e-9));
+        }
+    }
+
+    // On warped boundary midpoints the p-space distance is zero.
+    const plate_ns::PlateBoundary* bC = nullptr;
+    CylCoord midC;
+    for (const auto& b : tect.boundaries()) {
+        if (b.convergence != plate_ns::Convergence::Convergent) continue;
+        const auto& m = b.polyline[b.polyline.size() / 2];
+        if (approx(ctx.distanceToBoundary(CylCoord{m.lon, m.lat, 0.0}, "any"), 0.0, 1e-9) &&
+            approx(ctx.distanceToBoundary(CylCoord{m.lon, m.lat, 0.0}, "convergent"), 0.0,
+                   1e-9)) {
+            bC = &b;
+            midC = CylCoord{m.lon, m.lat, 0.0};
+            break;
+        }
+    }
+    REQUIRE(bC != nullptr);
+
+    // h1: hTect(p) uses the warped contours (p-space); a convergent
+    // distance_to_boundary mask is active at the warped boundary midpoint and
+    // inactive far from it.
+    noise::MapConfig baseCfg = makeMaskConfig();
+    baseCfg.layers.resize(1);
+    auto baseEv = createOk(compileOk(baseCfg), pipeline::makeH1EvaluatorOptions(ctx));
+    auto fullEv = createOk(compileOk(makeMaskConfig()),
+                           pipeline::makeH1EvaluatorOptions(ctx));
+    const double L = static_cast<double>(fullEv.evaluate_bake(midC)) -
+                     static_cast<double>(baseEv.evaluate_bake(midC));
+    CHECK(std::fabs(L) > 0.02);
+
+    noise::MapConfig maskedCfg = makeMaskConfig();
+    noise::MaskSpec ms;
+    ms.type = "distance_to_boundary";
+    ms.falloff = "linear";
+    ms.params = noise::ParamValue::map({
+        {"max_distance", noise::ParamValue::number(0.2)},
+        {"target", noise::ParamValue::string("convergent")}});
+    maskedCfg.layers[1].apply.mask = ms;
+    auto masked = createOk(compileOk(maskedCfg), pipeline::makeH1EvaluatorOptions(ctx));
+    CHECK(approx(masked.evaluate_bake(midC), fullEv.evaluate_bake(midC), 1e-5));
+
+    bool foundFar = false;
+    for (int j = 0; j < 20 && !foundFar; ++j) {
+        for (int i = 0; i < 32 && !foundFar; ++i) {
+            CylCoord q;
+            q.lon = kTwoPi * (static_cast<double>(i) + 0.41) / 32.0;
+            q.lat = -1.3 + 2.6 * (static_cast<double>(j) + 0.29) / 20.0;
+            if (ctx.distanceToBoundary(q, "convergent") > 0.4) {
+                CHECK(approx(masked.evaluate_bake(q), baseEv.evaluate_bake(q), 1e-7));
+                foundFar = true;
+            }
+        }
+    }
+    CHECK(foundFar);
+
+    // H1Field consistency at the warped boundary: sampleBake = hTect +
+    // evaluate_bake, and hTect differs from the identity-map evaluation at
+    // warpPoint(p) in general.
+    pipeline::H1Field h1(tect, fullEv);
+    CHECK(approx(h1.sampleBake(midC),
+                 static_cast<double>(tect.hTect(midC)) +
+                     static_cast<double>(fullEv.evaluate_bake(midC)),
+                 1e-9));
+    plate_ns::PlateTectonicsConfig idCfg = cfg;
+    idCfg.warp = nullptr;
+    auto idRes = plate_ns::PlateTectonics::build(idCfg);
+    REQUIRE(idRes.ok());
+    int hTectDiff = 0;
+    for (int j = 0; j < 12; ++j) {
+        for (int i = 0; i < 24; ++i) {
+            const CylCoord p{kTwoPi * (static_cast<double>(i) + 0.37) / 24.0,
+                             -kHalfPi + kPi * (static_cast<double>(j) + 0.21) / 12.0,
+                             0.0};
+            const CylCoord w = tect.warpPoint(p);
+            if (std::fabs(static_cast<double>(tect.hTect(p)) -
+                          static_cast<double>(idRes.value().hTect(w))) > 1e-5) {
+                ++hTectDiff;
+            }
+        }
+    }
+    CHECK(hTectDiff > 0);
+}
+
 TEST_CASE("Evaluator masks: plate_type and plate_id") {
     plate_ns::PlateTectonics tect = makeTectonics(6, 42);
     pipeline::PlateNoiseContext ctx(tect);
