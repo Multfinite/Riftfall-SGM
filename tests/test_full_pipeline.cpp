@@ -16,12 +16,12 @@
 //
 // PROVENANCE / [G] DECISIONS (all local choices are marked [G] and repeated
 // in the task report):
-// [G1] generator_seed = kGenSeed (0xC0FFEE1234). PlateTectonics is built with
-//      plateCount=6 and generatorSeed = kGenSeed (task instruction), so a
-//      different seed changes BOTH noise and plate sites; the §9.2 "same
-//      structure" claim is asserted at the YAML/plan level (yaml_hash, layer
-//      ids/stages/plugins, map_id), not at plate geometry ([?] open question
-//      for the architect: W10 plates are seeded by generatorSeed).
+// [G1] generator_seed = kGenSeed (0xC0FFEE1234) drives the noise stack/h1
+//      (and the curl warp seed); the plate structure is built from the
+//      explicit, independent kStructureSeed (W22, PlateTectonicsConfig::
+//      structureSeed). A different generator_seed keeps the PlateMap / hTect
+//      / masks structure identical (spec §9.2 "same structure") while h1
+//      changes; same explicit params => byte-identical SHM.
 // [G2] Sea level = 35% quantile of the adaptive-TIN base elevations (sorted
 //      ascending, index floor(0.35*N)) so ~35% vertices are Ocean.
 // [G3] CONNECTS endpoints are deterministic: highest 3 vertices -> lowest 3
@@ -132,9 +132,11 @@ using core::NodeKind;
 
 namespace {
 
-// The one generator_seed of the coherent scenario [G1].
+// The one generator_seed of the coherent scenario [G1] and the explicit
+// plate-structure seed (W22), independent from generator_seed.
 constexpr std::uint64_t kGenSeed = 0xC0FFEE1234ULL;
 constexpr std::uint64_t kOtherSeed = kGenSeed + 1ULL;
+constexpr std::uint64_t kStructureSeed = 0xC0FFEEULL;
 
 // ---------------------------------------------------------------------------
 // Fixture discovery (__FILE__-relative with UNC repair + cwd walk) — same
@@ -437,7 +439,7 @@ RunResult runFullPipeline(std::uint64_t genSeed) {
     // --- Step 2: PlateTectonics + curl warp + h1 (M2) ----------------------
     plate_ns::PlateTectonicsConfig pc;
     pc.plateCount = 6;
-    pc.generatorSeed = genSeed;
+    pc.structureSeed = kStructureSeed;  // explicit structure seed [G1] W22
     pc.boundarySamples = 9;
     auto tecRes = plate_ns::PlateTectonics::build(pc);
     REQUIRE(tecRes.ok());
@@ -955,7 +957,7 @@ TEST_CASE("M1: europa fixture extends base -> 4 layers, known yaml_hash, validat
 TEST_CASE("M2: tectonics 6 plates + curl warp + h1 finite/deterministic/parts") {
     plate_ns::PlateTectonicsConfig pc;
     pc.plateCount = 6;
-    pc.generatorSeed = kGenSeed;
+    pc.structureSeed = kStructureSeed;
     auto tecRes = plate_ns::PlateTectonics::build(pc);
     REQUIRE(tecRes.ok());
     const plate_ns::PlateTectonics tect = std::move(tecRes.value());
@@ -1046,18 +1048,57 @@ TEST_CASE("M2: tectonics 6 plates + curl warp + h1 finite/deterministic/parts") 
         CHECK(diff > 0);
     }
 
-    // Different generator_seed changes h1.
+    // W22: a different generator_seed at the SAME structureSeed keeps the
+    // plate structure (PlateMap, plateAt, hTect, masks) identical while h1
+    // changes (spec §9.2).
     {
         plate_ns::PlateTectonicsConfig pc2;
         pc2.plateCount = 6;
-        pc2.generatorSeed = kOtherSeed;
+        pc2.structureSeed = kStructureSeed;  // same structure seed
         auto tec2Res = plate_ns::PlateTectonics::build(pc2);
         REQUIRE(tec2Res.ok());
-        pl::PlateNoiseContext ctx2(tec2Res.value());
+        const plate_ns::PlateTectonics& tect2 = tec2Res.value();
+        REQUIRE(tect2.plates().size() == tect.plates().size());
+        REQUIRE(tect2.boundaries().size() == tect.boundaries().size());
+        for (std::size_t i = 0; i < tect.plates().size(); ++i) {
+            CHECK(tect2.plates()[i].seedLon == tect.plates()[i].seedLon);
+            CHECK(tect2.plates()[i].seedLat == tect.plates()[i].seedLat);
+            CHECK(tect2.plates()[i].motionX == tect.plates()[i].motionX);
+            CHECK(tect2.plates()[i].motionY == tect.plates()[i].motionY);
+            CHECK(tect2.plates()[i].baseElev == tect.plates()[i].baseElev);
+        }
+        for (std::size_t i = 0; i < tect.boundaries().size(); ++i) {
+            CHECK(tect2.boundaries()[i].plateA == tect.boundaries()[i].plateA);
+            CHECK(tect2.boundaries()[i].plateB == tect.boundaries()[i].plateB);
+            CHECK(tect2.boundaries()[i].convergence ==
+                  tect.boundaries()[i].convergence);
+            REQUIRE(tect2.boundaries()[i].polyline.size() ==
+                    tect.boundaries()[i].polyline.size());
+            for (std::size_t k = 0; k < tect.boundaries()[i].polyline.size();
+                 ++k) {
+                CHECK(tect2.boundaries()[i].polyline[k].lon ==
+                      tect.boundaries()[i].polyline[k].lon);
+                CHECK(tect2.boundaries()[i].polyline[k].lat ==
+                      tect.boundaries()[i].polyline[k].lat);
+            }
+        }
+        pl::PlateNoiseContext ctx2(tect2);
+        bool structureSame = true;
+        for (int a = 0; a < 12; ++a) {
+            for (int b = 0; b < 7; ++b) {
+                const CylCoord p{core::kTwoPi * (static_cast<double>(a) + 0.31) / 12.0,
+                                 -core::kHalfPi + core::kPi * (static_cast<double>(b) + 0.27) / 7.0,
+                                 0.0};
+                structureSame = structureSame && tect2.plateAt(p) == tect.plateAt(p) &&
+                                tect2.hTect(p) == tect.hTect(p);
+            }
+        }
+        CHECK(structureSame);
+
         noise::EvaluatorOptions eo2 = evalOptionsFor(ctx2, curl);
         auto ev3Res = noise::NoiseStackEvaluator::create(mustCompileEuropa(kOtherSeed), eo2);
         REQUIRE(ev3Res.ok());
-        pl::H1Field h3(tec2Res.value(), ev3Res.value());
+        pl::H1Field h3(tect2, ev3Res.value());
         int diff = 0;
         for (int i = 0; i < 12; ++i) {
             CylCoord p;
@@ -1077,7 +1118,7 @@ TEST_CASE("M2: tectonics 6 plates + curl warp + h1 finite/deterministic/parts") 
 TEST_CASE("F3: curl plate warp hook is wired, applied to plateAt/hTect, deterministic (W19)") {
     plate_ns::PlateTectonicsConfig pc;
     pc.plateCount = 6;
-    pc.generatorSeed = kGenSeed;
+    pc.structureSeed = kStructureSeed;
     pc.boundarySamples = 9;
     auto baseRes = plate_ns::PlateTectonics::build(pc);
     auto warpRes = plate_ns::PlateTectonics::build(pc);
@@ -1814,6 +1855,140 @@ TEST_CASE("§9.2: two same-seed runs -> byte-identical SHM; other seed differs")
         CHECK(pSame.layers[i].plugin->id() == pOther.layers[i].plugin->id());
     }
     CHECK(O.tect.plates().size() == R.tect.plates().size());
+    // W22: the plate structure (explicit kStructureSeed) is identical across
+    // generator_seed values - only the noise/h1 changed above. (The warp hook
+    // is seeded by generator_seed, so compare the unwarped PlateMap.)
+    CHECK(O.tect.config().structureSeed == R.tect.config().structureSeed);
+    CHECK(O.tect.config().structureSeed == kStructureSeed);
+    REQUIRE(O.tect.boundaries().size() == R.tect.boundaries().size());
+    for (std::size_t i = 0; i < R.tect.plates().size(); ++i) {
+        CHECK(O.tect.plates()[i].id == R.tect.plates()[i].id);
+        CHECK(O.tect.plates()[i].seedLon == R.tect.plates()[i].seedLon);
+        CHECK(O.tect.plates()[i].seedLat == R.tect.plates()[i].seedLat);
+        CHECK(O.tect.plates()[i].motionX == R.tect.plates()[i].motionX);
+        CHECK(O.tect.plates()[i].motionY == R.tect.plates()[i].motionY);
+        CHECK(O.tect.plates()[i].baseElev == R.tect.plates()[i].baseElev);
+    }
+    for (std::size_t i = 0; i < R.tect.boundaries().size(); ++i) {
+        CHECK(O.tect.boundaries()[i].plateA == R.tect.boundaries()[i].plateA);
+        CHECK(O.tect.boundaries()[i].plateB == R.tect.boundaries()[i].plateB);
+        CHECK(O.tect.boundaries()[i].convergence ==
+              R.tect.boundaries()[i].convergence);
+        REQUIRE(O.tect.boundaries()[i].polyline.size() ==
+                R.tect.boundaries()[i].polyline.size());
+        for (std::size_t k = 0; k < R.tect.boundaries()[i].polyline.size();
+             ++k) {
+            CHECK(O.tect.boundaries()[i].polyline[k].lon ==
+                  R.tect.boundaries()[i].polyline[k].lon);
+            CHECK(O.tect.boundaries()[i].polyline[k].lat ==
+                  R.tect.boundaries()[i].polyline[k].lat);
+        }
+    }
+}
+
+// ===========================================================================
+// W22 - explicit structureSeed: same structureSeed + different generator_seed
+//        => identical unwarped PlateMap/hTect and plate partition, different
+//        h1; identical explicit inputs => identical h1/evaluator output.
+// ===========================================================================
+
+TEST_CASE("W22: structureSeed explicit - plates/hTect independent from generator_seed") {
+    plate_ns::PlateTectonicsConfig pc;
+    pc.plateCount = 6;
+    pc.structureSeed = kStructureSeed;
+    pc.boundarySamples = 9;
+    auto aRes = plate_ns::PlateTectonics::build(pc);
+    auto bRes = plate_ns::PlateTectonics::build(pc);
+    REQUIRE(aRes.ok());
+    REQUIRE(bRes.ok());
+    const plate_ns::PlateTectonics& ta = aRes.value();
+    const plate_ns::PlateTectonics& tb = bRes.value();
+    CHECK(ta.config().structureSeed == kStructureSeed);
+    REQUIRE(ta.plates().size() == tb.plates().size());
+    REQUIRE(ta.boundaries().size() == tb.boundaries().size());
+    for (std::size_t i = 0; i < ta.plates().size(); ++i) {
+        CHECK(ta.plates()[i].id == tb.plates()[i].id);
+        CHECK(ta.plates()[i].seedLon == tb.plates()[i].seedLon);
+        CHECK(ta.plates()[i].seedLat == tb.plates()[i].seedLat);
+        CHECK(ta.plates()[i].motionX == tb.plates()[i].motionX);
+        CHECK(ta.plates()[i].motionY == tb.plates()[i].motionY);
+        CHECK(ta.plates()[i].baseElev == tb.plates()[i].baseElev);
+    }
+    for (std::size_t i = 0; i < ta.boundaries().size(); ++i) {
+        CHECK(ta.boundaries()[i].plateA == tb.boundaries()[i].plateA);
+        CHECK(ta.boundaries()[i].plateB == tb.boundaries()[i].plateB);
+        CHECK(ta.boundaries()[i].convergence == tb.boundaries()[i].convergence);
+        REQUIRE(ta.boundaries()[i].polyline.size() ==
+                tb.boundaries()[i].polyline.size());
+        for (std::size_t k = 0; k < ta.boundaries()[i].polyline.size(); ++k) {
+            CHECK(ta.boundaries()[i].polyline[k].lon ==
+                  tb.boundaries()[i].polyline[k].lon);
+            CHECK(ta.boundaries()[i].polyline[k].lat ==
+                  tb.boundaries()[i].polyline[k].lat);
+        }
+    }
+    // hTect and plateAt are bit-identical for identical structureSeed.
+    bool structureSame = true;
+    for (int i = 0; i < 32; ++i) {
+        const CylCoord p{core::kTwoPi * (static_cast<double>(i) + 0.17) / 32.0,
+                         -1.2 + 2.4 * (static_cast<double>(i % 8) + 0.5) / 8.0,
+                         0.0};
+        structureSame = structureSame && ta.plateAt(p) == tb.plateAt(p) &&
+                        ta.hTect(p) == tb.hTect(p);
+    }
+    CHECK(structureSame);
+
+    // The cached full-scenario runs (kGenSeed vs kOtherSeed, same
+    // kStructureSeed) also keep the unwarped PlateMap identical.
+    const RunResult& R = sameSeedRun();
+    const RunResult& O = otherSeedRun();
+    REQUIRE(O.tect.plates().size() == R.tect.plates().size());
+    for (std::size_t i = 0; i < R.tect.plates().size(); ++i) {
+        CHECK(O.tect.plates()[i].seedLon == R.tect.plates()[i].seedLon);
+        CHECK(O.tect.plates()[i].seedLat == R.tect.plates()[i].seedLat);
+        CHECK(O.tect.plates()[i].motionX == R.tect.plates()[i].motionX);
+        CHECK(O.tect.plates()[i].motionY == R.tect.plates()[i].motionY);
+        CHECK(O.tect.plates()[i].baseElev == R.tect.plates()[i].baseElev);
+    }
+    REQUIRE(O.tect.boundaries().size() == R.tect.boundaries().size());
+    for (std::size_t i = 0; i < R.tect.boundaries().size(); ++i) {
+        CHECK(O.tect.boundaries()[i].convergence ==
+              R.tect.boundaries()[i].convergence);
+        REQUIRE(O.tect.boundaries()[i].polyline.size() ==
+                R.tect.boundaries()[i].polyline.size());
+        for (std::size_t k = 0; k < R.tect.boundaries()[i].polyline.size();
+             ++k) {
+            CHECK(O.tect.boundaries()[i].polyline[k].lon ==
+                  R.tect.boundaries()[i].polyline[k].lon);
+            CHECK(O.tect.boundaries()[i].polyline[k].lat ==
+                  R.tect.boundaries()[i].polyline[k].lat);
+        }
+    }
+    // Same explicit inputs => identical evaluator/h1 (no hidden inputs).
+    {
+        pl::PlateNoiseContext ctxA(ta);
+        pl::PlateNoiseContext ctxB(tb);
+        const noise::CurlParams curl = R.curl;
+        auto evA1 = noise::NoiseStackEvaluator::create(
+            mustCompileEuropa(kGenSeed), evalOptionsFor(ctxA, curl));
+        auto evA2 = noise::NoiseStackEvaluator::create(
+            mustCompileEuropa(kGenSeed), evalOptionsFor(ctxB, curl));
+        REQUIRE(evA1.ok());
+        REQUIRE(evA2.ok());
+        pl::H1Field hA1(ta, evA1.value());
+        pl::H1Field hA2(tb, evA2.value());
+        bool exact = true;
+        for (int i = 0; i < 32; ++i) {
+            const CylCoord p{core::kTwoPi * (static_cast<double>(i) + 0.29) / 32.0,
+                             -1.1 + 2.2 * (static_cast<double>(i % 8) + 0.4) / 8.0,
+                             0.0};
+            exact = exact && hA1.sampleBake(p) == hA2.sampleBake(p) &&
+                    hA1.evaluateBake(p) == hA2.evaluateBake(p) &&
+                    hA1.evaluateFull(p) == hA2.evaluateFull(p) &&
+                    hA1.evaluateRuntime(p) == hA2.evaluateRuntime(p);
+        }
+        CHECK(exact);
+    }
 }
 
 // ===========================================================================

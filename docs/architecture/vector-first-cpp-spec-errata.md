@@ -1,15 +1,16 @@
-# Errata / decisions: vector-first C++ (full M1–M10: W0–W18, W7, Fix-R1…R16, W19, W20, W21)
+# Errata / decisions: vector-first C++ (full M1–M10: W0–W18, W7, Fix-R1…R16, W19, W20, W21, W22)
 
 **Статус:** сводный документ errata/decisions/open-questions для владельца, ПВУ и АВУ.
 **База:** `docs/architecture/vector-first-cpp-spec-v2.md` (spec v2.0, коммит `00d273d`) и
 owner decisions Q1–Q4; реализация — `include/riftfall/sgm/**`, тесты — `tests/test_*.cpp`,
 срезы W0–W18 (включая отдельный W7), fix-срезы Fix-R1…R16, финальный fix-wave W19
-(по findings `aud-dept-full`), W20 (production Gabor/Simplex) и W21 (split accumulation,
-owner variant C) на ветке `agent/l1-l3-work` (**HEAD `d159a77`** = W20; W21 — этот
-документ + код/тесты, in-place поверх `d159a77`; Fix-R6 не существует — его замечания
+(по findings `aud-dept-full`), W20 (production Gabor/Simplex), W21 (split accumulation,
+owner variant C) и W22 (явный `structureSeed` плит, независимый от noise
+`generator_seed`) на ветке `agent/l1-l3-work` (**HEAD `f5683e0`** = W21; W22 — этот
+документ + код/тесты, in-place поверх `f5683e0`; Fix-R6 не существует — его замечания
 закрыты в P0 Cleanup).
-**Статус реализации:** full M1–M10 implemented (W0–W18, W7, Fix-R1…R16, W19, W20, W21);
-P0-история сохранена в §5.
+**Статус реализации:** full M1–M10 implemented (W0–W18, W7, Fix-R1…R16, W19, W20, W21,
+W22); P0-история сохранена в §5.
 
 Документ фиксирует:
 
@@ -300,17 +301,18 @@ P0-история сохранена в §5.
     по-прежнему сообщает arena/gate-ошибку первой), F11 (stale docs:
     fixtures README/yaml-комментарии, `bake.hpp` rivers W13, эта errata) —
     закрыты W19. F2 закрыт W20 (§2 п.20); F4 закрыт W21 (split accumulation,
-    §2 п.21); F5/F6 и minor F7–F10/F14 остаются OPEN/известными ограничениями
-    (см. §3 #12, #18, #23–#30).
+    §2 п.21); F6 закрыт W22 (явный `structureSeed` плит, §2 п.22); F5 и minor
+    F7–F10/F14 остаются OPEN/известными ограничениями (см. §3 #18, #23–#30).
     Явный список остающихся open items (без ложного green):
     - **F2** CLOSED W20: gabor/simplex minimal kernels заменены production-ядрами
       (sparse-convolution Gabor + canonical 2D/3D Simplex, §2 п.20, §3 #10);
     - **F4** CLOSED W21: split accumulation вариант C — равное деление массы по
       out-edge, B4 безусловно для DAG с `allReachOcean` (§2 п.4/п.21, §3 #7);
+    - **F6** CLOSED W22: `structureSeed` плит вынесен явно и независим от noise
+      `generator_seed`; §9.2 structure same проверен на геометрии плит (§2 п.22,
+      §3 #12);
     - **F5** M10 transport remainder: `chunkCoord`/сетка, `readMacroSlice`, `mmap`,
       chip streaming (§3 #18, §2.16);
-    - **F6** seed/plates §9.2: `generator_seed` меняет геометрию плит, structure
-      same проверен только на уровне YAML/плана (§3 #12);
     - **#8** warp boundary polylines остаются unwarped (query-warp hook закрыт
       W19 F3; искривление при записи/SHM — OPEN, §3 #8, §2.12);
     - minor **F7–F10/F14** — известные ограничения (§3 #23–#26, #30);
@@ -416,6 +418,55 @@ P0-история сохранена в §5.
       изменений; **18/18 PASS**; standalone `flow_graph.hpp` (std-only) и
       `connect_flow.hpp` (flecs path) OK; CMake не менялся.
 
+22. **W22 — явный `structureSeed` плит, независимый от noise `generator_seed`
+    (закрывает F6; owner п.4 «одни и те же параметры => один и тот же результат;
+    каждый вход явно»).**
+    - API: `PlateTectonicsConfig::generatorSeed` **переименован** в
+      `structureSeed` (`plate/plate_types.hpp`); двух сидов с неясной ролью нет.
+      `CylinderVoronoi::generateSites` и `PlateTectonics` (motions/baseElev) используют
+      `cfg.structureSeed` (`cylinder_voronoi.hpp`, `plate_tectonics.hpp`); валидация
+      значение не ограничивает (любой uint64). `structureSeed` сидит sites/motions/
+      baseElev/boundaries/convergence и производные маски (plate_id/plate_type/
+      boundary distances); он НЕ связан с `generator_seed` шумового стека.
+    - `test_plate_voronoi`: `structureSeed` во всех конфигах; новый тест «same
+      explicit params => побитово идентичный PlateMap (sites/edges/adjacency/
+      plates/boundaries/hTect), другой structureSeed => другой PlateMap»;
+      существующий determinism-тест усилен (точное `hTect ==`, PlateMap bitwise).
+    - `pipeline/h1.hpp`: документация `[G]` — `PlateNoiseContext` зависит только от
+      `tect` + явных `PlateNoiseContextOptions{chunkSizeRad, plateTypeMidElev}`;
+      `H1Field(tect, eval)`: tect от `structureSeed`, eval от `plan.generator_seed` +
+      `EvaluatorOptions`; одинаковые (structureSeed, plan+generator_seed, options) =>
+      бит-идентичный h1; смена generator_seed при том же structureSeed меняет h1, но
+      не плиты/маски/границы.
+    - `test_adaptive_tin_h1`: +2 теста — (a) разные generator_seed при одном
+      structureSeed: PlateMap/hTect/plateAt/plate_id/plate_type/boundary-дистанции/
+      orientation бит-идентичны, `seed_mask: plate_id` даёт разные сиды плит (внутри
+      одного genSeed) и разные layer-сиды под разными generator_seed, h1
+      (sampleBake/evaluateBake/Full/Runtime) и seed_mask-план различаются;
+      (b) одинаковые явные входы => бит-идентичные h1 и adaptive TIN 2× (две
+      независимые сборки).
+    - `test_full_pipeline`: `kStructureSeed = 0xC0FFEE` (явная константа, независимая
+      от `kGenSeed = 0xC0FFEE1234`); `runFullPipeline`/M2/F3 используют его;
+      M2-блок «другой generator_seed» проверяет идентичность PlateMap/plateAt/hTect и
+      различие h1; §9.2 проверяет совпадение unwarped PlateMap между genSeed-прогонами;
+      новый тест «W22: structureSeed explicit - plates/hTect independent from
+      generator_seed» (PlateMap/hTect/plateAt 2×, одинаковые явные входы => id h1).
+      `test_bake_shm`/`test_runtime`: `PlateTectonicsConfig::structureSeed` (42).
+    - Аудит «каждый чих»: в `include/riftfall/sgm/**` нет rand/time/clock/pointer-
+      энтропии (единственный chrono — `http_server` timestamps); `static` — только
+      const-таблицы/провайдеры и plugin registry (явная регистрация builtin); все
+      сиды — явные параметры (structureSeed плит; `plan.generator_seed`; seed в
+      particle/streamline params).
+    - Прогон WSL g++ 14.2.0 `-O1 -Wall -Wextra -Wpedantic -Werror` (+flecs.o):
+      `test_plate_voronoi` 45/34486 -> **46/34501**; `test_adaptive_tin_h1`
+      25/466 -> **27/568**; `test_full_pipeline` 17/132774 -> **18/145843**
+      (геометрия плит изменилась из-за нового явного structureSeed — adaptive TIN и
+      все downstream числа/ассерты пересчитаны, property-ожидания не ослаблены;
+      жёстких числовых ожиданий в тесте нет); `test_bake_shm` 39/4653 и
+      `test_runtime` 47/9963 без изменений counts; остальные 13 сьютов без
+      изменений; **18/18 PASS**; header standalone (plate_types/cylinder_voronoi/
+      plate_tectonics/h1) OK; CMake не менялся.
+
 ## 2.20 Audit trail (aud-dept-p0, aud-dept-full, aud-general-full)
 
 - **aud-dept-p0** — verdict: **pass-with-findings**; findings F1–F4 закрыты
@@ -424,8 +475,8 @@ P0-история сохранена в §5.
 - **aud-dept-full** — verdict: **pass-with-findings**; major F1/F3/F11/F12/F13
   закрыты W19 (`66868b9`), F1/F3/F11/F12/F13 → CLOSED W19 (см. §2.19, §3 #27–#29,
   #31, #32). F2 закрыт W20 (§2 п.20, §3 #10); F4 закрыт W21 (§2 п.4/п.21, §3 #7);
-  открытыми остаются F5/F6 + minor F7–F10/F14 (owner/PVU; перечислены в §2.19
-  и §3 #12, #18, #23–#26, #30) — **не green**.
+  F6 закрыт W22 (§2 п.22, §3 #12); открытыми остаются F5 + minor F7–F10/F14
+  (owner/PVU; перечислены в §2.19 и §3 #18, #23–#26, #30) — **не green**.
 - **aud-general-full** — verdict: **pass-with-findings**; единственное major
   finding **F-A1** — docs-only рассинхрон errata (W19 описан как незакоммиченный,
   MSVC W19 «за lead/не выполнялся»). F-A1 закрыт этим **Doc Sync Final**:
@@ -438,19 +489,25 @@ P0-история сохранена в §5.
   accumulation (`flow_graph.hpp [G] 10`, `connect_flow.hpp [G] 8`); F4 CLOSED:
   B4 безусловно для DAG с `allReachOcean`; тесты/errata обновлены; WSL g++
   14.2.0 **18/18 PASS**; см. §2 п.21 и §4.
+- **W22 (in-place поверх `f5683e0`, owner п.4)** — явный `structureSeed` плит
+  (`PlateTectonicsConfig::generatorSeed` -> `structureSeed`; plate headers,
+  `pipeline/h1.hpp` docs, тесты `plate`/`adaptive_tin_h1`/`full_pipeline` +
+  `bake_shm`/`runtime`); F6 CLOSED: §9.2 «same structure» выполняется на геометрии
+  плит, `generator_seed` меняет только h1; одинаковые явные параметры => бит-идентичный
+  h1/PlateMap/SHM; WSL g++ 14.2.0 **18/18 PASS**; см. §2 п.22 и §4.
 
 ---
 
 ## 2.1 Milestones M1–M10: статус реализации
 
 Статус: **все вехи M1–M10 реализованы** (W0–W18, включая отдельный W7,
-Fix-R1…R16, W19). Ниже — что именно закрывает каждую веху и где это лежит. Явные
-remainder-ы, не входящие в literal M1–M10, перечислены в конце и в §3.
+Fix-R1…R16, W19, W20, W21, W22). Ниже — что именно закрывает каждую веху и где это
+лежит. Явные remainder-ы, не входящие в literal M1–M10, перечислены в конце и в §3.
 
 | Веха | Что реализовано | Где (модули) | Коммиты |
 |---|---|---|---|
 | **M1** | plugins + compiler/validator, fixtures/end-to-end (W7), YAML subset loader из файлов (W17) | `noise/plugins/*.hpp`, `noise/noise_plugin.hpp` (W2–W3); `noise/noise_stack_ast.hpp`, `noise/noise_stack_compiler.hpp` (W4); `noise/noise_validator.hpp` (W5); `noise/noise_evaluator.hpp` (W6); `noise/yaml_subset.hpp`, `noise/map_config_loader.hpp`, `noise/plugin_params_adapter.hpp` (W17) | W2 `479a23e`, W3 `48959de`, W4 `caa4ee9`, W5 `6503690`, W6 `7d09839`, W7 `789fde5`, W17 `7aba6ae` (+ Fix-R1…R4) |
-| **M2** | PlateTectonics Voronoi + `h1 = H1Field = h_tect + noise_stack` + adaptive TIN + noise stack | `plate/cylinder_voronoi.hpp`, `plate/plate_tectonics.hpp` (W10); `pipeline/h1.hpp` (W16); `tin/tin_adaptive.hpp` (W16); noise stack (W2–W6) | W10 `60ff5c4`, W16 `ebd06b6` (+ Fix-R8) |
+| **M2** | PlateTectonics Voronoi + `h1 = H1Field = h_tect + noise_stack` + adaptive TIN + noise stack; явный `structureSeed` плит, независимый от noise `generator_seed` (W22) | `plate/cylinder_voronoi.hpp`, `plate/plate_tectonics.hpp`, `plate/plate_types.hpp` (W10; `structureSeed` W22); `pipeline/h1.hpp` (W16; seeding docs W22); `tin/tin_adaptive.hpp` (W16); noise stack (W2–W6) | W10 `60ff5c4`, W16 `ebd06b6` (+ Fix-R8), W22 (in-place поверх `f5683e0`) |
 | **M3** | TIN/steepest/breaching/accumulate + Stage 5 RiverNetwork extraction | `tin/tin.hpp`, `tin/tin_synthetic.hpp`, `tin/flow_graph.hpp` (W8); `river/river_network.hpp` (W13) | W8 `730e6f8`, W13 `f71604d` |
 | **M4** | CONNECTS flecs flow (Ponor/Spring/Subterranean/Portal), mixed flow graph | `flow/connect_graph.hpp`, `flow/connect_flow.hpp` (W9) | W9 `9ebd82f` (+ Fix-R7) |
 | **M5** | Stream power итеративно (surface + subsurface) | `erosion/stream_power.hpp` (W13) | W13 `f71604d` |
@@ -458,7 +515,7 @@ remainder-ы, не входящие в literal M1–M10, перечислены 
 | **M7** | Particle hydraulic erosion на TIN (`erosionDelta`) | `erosion/particle_erosion.hpp` (W14) | W14 `8ed770a` |
 | **M8** | Streamlines вдоль русел + меандры | `river/streamlines.hpp` (W15) + additive поля `RiverReach` в `river/river_network.hpp` | W15 `78cb253` |
 | **M9** | Sedimentation + SHM bake + полный pipeline | `erosion/sedimentation.hpp` (W15); `bake/bake.hpp`, `bake/shm_layout.hpp` (W11); `tests/test_full_pipeline.cpp` (W18) | W15 `78cb253`, W11 `b6ea53a`, W18 `5931ac6` |
-| **M10** | RuntimeChunkGen (RBF + h-композиция + hash gate) + optional `h_tect` в runtime | `runtime/rbf.hpp`, `runtime/chunk_gen.hpp` (W12); `tests/test_runtime.cpp`, `tests/test_full_pipeline.cpp` | W12 `ac3b3a9`, W18 `5931ac6`, Fix-R15 `38a6a71` |
+| **M10** | RuntimeChunkGen (RBF + h-композиция + hash gate) + optional `h_tect` в runtime; W22: независимость плит от noise `generator_seed` и бит-идемпотентность при одинаковых явных параметрах | `runtime/rbf.hpp`, `runtime/chunk_gen.hpp` (W12); `tests/test_runtime.cpp`, `tests/test_full_pipeline.cpp` (W22 seeding tests) | W12 `ac3b3a9`, W18 `5931ac6`, Fix-R15 `38a6a71`, W22 (in-place поверх `f5683e0`) |
 
 Детали по вехам:
 
@@ -475,7 +532,11 @@ remainder-ы, не входящие в literal M1–M10, перечислены 
   `pipeline::PlateNoiseContext` — реальные провайдеры для `MaskContext`,
   `SpatialMaskProvider`, `OrientationProvider` (без кэша, запрос на лету).
   `tin::buildAdaptiveTin` — Stage 2: centroid split по кривизне, conforming,
-  budget/depth.
+  budget/depth. W22: `PlateTectonicsConfig::structureSeed` — явный сид структуры
+  плит (sites/motions/baseElev/boundaries/convergence/маски), не связанный с
+  `generator_seed` шумового стека; `PlateNoiseContext`/`H1Field` имеют только явные
+  входы (tect от `structureSeed`, eval от `plan.generator_seed` + `EvaluatorOptions`);
+  §9.2 «same structure» проверен на геометрии плит.
 - **M3/M4.** Stage 5 (`river/river_network.hpp`) извлекает RiverNetwork из
   `FlowGraph` (включая mixed-маршрут Surface→Ponor→Subterranean→Spring→Surface),
   Strahler, сегментация на reach, seam-unwrapped полилинии. M4 — W9 mixed builder
@@ -498,7 +559,10 @@ remainder-ы, не входящие в literal M1–M10, перечислены 
   W12 noise-only путь бит-в-бит; non-null → `h_bake = hTect + evaluate_bake`,
   `has_tectonic_base`). **M10 transport remainder** (не реализовано): chip
   streaming, `readMacroSlice`, `mmap`, `chunkCoord`/сетка чанков — `generate()`
-  отдаёт полный macro-результат `[Г]`.
+  отдаёт полный macro-результат `[Г]`. W22: `test_full_pipeline` проверяет, что при
+  том же `structureSeed` и другом `generator_seed` PlateMap/hTect/plateAt идентичны,
+  а h1/SHM различаются; одинаковые явные параметры => побайтово идентичный
+  `encode(arena)`, бит-идентичные h1/TIN.
 
 Remainder-ы, явно **НЕ** закрытые literal M1–M10 (см. §3): W3-seam
 периодизация закрыта W19 (F1); warp границ полилиний (spec §246) — OPEN, но
@@ -631,9 +695,11 @@ F14 (§3 #23–#26, #30).
     curl warp + h1 → adaptive TIN → CONNECTS flow → stream power → thermal →
     particle → post-erosion flow + river → streamlines → sedimentation → bake
     Sparse/Full → runtime Sparse/Full + gate + determinism; `[Г1]`–`[Г10]`.
-    `[Г1]` `generator_seed` меняет и геометрию плит (`PlateTectonics` сеется
-    `generatorSeed`); §9.2 «same structure» проверяется на уровне YAML/плана
-    (`yaml_hash`, layer ids/stages/plugins, `map_id`), не на геометрии плит.
+    `[Г1]` (обновлено W22): `PlateTectonics` сеется явным `structureSeed`
+    (константа `kStructureSeed`, независимая от `generator_seed`); §9.2 «same
+    structure» проверяется и на геометрии плит (PlateMap/plateAt/hTect/маски
+    идентичны при смене `generator_seed`), и на уровне YAML/плана (`yaml_hash`,
+    layer ids/stages/plugins, `map_id`); см. §2 п.22.
     `[Г9]` sparse/eroded-Tin bake convention: `erosionDeltaByVertex` для sparse
     исключений `S` = `tinFinal.baseElevation[id] - adaptiveBase[id]` (суммарное
     отклонение), поэтому `record.elevation == rebuilt.baseElevation +
@@ -729,7 +795,7 @@ F14 (§3 #23–#26, #30).
 | 9 | W3-seam для `gabor`, `simplex`, `value`, `perlin`, `ridged_simplex`: периодизация по lon как у curl | PVU / W3-follow-up | **CLOSED W19 (F1)**: все пять переведены на цилиндрическое/хордовое вложение, периодичны на seam `0/2π` и непрерывны (см. §2.13; тесты builtin/evaluator/full_pipeline) |
 | 10 | gabor/simplex минимальные ядра M1-B (шапки: «NOT production Gabor model» / «NOT final production simplex»): принять или заменить каноническими ядрами spec v2.0 | owner / PVU | **CLOSED W20 (F2)** owner «Заменить»: production Simplex (2D/3D канонический + FBM) и production Gabor (sparse-convolution, jittered lattice, Seam wrap, energy norm); ABI/params/стадии сохранены; `[Г]` формулы и counts — §2 п.20, §4; 18/18 PASS |
 | 11 | Подтвердить объём M3/M4: FlowGraph-level vs Stage 5 RiverNetwork extraction | owner / PVU | CLOSED W13: Stage 5 RiverNetwork extraction реализован (`A_crit`, Strahler, сегментация, mixed Surface→Ponor→Sub→Spring→Surface); M3/M4 приняты закрытыми |
-| 12 | `generator_seed` меняет и геометрию плит: §9.2 «same structure» проверено только на уровне YAML/плана | architect / owner | **OPEN (aud-dept-full F6)** `[Г1]` W18: `PlateTectonics` сеется `generatorSeed`; §9.2 structure same проверяется на уровне YAML/плана (`yaml_hash`, layer ids/stages/plugins, `map_id`), не на геометрии плит |
+| 12 | `generator_seed` меняет и геометрию плит: §9.2 «same structure» проверено только на уровне YAML/плана | architect / owner | **CLOSED W22 (aud-dept-full F6)**: `PlateTectonicsConfig::structureSeed` — явный сид структуры плит (sites/motions/baseElev/boundaries/convergence/маски), не связанный с noise `generator_seed`; §9.2 structure same выполняется и на геометрии плит (`test_plate_voronoi`, `test_adaptive_tin_h1`, `test_full_pipeline`), одинаковые явные параметры => бит-идентичный PlateMap/h1/SHM (см. §2 п.22) |
 | 13 | `map_id` как дополнительный gate в runtime (§7 называет только `yaml_hash` + `generator_seed`) | PVU / AVU | `[Г]` W12: `RuntimeChunkGen::create()` дополнительно требует `arena.map_id == plan.map_id`; gate §7 расширен осознанно (защита идентичности плана/арены) |
 | 14 | Sparse overlay: две конвенции `elevation` в SHM (delta-only vs eroded-Tin) | owner / PVU | `[Г]` W18/Fix-R15: runtime принимает обе — delta-only (`rec.elevation ≈ rebuilt.baseElevation`) и eroded-Tin (`rec.elevation ≈ base + rec.erosionDelta`, т.к. W13–W15 мутируют TIN in-place); точный `erosionDelta` добавляется ОДИН раз после `apply_stack_post` |
 | 15 | B7 знаменатель при Sparse TIN | AVU | CLOSED `[Г]`: знаменатель — `tin_vertex_total` (число вершин исходного TIN); строго `nonzero * 10 < tinVertexTotal`, оба режима, без Full-исключения |
@@ -763,7 +829,7 @@ F14 (§3 #23–#26, #30).
   Fix-R12/Fix-R13, волн W13–W18, Fix-R14/R15 и финального fix-wave **W19**
   (F1/F3/F11/F12/F13) все **18 сьютов PASS**; счётчики подтверждены
   lead/Audit/exec по фактическому выводу (WSL g++ 14.2.0, включая W19, W20,
-  W21):
+  W21, W22):
 
   | Сьют | test cases | assertions |
   |---|---|---|
@@ -775,16 +841,16 @@ F14 (§3 #23–#26, #30).
   | `test_noise_evaluator` | 63 | 909 |
   | `test_noise_stack_fixtures` | 19 | 939 |
   | `test_tin_flow` | 42 | 3969 |
-  | `test_plate_voronoi` | 45 | 34486 |
+  | `test_plate_voronoi` | 46 | 34501 |
   | `test_flow_connects` | 31 | 4282 |
   | `test_bake_shm` | 39 | 4653 |
   | `test_runtime` | 47 | 9963 |
   | `test_river_stream_power` | 35 | 1131 |
   | `test_thermal_particle_erosion` | 27 | 2953 |
   | `test_streamlines_sedimentation` | 8 | 3258 |
-  | `test_adaptive_tin_h1` | 25 | 466 |
+  | `test_adaptive_tin_h1` | 27 | 568 |
   | `test_yaml_loader` | 48 | 1569 |
-  | `test_full_pipeline` | 17 | 132774 |
+  | `test_full_pipeline` | 18 | 145843 |
 
   Прирост к P0-базе: `runtime` 38/7208 → 44/9894 (W18 sparse-overlay тесты +
   Fix-R15 `h_tect` тесты) → **47/9963** (W19 F12 RBF overflow, F13 validate_plan
@@ -817,6 +883,23 @@ F14 (§3 #23–#26, #30).
   sedChanged=86, g3edges=740, bytesSparse=62199, bytesFull=120680); остальные
   14 сьютов без изменений; **18/18 PASS**; standalone `flow_graph.hpp`
   (std-only) и `connect_flow.hpp` (flecs path) OK; CMake не менялся.
+  **W22** (явный `structureSeed` плит, §2 п.22): WSL g++ 14.2.0 `-O1 -Wall
+  -Wextra -Wpedantic -Werror` — `plate` 45/34486 → **46/34501** (+1 тест
+  structureSeed: бит-идентичный PlateMap 2× / другой structureSeed => другой
+  PlateMap; determinism-тест усилен), `adaptive_tin_h1` 25/466 → **27/568**
+  (+2 теста: разные generator_seed при одном structureSeed => плиты/маски/hTect
+  идентичны, seed_mask plate_id сиды плит различны, h1 различается; одинаковые
+  явные входы => бит-идентичные h1/TIN 2×), `full_pipeline` 17/132774 →
+  **18/145843** (+1 тест W22; `kStructureSeed = 0xC0FFEE` независим от
+  `kGenSeed = 0xC0FFEE1234`; геометрия плит изменилась → adaptive TIN/downstream
+  числа пересчитаны, property-проверки не ослаблены, жёстких числовых ожиданий в
+  тесте нет; M2/§9.2 дополнены проверками идентичности PlateMap/plateAt/hTect),
+  `bake_shm` 39/4653 и `runtime` 47/9963 без изменения counts (обновлён вызов
+  `PlateTectonicsConfig::structureSeed`); остальные 13 сьютов без изменений;
+  **18/18 PASS**; standalone TU `plate_types.hpp`, `cylinder_voronoi.hpp`,
+  `plate_tectonics.hpp`, `pipeline/h1.hpp` OK; CMake не менялся. MSVC offline
+  после W22 не перепроверялся (опционально, lead); ASan/UBSan после W22 не
+  прогонялся.
 
 - **ASan/UBSan:** три независимых прогона, все clean:
   - P0-подмножество (W0–W12) — `aud-dept-p0`;
@@ -861,6 +944,8 @@ F14 (§3 #23–#26, #30).
   кроме явно flecs-сьютов; `bake/bake.hpp` проверен standalone без flecs).
   W19: перечисленные в зоне заголовки (gabor/simplex/value/perlin/ridged/h1/
   rbf/chunk_gen/bake) дополнительно проверены standalone TU без flecs.
+  W22: `plate/plate_types.hpp`, `plate/cylinder_voronoi.hpp`,
+  `plate/plate_tectonics.hpp`, `pipeline/h1.hpp` — standalone TU без flecs OK.
 
 - **Cleanup-батч (non-blocking findings R6/R9/R10/R11):** без изменения
   production-поведения закрыты — R11 LOW широтный допуск (документирован `[G]` +
@@ -873,12 +958,12 @@ F14 (§3 #23–#26, #30).
 
 ---
 
-## 5. Срезы/коммиты (ветка `agent/l1-l3-work`: P0 + W7 + Fix-R1…R16 + W13–W21)
+## 5. Срезы/коммиты (ветка `agent/l1-l3-work`: P0 + W7 + Fix-R1…R16 + W13–W22)
 
-Актуальные хеши из `git log --oneline` (**HEAD `d159a77`** = W20; ниже по
-истории `44dad86` = Fix-R16, затем W19 `66868b9`, Doc Sync `cd70c6b`; ветка
-`agent/l1-l3-work`). W21 — этот документ + код/тесты, in-place поверх
-`d159a77` (рабочее дерево; коммит создаёт lead):
+Актуальные хеши из `git log --oneline` (**HEAD `f5683e0`** = W21; ниже по
+истории `d159a77` = W20, `44dad86` = Fix-R16, затем W19 `66868b9`, Doc Sync
+`cd70c6b`; ветка `agent/l1-l3-work`). W22 — этот документ + код/тесты, in-place
+поверх `f5683e0` (рабочее дерево; коммит создаёт lead):
 
 | Срез | Коммит | Содержание |
 |---|---|---|
@@ -919,16 +1004,18 @@ F14 (§3 #23–#26, #30).
 | Fix-R16 | `44dad86` | `test: Fix-R16 - rename MSVC far macro identifier in test_runtime (W19 regression)` — в `tests/test_runtime.cpp` переименован идентификатор, конфликтовавший с MSVC-макросом `far` (W19-регрессия); после него MSVC offline build + `ctest` 18/18 Passed |
 | Doc Sync Final | рабочее дерево поверх `44dad86` (in-place, `worktree:false`; коммит создаёт lead) | `docs: sync spec-errata` — закрытие F-A1 (`aud-general-full`, docs-only): HEAD `44dad86` (= W19 `66868b9` + Fix-R16 `44dad86`), §4 MSVC `ctest` 18/18 Passed после W19/Fix-R16, ASan/UBSan W19 4/4 clean (AVU General), §2.20 audit trail, явный список open items; код/тесты/CMake/spec v2.0 не менялись |
 | W20 | `d159a77` (поверх `44dad86`; in-place, `worktree:false`; коммит создал lead) | `feat(noise): W20 production Gabor + Simplex` — `noise/plugins/simplex.hpp` (канонический Simplex 2D/3D + FBM), `noise/plugins/gabor.hpp` (sparse-convolution Gabor: jittered lattice на цилиндре, wrap lon-ячеек по M, Gabor kernel с анизотропией, orientation provider/fallback, energy norm), `tests/test_noise_plugins_builtin.cpp` (21/1080 → 27/2406), errata §2 п.20/#10/F2/counts; ABI/params/стадии сохранены; `full_pipeline` 17/60785 → 17/132771 без правки теста; WSL g++ 14.2.0 **18/18 PASS** |
-| W21 | рабочее дерево поверх `d159a77` (in-place, `worktree:false`; коммит создаёт lead) | `feat(tin/flow): W21 split accumulation (owner variant C)` — `FlowGraph::accumulate`: equal split по out-edges при out-degree > 1 (`flow_graph.hpp [G] 10`), `connect_flow.hpp [G] 8` переписан (B4 безусловно для DAG с `allReachOcean`; helpers — диагностика), `test_tin_flow` 42/3969, `test_flow_connects` 31/4282, `test_river_stream_power` 35/1131, `test_full_pipeline` 17/132774 (M4 безусловный B4; N=1124, g1 Ocean sum 1127→1124), errata §2 п.4/п.21, §3 #7 closed, F4 closed; WSL g++ 14.2.0 **18/18 PASS** |
+| W21 | `f5683e0` (рабочее дерево поверх `d159a77`, in-place; коммит создал lead) | `feat(tin/flow): W21 split accumulation (owner variant C)` — `FlowGraph::accumulate`: equal split по out-edges при out-degree > 1 (`flow_graph.hpp [G] 10`), `connect_flow.hpp [G] 8` переписан (B4 безусловно для DAG с `allReachOcean`; helpers — диагностика), `test_tin_flow` 42/3969, `test_flow_connects` 31/4282, `test_river_stream_power` 35/1131, `test_full_pipeline` 17/132774 (M4 безусловный B4; N=1124, g1 Ocean sum 1127→1124), errata §2 п.4/п.21, §3 #7 closed, F4 closed; WSL g++ 14.2.0 **18/18 PASS** |
+| W22 | рабочее дерево поверх `f5683e0` (in-place, `worktree:false`; коммит создаёт lead) | `feat(plate/pipeline): W22 explicit structureSeed (plates independent from noise generator_seed)` — `PlateTectonicsConfig::generatorSeed` → `structureSeed` (`plate/plate_types.hpp`, `cylinder_voronoi.hpp`, `plate_tectonics.hpp`; sites/motions/baseElev/boundaries/convergence/маски), `[G]`-доки явных входов в `pipeline/h1.hpp`; тесты `test_plate_voronoi` 46/34501 (+1), `test_adaptive_tin_h1` 27/568 (+2), `test_full_pipeline` 18/145843 (+1; `kStructureSeed=0xC0FFEE`), `bake_shm`/`runtime` обновлены на `structureSeed` (counts без изменений); errata §2 п.22, §3 #12 closed, F6 closed; WSL g++ 14.2.0 **18/18 PASS** |
 
 Примечания к таблице:
 
 - Отдельного коммита `Fix-R6` в истории нет: R6-замечания были non-blocking
   (косметика/документация) и закрыты в P0 Cleanup (`6ba8377`) вместе с R9–R11;
   коммитов `Fix-R9`/`Fix-R10`/`Fix-R11` также нет.
-- Таблица упорядочена по логическим срезам W0–W18 + Fix-R1…R16 + W19 + W20 + W21;
-  фактический линейный `git log --oneline` (новые сверху) на HEAD `d159a77`:
-  W20 (`d159a77`), Fix-R16 (`44dad86`), W19 (`66868b9`), Doc Sync (`cd70c6b`), Fix-R15
+- Таблица упорядочена по логическим срезам W0–W18 + Fix-R1…R16 + W19 + W20 + W21 +
+  W22; фактический линейный `git log --oneline` (новые сверху) на HEAD `f5683e0`:
+  W21 (`f5683e0`), W20 (`d159a77`), Fix-R16 (`44dad86`), W19 (`66868b9`),
+  Doc Sync (`cd70c6b`), Fix-R15
   (`38a6a71`), W18 (`5931ac6`), W17 (`7aba6ae`),
   W16 (`ebd06b6`), W15 (`78cb253`), W14 (`8ed770a`), W13 (`f71604d`),
   Fix-R14 (`6f48304`), Fix-R13 (`8f13dd4`), Fix-R12 (`50d2249`),
@@ -949,11 +1036,15 @@ F14 (§3 #23–#26, #30).
   `tectonics` в runtime (default `nullptr` сохраняет W12 путь); W19 (`66868b9`)
   — финальный fix-wave F1/F3/F11/F12/F13; Fix-R16 (`44dad86`) — MSVC-rename
   `far`-идентификатора в `test_runtime.cpp`; W20 (`d159a77`) — production
-  Gabor/Simplex; W21 — split accumulation (меняет production-поведение
-  `FlowGraph::accumulate` для ветвления, functional routing без изменений).
-- Документ синхронизирован по факту: HEAD `d159a77` = W20 (поверх `44dad86` =
-  W19 `66868b9` + Fix-R16 `44dad86`); W21 внесён in-place поверх `d159a77`
-  (`worktree:false`, один writer на срез; коммит создаёт lead).
+  Gabor/Simplex; W21 (`f5683e0`) — split accumulation (меняет production-поведение
+  `FlowGraph::accumulate` для ветвления, functional routing без изменений);
+  W22 — явный `structureSeed` плит (переименование API `PlateTectonicsConfig::
+  generatorSeed` → `structureSeed`, поведение плит при том же значении
+  `structureSeed` бит-в-бит прежнее; noise `generator_seed` больше не влияет на
+  плиты; тестовый сценарий full_pipeline использует новый явный `kStructureSeed`).
+- Документ синхронизирован по факту: HEAD `f5683e0` = W21 (поверх `d159a77` = W20
+  поверх `44dad86` = W19 `66868b9` + Fix-R16 `44dad86`); W22 внесён in-place
+  поверх `f5683e0` (`worktree:false`, один writer на срез; коммит создаёт lead).
 
 ---
 
@@ -991,7 +1082,10 @@ F14 (§3 #23–#26, #30).
 - `include/riftfall/sgm/pipeline/h1.hpp` — `PlateNoiseContext` и `H1Field`:
   маски/ориентация/`h1 = h_tect + noise_stack`, `sampleBake` double, `h_tect`
   policy, stateless OrientationProvider (без кэша); `makeCurlPlateWarp` —
-  Stage 0 plate warp hook из curl (W19 F3, [Г] формула в шапке).
+  Stage 0 plate warp hook из curl (W19 F3, [Г] формула в шапке); W22 — `[G]`
+  явных входов: tect от `PlateTectonicsConfig::structureSeed`, eval от
+  `plan.generator_seed` + `EvaluatorOptions`, `PlateNoiseContextOptions` явные;
+  одинаковые явные входы => бит-идентичный h1.
 - `include/riftfall/sgm/noise/yaml_subset.hpp`,
   `noise/map_config_loader.hpp`, `noise/plugin_params_adapter.hpp` — W17:
   std-only YAML subset границы, строгий парсинг MapConfig, `ParamValue` adapter
@@ -1003,9 +1097,11 @@ F14 (§3 #23–#26, #30).
   Q2/Q3, классификация Ponor/Spring, duplicate-collapse, Ocean-outgoing fail,
   `[G]` 8 — split accumulation variant C, B4 unconditional; helpers
   (`massConserved`, `allNonOceanSingleOut`, `branchingNodes`) — диагностика.
-- `include/riftfall/sgm/plate/cylinder_voronoi.hpp`,
+- `include/riftfall/sgm/plate/plate_types.hpp`, `plate/cylinder_voronoi.hpp`,
   `plate/plate_tectonics.hpp` — `[G]` Delaunay на universal cover, per-component
-  границы, warp hook (OPEN).
+  границы, warp hook (OPEN); W22 — `PlateTectonicsConfig::structureSeed` (явный сид
+  sites/motions/baseElev/boundaries/convergence/масок, независимый от noise
+  `generator_seed`; одинаковые явные параметры => бит-идентичный PlateMap).
 - `include/riftfall/sgm/noise/noise_stack_compiler.hpp`,
   `noise/noise_validator.hpp`, `noise/noise_evaluator.hpp`, `noise/plugins/*.hpp`,
   `core/stage.hpp` — Q1, parser hook/C1, правила 1–11, стадии, B16, seam curl;

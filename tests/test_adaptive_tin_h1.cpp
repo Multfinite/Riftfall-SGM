@@ -218,10 +218,16 @@ noise::MapConfig makeGaborConfig(const std::string& source, double fallback) {
     return cfg;
 }
 
-noise::CompiledPlan compileOk(const noise::MapConfig& cfg) {
-    auto c = noise::NoiseStackCompiler::compile(cfg, compileOpts(), kGenSeed);
+// W22: compile with an explicit noise generator_seed (same options hook).
+noise::CompiledPlan compileSeed(const noise::MapConfig& cfg,
+                                std::uint64_t genSeed) {
+    auto c = noise::NoiseStackCompiler::compile(cfg, compileOpts(), genSeed);
     REQUIRE(c.ok());
     return std::move(c.value());
+}
+
+noise::CompiledPlan compileOk(const noise::MapConfig& cfg) {
+    return compileSeed(cfg, kGenSeed);
 }
 
 noise::NoiseStackEvaluator createOk(noise::CompiledPlan plan,
@@ -232,13 +238,45 @@ noise::NoiseStackEvaluator createOk(noise::CompiledPlan plan,
 }
 
 plate_ns::PlateTectonics makeTectonics(std::uint32_t n = 6,
-                                       std::uint64_t seed = 42) {
+                                       std::uint64_t structureSeed = 42) {
     plate_ns::PlateTectonicsConfig cfg;
     cfg.plateCount = n;
-    cfg.generatorSeed = seed;
+    cfg.structureSeed = structureSeed;
     auto r = plate_ns::PlateTectonics::build(cfg);
     REQUIRE(r.ok());
     return std::move(r.value());
+}
+
+// W22: bitwise equality of two PlateMaps (plates + boundaries + convergence).
+bool samePlateMapExact(const plate_ns::PlateMap& a,
+                       const plate_ns::PlateMap& b) {
+    if (a.plates.size() != b.plates.size()) return false;
+    if (a.boundaries.size() != b.boundaries.size()) return false;
+    for (std::size_t i = 0; i < a.plates.size(); ++i) {
+        const auto& x = a.plates[i];
+        const auto& y = b.plates[i];
+        if (x.id != y.id || x.seedLon != y.seedLon || x.seedLat != y.seedLat ||
+            x.motionX != y.motionX || x.motionY != y.motionY ||
+            x.baseElev != y.baseElev) {
+            return false;
+        }
+    }
+    for (std::size_t i = 0; i < a.boundaries.size(); ++i) {
+        const auto& x = a.boundaries[i];
+        const auto& y = b.boundaries[i];
+        if (x.plateA != y.plateA || x.plateB != y.plateB ||
+            x.convergence != y.convergence) {
+            return false;
+        }
+        if (x.polyline.size() != y.polyline.size()) return false;
+        for (std::size_t k = 0; k < x.polyline.size(); ++k) {
+            if (x.polyline[k].lon != y.polyline[k].lon ||
+                x.polyline[k].lat != y.polyline[k].lat) {
+                return false;
+            }
+        }
+    }
+    return true;
 }
 
 struct FixedOrientation final : noise::OrientationProvider {
@@ -1885,4 +1923,248 @@ TEST_CASE("H1 adaptive TIN -> FlowGraph (M2 -> M3 end-to-end)") {
                    g2.edges[i].kind == g.edges[i].kind;
     }
     CHECK(sameFlow);
+}
+
+// ===========================================================================
+// W22 - explicit seeding: structureSeed (plates) vs generator_seed (noise)
+// ===========================================================================
+
+TEST_CASE("W22 explicit seeding: different generator_seed keeps plates/masks, changes h1") {
+    constexpr std::uint64_t kStructSeed = 42ULL;
+    constexpr std::uint64_t kGenA = kGenSeed;
+    constexpr std::uint64_t kGenB = kGenSeed + 1ULL;
+
+    // Two independent tectonics builds from the same explicit structureSeed.
+    plate_ns::PlateTectonics tectA = makeTectonics(6, kStructSeed);
+    plate_ns::PlateTectonics tectB = makeTectonics(6, kStructSeed);
+
+    // PlateMap bitwise identical: plates, sites, motions, baseElev,
+    // boundaries, convergence (structure has no relation to generator_seed).
+    CHECK(samePlateMapExact(tectA.map(), tectB.map()));
+
+    pipeline::PlateNoiseContext ctxA(tectA);
+    pipeline::PlateNoiseContext ctxB(tectB);
+
+    // Same plate partition, hTect, masks and orientation on a probe grid.
+    bool plateAtSame = true;
+    bool hTectSame = true;
+    bool plateIdSame = true;
+    bool plateTypeSame = true;
+    bool boundaryDistSame = true;
+    bool orientationSame = true;
+    for (int j = 0; j < 12; ++j) {
+        for (int i = 0; i < 24; ++i) {
+            CylCoord q = gridVertex(static_cast<std::uint32_t>(i),
+                                    static_cast<std::uint32_t>(j), 24, 12);
+            plateAtSame = plateAtSame && tectA.plateAt(q) == tectB.plateAt(q);
+            hTectSame = hTectSame && tectA.hTect(q) == tectB.hTect(q);
+            plateIdSame = plateIdSame && ctxA.plateIdAt(q) == ctxB.plateIdAt(q);
+            plateTypeSame =
+                plateTypeSame && ctxA.plateTypeAt(q) == ctxB.plateTypeAt(q);
+            boundaryDistSame =
+                boundaryDistSame &&
+                ctxA.distanceToBoundary(q, "convergent") ==
+                    ctxB.distanceToBoundary(q, "convergent") &&
+                ctxA.distanceToBoundary(q, "any") ==
+                    ctxB.distanceToBoundary(q, "any");
+            orientationSame =
+                orientationSame &&
+                ctxA.orientationAt(q, "from_plates") ==
+                    ctxB.orientationAt(q, "from_plates");
+        }
+    }
+    CHECK(plateAtSame);
+    CHECK(hTectSame);
+    CHECK(plateIdSame);
+    CHECK(plateTypeSame);
+    CHECK(boundaryDistSame);
+    CHECK(orientationSame);
+
+    // seed_mask plate_id: different plates get different layer seeds, the
+    // plate partition is unchanged, and generator_seed only XOR-shifts them.
+    noise::SeedSource plateSrc;
+    plateSrc.kind = noise::SeedSourceKind::Mask;
+    plateSrc.mask.type = noise::SeedMaskType::PlateId;
+    plateSrc.mask.op = "xor";
+    plateSrc.mask.salt = 0xABCULL;
+    noise::SeedResolver resA(kGenA, &ctxA);
+    noise::SeedResolver resB(kGenB, &ctxB);
+    std::vector<std::uint64_t> seedsA;
+    std::vector<std::uint64_t> seedsB;
+    for (std::uint32_t i = 0; i < tectA.plates().size(); ++i) {
+        CylCoord s{tectA.plates()[i].seedLon, tectA.plates()[i].seedLat, 0.0};
+        const std::uint64_t ra = resA.resolve(plateSrc, s);
+        const std::uint64_t rb = resB.resolve(plateSrc, s);
+        const std::uint64_t expectedA =
+            kGenA ^ (static_cast<std::uint64_t>(i) ^ 0xABCULL);
+        const std::uint64_t expectedB =
+            kGenB ^ (static_cast<std::uint64_t>(i) ^ 0xABCULL);
+        CHECK(ra == expectedA);
+        CHECK(rb == expectedB);
+        CHECK(ra != rb);  // generator_seed shifts the resolved layer seed
+        seedsA.push_back(ra);
+        seedsB.push_back(rb);
+    }
+    // Distinct plates -> distinct layer seeds under both generator seeds.
+    for (std::size_t i = 0; i < seedsA.size(); ++i) {
+        for (std::size_t k = i + 1; k < seedsA.size(); ++k) {
+            CHECK(seedsA[i] != seedsA[k]);
+            CHECK(seedsB[i] != seedsB[k]);
+        }
+    }
+
+    // Same noise plan structure at two generator seeds (yaml_hash excludes it).
+    noise::MapConfig hardCfg = makeHardConfig();
+    noise::CompiledPlan planA = compileSeed(hardCfg, kGenA);
+    noise::CompiledPlan planB = compileSeed(hardCfg, kGenB);
+    CHECK(planA.yaml_hash == planB.yaml_hash);
+    CHECK(planA.map_id == planB.map_id);
+    CHECK(planA.generator_seed == kGenA);
+    CHECK(planB.generator_seed == kGenB);
+    REQUIRE(planA.layers.size() == planB.layers.size());
+    for (std::size_t i = 0; i < planA.layers.size(); ++i) {
+        CHECK(planA.layers[i].id == planB.layers[i].id);
+        CHECK(planA.layers[i].stage == planB.layers[i].stage);
+        CHECK(planA.layers[i].type_name == planB.layers[i].type_name);
+    }
+
+    auto evA = createOk(compileSeed(hardCfg, kGenA),
+                        pipeline::makeH1EvaluatorOptions(ctxA));
+    auto evB = createOk(compileSeed(hardCfg, kGenB),
+                        pipeline::makeH1EvaluatorOptions(ctxB));
+    pipeline::H1Field hA(tectA, evA);
+    pipeline::H1Field hB(tectB, evB);
+    int sampleDiff = 0;
+    int bakeDiff = 0;
+    int fullDiff = 0;
+    int runtimeDiff = 0;
+    bool finiteOk = true;
+    for (int j = 0; j < 12; ++j) {
+        for (int i = 0; i < 24; ++i) {
+            CylCoord q = gridVertex(static_cast<std::uint32_t>(i),
+                                    static_cast<std::uint32_t>(j), 24, 12);
+            const double sA = hA.sampleBake(q);
+            const double sB = hB.sampleBake(q);
+            const float bA = hA.evaluateBake(q);
+            const float bB = hB.evaluateBake(q);
+            const float fA = hA.evaluateFull(q);
+            const float fB = hB.evaluateFull(q);
+            const float rA = hA.evaluateRuntime(q);
+            const float rB = hB.evaluateRuntime(q);
+            finiteOk = finiteOk && std::isfinite(sA) && std::isfinite(sB) &&
+                       std::isfinite(bA) && std::isfinite(bB) &&
+                       std::isfinite(fA) && std::isfinite(fB) &&
+                       std::isfinite(rA) && std::isfinite(rB);
+            if (std::fabs(sA - sB) > 1e-9) ++sampleDiff;
+            if (bA != bB) ++bakeDiff;
+            if (fA != fB) ++fullDiff;
+            if (rA != rB) ++runtimeDiff;
+        }
+    }
+    CHECK(finiteOk);
+    CHECK(sampleDiff > 0);   // different generator_seed changes h1
+    CHECK(bakeDiff > 0);
+    CHECK(fullDiff > 0);
+    CHECK(runtimeDiff > 0);
+
+    // seed_mask plate_id plan: generator_seed changes the output while the
+    // plate partition (and therefore mask(p)) stays the same.
+    noise::MapConfig maskedCfg = makeMaskConfig();
+    noise::SeedMaskSpec sm;
+    sm.type = noise::SeedMaskType::PlateId;
+    sm.op = "xor";
+    sm.salt = 0xABCDULL;
+    maskedCfg.layers[1].seed_mask = sm;
+    auto evMaskA = createOk(compileSeed(maskedCfg, kGenA),
+                            pipeline::makeH1EvaluatorOptions(ctxA));
+    auto evMaskB = createOk(compileSeed(maskedCfg, kGenB),
+                            pipeline::makeH1EvaluatorOptions(ctxB));
+    int maskedDiff = 0;
+    bool maskedFinite = true;
+    for (int j = 0; j < 8; ++j) {
+        for (int i = 0; i < 16; ++i) {
+            CylCoord q = gridVertex(static_cast<std::uint32_t>(i),
+                                    static_cast<std::uint32_t>(j), 16, 8);
+            const float a = evMaskA.evaluate_bake(q);
+            const float b = evMaskB.evaluate_bake(q);
+            maskedFinite = maskedFinite && std::isfinite(a) && std::isfinite(b);
+            if (a != b) ++maskedDiff;
+        }
+    }
+    CHECK(maskedFinite);
+    CHECK(maskedDiff > 0);
+}
+
+TEST_CASE("W22 explicit seeding: same explicit inputs => bit-identical h1 and TIN (2x)") {
+    constexpr std::uint64_t kStructSeed = 0x5EED57A0ULL;
+
+    // Two fully independent builds with the same explicit inputs.
+    plate_ns::PlateTectonics tect1 = makeTectonics(6, kStructSeed);
+    plate_ns::PlateTectonics tect2 = makeTectonics(6, kStructSeed);
+    CHECK(samePlateMapExact(tect1.map(), tect2.map()));
+
+    pipeline::PlateNoiseContextOptions opts;
+    opts.chunkSizeRad = 0.3;
+    opts.plateTypeMidElev = 0.05;
+    pipeline::PlateNoiseContext ctx1(tect1, opts);
+    pipeline::PlateNoiseContext ctx2(tect2, opts);
+
+    noise::MapConfig hardCfg = makeHardConfig();
+    auto ev1 = createOk(compileSeed(hardCfg, kGenSeed),
+                        pipeline::makeH1EvaluatorOptions(ctx1));
+    auto ev2 = createOk(compileSeed(hardCfg, kGenSeed),
+                        pipeline::makeH1EvaluatorOptions(ctx2));
+    pipeline::H1Field h1(tect1, ev1);
+    pipeline::H1Field h2(tect2, ev2);
+
+    bool exact = true;
+    for (int j = 0; j < 12; ++j) {
+        for (int i = 0; i < 24; ++i) {
+            CylCoord q = gridVertex(static_cast<std::uint32_t>(i),
+                                    static_cast<std::uint32_t>(j), 24, 12);
+            exact = exact && h1.sampleBake(q) == h2.sampleBake(q) &&
+                    h1.evaluateBake(q) == h2.evaluateBake(q) &&
+                    h1.evaluateFull(q) == h2.evaluateFull(q) &&
+                    h1.evaluateRuntime(q) == h2.evaluateRuntime(q);
+        }
+    }
+    CHECK(exact);
+
+    tin_ns::AdaptiveTinParams p;
+    p.baseLatBands = 6;
+    p.baseLonBands = 8;
+    p.curvatureThreshold = 0.10;
+    p.maxDepth = 3;
+    p.maxVertices = 1200;
+    auto t1Res = tin_ns::buildAdaptiveTin(
+        p, [&](const CylCoord& q) { return h1.sampleBake(q); });
+    auto t2Res = tin_ns::buildAdaptiveTin(
+        p, [&](const CylCoord& q) { return h2.sampleBake(q); });
+    REQUIRE(t1Res.ok());
+    REQUIRE(t2Res.ok());
+    const tin_ns::Tin& t1 = t1Res.value();
+    const tin_ns::Tin& t2 = t2Res.value();
+    CHECK(t1.vertices.size() == t2.vertices.size());
+    CHECK(t1.faces.size() == t2.faces.size());
+    bool vertsExact =
+        t1.vertices.size() == t2.vertices.size() &&
+        t1.faces.size() == t2.faces.size();
+    for (std::size_t i = 0;
+         i < std::min(t1.vertices.size(), t2.vertices.size()); ++i) {
+        vertsExact = vertsExact && t1.vertices[i].id == t2.vertices[i].id &&
+                     t1.vertices[i].pos.lon == t2.vertices[i].pos.lon &&
+                     t1.vertices[i].pos.lat == t2.vertices[i].pos.lat &&
+                     t1.vertices[i].baseElevation ==
+                         t2.vertices[i].baseElevation;
+    }
+    CHECK(vertsExact);
+    bool facesExact =
+        t1.faces.size() == t2.faces.size();
+    for (std::size_t i = 0; i < std::min(t1.faces.size(), t2.faces.size());
+         ++i) {
+        facesExact = facesExact && t1.faces[i].v0 == t2.faces[i].v0 &&
+                     t1.faces[i].v1 == t2.faces[i].v1 &&
+                     t1.faces[i].v2 == t2.faces[i].v2;
+    }
+    CHECK(facesExact);
 }

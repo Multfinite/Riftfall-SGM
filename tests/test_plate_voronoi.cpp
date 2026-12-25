@@ -53,6 +53,33 @@ bool samePolyline(const std::vector<CylCoord>& a, const std::vector<CylCoord>& b
     return true;
 }
 
+// W22: bitwise equality of two PlateMaps - every plate field (id, site
+// coords, motions, baseElev) and every boundary field (plateA/B, polyline,
+// convergence). Used to pin "same explicit params => bitwise identical".
+bool samePlateMapBitwise(const PlateMap& a, const PlateMap& b) {
+    if (a.plates.size() != b.plates.size()) return false;
+    if (a.boundaries.size() != b.boundaries.size()) return false;
+    for (std::size_t i = 0; i < a.plates.size(); ++i) {
+        const Plate& x = a.plates[i];
+        const Plate& y = b.plates[i];
+        if (x.id != y.id || x.seedLon != y.seedLon || x.seedLat != y.seedLat ||
+            x.motionX != y.motionX || x.motionY != y.motionY ||
+            x.baseElev != y.baseElev) {
+            return false;
+        }
+    }
+    for (std::size_t i = 0; i < a.boundaries.size(); ++i) {
+        const PlateBoundary& x = a.boundaries[i];
+        const PlateBoundary& y = b.boundaries[i];
+        if (x.plateA != y.plateA || x.plateB != y.plateB ||
+            x.convergence != y.convergence ||
+            !samePolyline(x.polyline, y.polyline)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 // ---------------------------------------------------------------------------
 // Independent wide-lift oracle (B1):
 // for every unordered pair and every relative lift k in {-2, -1, 0, 1, 2}
@@ -260,7 +287,7 @@ TEST_CASE("plate_types: Convergence codes, names and parse") {
 TEST_CASE("plate_types: config defaults and validation") {
     PlateTectonicsConfig cfg;
     CHECK(cfg.plateCount == 12);
-    CHECK(cfg.generatorSeed == 0);
+    CHECK(cfg.structureSeed == 0);
     CHECK(cfg.dMax == doctest::Approx(0.5));
     CHECK(cfg.kTect == doctest::Approx(1.0));
     CHECK(cfg.baseElevMin == doctest::Approx(-0.5f));
@@ -349,7 +376,7 @@ TEST_CASE("sites: deterministic for the same seed and N") {
     for (std::uint32_t n : {3u, 6u, 12u, 24u}) {
         PlateTectonicsConfig cfg;
         cfg.plateCount = n;
-        cfg.generatorSeed = 1234567ULL;
+        cfg.structureSeed = 1234567ULL;
         auto a = CylinderVoronoi::build(cfg);
         auto b = CylinderVoronoi::build(cfg);
         REQUIRE(a.ok());
@@ -378,11 +405,11 @@ TEST_CASE("sites: deterministic for the same seed and N") {
 TEST_CASE("sites: different seeds produce different sites") {
     PlateTectonicsConfig cfg;
     cfg.plateCount = 12;
-    cfg.generatorSeed = 0;
+    cfg.structureSeed = 0;
     auto a = CylinderVoronoi::build(cfg).value();
-    cfg.generatorSeed = 1;
+    cfg.structureSeed = 1;
     auto b = CylinderVoronoi::build(cfg).value();
-    cfg.generatorSeed = 42;
+    cfg.structureSeed = 42;
     auto c = CylinderVoronoi::build(cfg).value();
     bool diffAB = false;
     bool diffAC = false;
@@ -399,7 +426,7 @@ TEST_CASE("sites: ids, finite coordinates, canonical lon, safe lat band") {
         for (std::uint64_t seed : {0ULL, 42ULL}) {
             PlateTectonicsConfig cfg;
             cfg.plateCount = n;
-            cfg.generatorSeed = seed;
+            cfg.structureSeed = seed;
             auto r = CylinderVoronoi::build(cfg);
             REQUIRE(r.ok());
             const auto& sites = r.value().sites();
@@ -420,7 +447,7 @@ TEST_CASE("sites: minimum separation enforced") {
     for (std::uint32_t n : {3u, 6u, 12u, 24u}) {
         PlateTectonicsConfig cfg;
         cfg.plateCount = n;
-        cfg.generatorSeed = 7;
+        cfg.structureSeed = 7;
         auto r = CylinderVoronoi::build(cfg);
         REQUIRE(r.ok());
         const auto& v = r.value();
@@ -458,7 +485,7 @@ TEST_CASE("sites: full N range 3..24 builds a connected graph") {
     for (std::uint32_t n = 3; n <= 24; ++n) {
         PlateTectonicsConfig cfg;
         cfg.plateCount = n;
-        cfg.generatorSeed = 99;
+        cfg.structureSeed = 99;
         auto r = CylinderVoronoi::build(cfg);
         REQUIRE(r.ok());
         const auto& v = r.value();
@@ -536,7 +563,7 @@ TEST_CASE("metric: seam wrap, lat difference, z ignored") {
 TEST_CASE("Delaunay: canonical edges, unique, sorted, adjacency consistent") {
     PlateTectonicsConfig cfg;
     cfg.plateCount = 12;
-    cfg.generatorSeed = 0;
+    cfg.structureSeed = 0;
     auto r = CylinderVoronoi::build(cfg);
     REQUIRE(r.ok());
     const auto& v = r.value();
@@ -589,7 +616,7 @@ TEST_CASE("Delaunay: graph is connected for several N and seeds") {
         for (std::uint64_t seed : {0ULL, 1ULL, 42ULL}) {
             PlateTectonicsConfig cfg;
             cfg.plateCount = n;
-            cfg.generatorSeed = seed;
+            cfg.structureSeed = seed;
             auto r = CylinderVoronoi::build(cfg);
             REQUIRE(r.ok());
             const auto& v = r.value();
@@ -621,7 +648,7 @@ TEST_CASE("Delaunay: every edge has an empty circumcircle over all periodic copi
         for (std::uint64_t seed : {0ULL, 1ULL}) {
             PlateTectonicsConfig cfg;
             cfg.plateCount = n;
-            cfg.generatorSeed = seed;
+            cfg.structureSeed = seed;
             auto r = CylinderVoronoi::build(cfg);
             REQUIRE(r.ok());
             const auto& v = r.value();
@@ -658,7 +685,7 @@ TEST_CASE("Delaunay: edge set matches dense Voronoi sampling oracle") {
     for (std::uint64_t seed : {0ULL, 42ULL}) {
         PlateTectonicsConfig cfg;
         cfg.plateCount = 12;
-        cfg.generatorSeed = seed;
+        cfg.structureSeed = seed;
         auto r = CylinderVoronoi::build(cfg);
         REQUIRE(r.ok());
         const auto& v = r.value();
@@ -693,7 +720,7 @@ TEST_CASE("Delaunay: B1 near-antipodal seeds build connected graphs (N=3, N=12)"
     auto checkBuild = [](std::uint32_t n, std::uint64_t seed) {
         PlateTectonicsConfig cfg;
         cfg.plateCount = n;
-        cfg.generatorSeed = seed;
+        cfg.structureSeed = seed;
         auto r = CylinderVoronoi::build(cfg);
         REQUIRE(r.ok());
         const auto& v = r.value();
@@ -738,7 +765,7 @@ TEST_CASE("Delaunay: B1 wide-lift oracle matches unique pairs and components 1:1
     auto verify = [](std::uint32_t n, std::uint64_t seed) {
         PlateTectonicsConfig cfg;
         cfg.plateCount = n;
-        cfg.generatorSeed = seed;
+        cfg.structureSeed = seed;
         auto r = CylinderVoronoi::build(cfg);
         REQUIRE(r.ok());
         const auto& v = r.value();
@@ -818,7 +845,7 @@ TEST_CASE("Delaunay: B1 dense-grid transitions match edges (N=3..6, N=12 seeds)"
     auto check = [](std::uint32_t n, std::uint64_t seed, int nLon, int nLat) {
         PlateTectonicsConfig cfg;
         cfg.plateCount = n;
-        cfg.generatorSeed = seed;
+        cfg.structureSeed = seed;
         auto r = CylinderVoronoi::build(cfg);
         REQUIRE(r.ok());
         const auto& v = r.value();
@@ -840,7 +867,7 @@ TEST_CASE("Delaunay: B1 dense-grid transitions match edges (N=3..6, N=12 seeds)"
 TEST_CASE("Delaunay: B1 multi-component pair - two arcs, unique edge, per-component tectonics") {
     PlateTectonicsConfig cfg;
     cfg.plateCount = 3;
-    cfg.generatorSeed = 0;
+    cfg.structureSeed = 0;
     auto rb = PlateTectonics::build(cfg);
     REQUIRE(rb.ok());
     const auto& pt = rb.value();
@@ -992,7 +1019,7 @@ TEST_CASE("Delaunay: B1 multi-component pair - two arcs, unique edge, per-compon
     for (std::uint64_t seed : {0ULL, 42ULL, 7ULL, 20ULL, 72ULL, 106ULL}) {
         PlateTectonicsConfig c;
         c.plateCount = 12;
-        c.generatorSeed = seed;
+        c.structureSeed = seed;
         auto r = CylinderVoronoi::build(c);
         REQUIRE(r.ok());
         CHECK(r.value().boundaries().size() == r.value().edges().size());
@@ -1004,7 +1031,7 @@ TEST_CASE("Delaunay: seam-straddling pairs are edges and handled across the seam
     for (std::uint64_t seed = 0; seed < 16; ++seed) {
         PlateTectonicsConfig cfg;
         cfg.plateCount = 12;
-        cfg.generatorSeed = seed;
+        cfg.structureSeed = seed;
         auto r = CylinderVoronoi::build(cfg);
         REQUIRE(r.ok());
         const auto& v = r.value();
@@ -1044,7 +1071,7 @@ TEST_CASE("plateAt: matches brute-force nearest site on a grid") {
     for (std::uint64_t seed : {0ULL, 3ULL}) {
         PlateTectonicsConfig cfg;
         cfg.plateCount = 12;
-        cfg.generatorSeed = seed;
+        cfg.structureSeed = seed;
         auto r = CylinderVoronoi::build(cfg);
         REQUIRE(r.ok());
         const auto& v = r.value();
@@ -1074,7 +1101,7 @@ TEST_CASE("plateAt: matches brute-force nearest site on a grid") {
 TEST_CASE("plateAt: returns own plate at each seed site and is periodic in lon") {
     PlateTectonicsConfig cfg;
     cfg.plateCount = 12;
-    cfg.generatorSeed = 5;
+    cfg.structureSeed = 5;
     auto r = CylinderVoronoi::build(cfg);
     REQUIRE(r.ok());
     const auto& v = r.value();
@@ -1096,7 +1123,7 @@ TEST_CASE("boundaries: size, canonical first point, finite, continuous, in strip
     for (std::uint64_t seed : {0ULL, 5ULL}) {
         PlateTectonicsConfig cfg;
         cfg.plateCount = 12;
-        cfg.generatorSeed = seed;
+        cfg.structureSeed = seed;
         auto r = CylinderVoronoi::build(cfg);
         REQUIRE(r.ok());
         const auto& v = r.value();
@@ -1125,7 +1152,7 @@ TEST_CASE("boundaries: points are equidistant to A/B and no other site is closer
     for (std::uint32_t n : {6u, 12u}) {
         PlateTectonicsConfig cfg;
         cfg.plateCount = n;
-        cfg.generatorSeed = 0;
+        cfg.structureSeed = 0;
         auto r = CylinderVoronoi::build(cfg);
         REQUIRE(r.ok());
         const auto& v = r.value();
@@ -1149,7 +1176,7 @@ TEST_CASE("boundaries: seam-crossing polyline stays continuous (B6)") {
     for (std::uint64_t seed = 0; seed < 8; ++seed) {
         PlateTectonicsConfig cfg;
         cfg.plateCount = 12;
-        cfg.generatorSeed = seed;
+        cfg.structureSeed = seed;
         auto r = CylinderVoronoi::build(cfg);
         REQUIRE(r.ok());
         const auto& v = r.value();
@@ -1195,7 +1222,7 @@ TEST_CASE("boundaries: custom boundarySamples keeps endpoints and shape") {
     auto buildWith = [](std::uint32_t samples) {
         PlateTectonicsConfig cfg;
         cfg.plateCount = 12;
-        cfg.generatorSeed = 2;
+        cfg.structureSeed = 2;
         cfg.boundarySamples = samples;
         return CylinderVoronoi::build(cfg).value();
     };
@@ -1260,7 +1287,7 @@ TEST_CASE("plates: motions nonzero/finite in scale range, baseElev in range, det
     for (std::uint32_t n : {6u, 12u, 24u}) {
         PlateTectonicsConfig cfg;
         cfg.plateCount = n;
-        cfg.generatorSeed = 77;
+        cfg.structureSeed = 77;
         auto r1 = PlateTectonics::build(cfg);
         auto r2 = PlateTectonics::build(cfg);
         REQUIRE(r1.ok());
@@ -1295,7 +1322,7 @@ TEST_CASE("plates: motions nonzero/finite in scale range, baseElev in range, det
 TEST_CASE("plates: custom baseElev range and motionScale are respected") {
     PlateTectonicsConfig cfg;
     cfg.plateCount = 8;
-    cfg.generatorSeed = 4;
+    cfg.structureSeed = 4;
     cfg.baseElevMin = -10.0f;
     cfg.baseElevMax = 20.0f;
     cfg.motionScale = 2.0f;
@@ -1316,7 +1343,7 @@ TEST_CASE("convergence: boundary classification matches motions and normal") {
         for (std::uint64_t seed : {0ULL, 1ULL}) {
             PlateTectonicsConfig cfg;
             cfg.plateCount = n;
-            cfg.generatorSeed = seed;
+            cfg.structureSeed = seed;
             auto r = PlateTectonics::build(cfg);
             REQUIRE(r.ok());
             const auto& pt = r.value();
@@ -1346,7 +1373,7 @@ TEST_CASE("convergence: boundary classification matches motions and normal") {
 TEST_CASE("convergence: seeded map has all three classes (N=24, seed=1)") {
     PlateTectonicsConfig cfg;
     cfg.plateCount = 24;
-    cfg.generatorSeed = 1;
+    cfg.structureSeed = 1;
     auto r = PlateTectonics::build(cfg);
     REQUIRE(r.ok());
     int conv = 0;
@@ -1368,7 +1395,7 @@ TEST_CASE("convergence: seeded map has all three classes (N=24, seed=1)") {
 TEST_CASE("boundaryNormal: unit vector from A to B on the universal cover") {
     PlateTectonicsConfig cfg;
     cfg.plateCount = 12;
-    cfg.generatorSeed = 0;
+    cfg.structureSeed = 0;
     auto r = PlateTectonics::build(cfg);
     REQUIRE(r.ok());
     const auto& pt = r.value();
@@ -1403,7 +1430,7 @@ TEST_CASE("boundaryNormal: unit vector from A to B on the universal cover") {
 TEST_CASE("distanceToBoundary: zero on polyline, wrap-aware, matches explicit oracle") {
     PlateTectonicsConfig cfg;
     cfg.plateCount = 12;
-    cfg.generatorSeed = 0;
+    cfg.structureSeed = 0;
     auto r = PlateTectonics::build(cfg);
     REQUIRE(r.ok());
     const auto& pt = r.value();
@@ -1456,7 +1483,7 @@ TEST_CASE("distanceToBoundary: seam wrap gives short distance across lon=0") {
     for (std::uint64_t seed = 0; seed < 8; ++seed) {
         PlateTectonicsConfig cfg;
         cfg.plateCount = 12;
-        cfg.generatorSeed = seed;
+        cfg.structureSeed = seed;
         auto r = PlateTectonics::build(cfg);
         REQUIRE(r.ok());
         const auto& pt = r.value();
@@ -1493,7 +1520,7 @@ TEST_CASE("distanceToBoundary: seam wrap gives short distance across lon=0") {
 TEST_CASE("h_tect: kTect=0 gives pure base elevation of plateAt") {
     PlateTectonicsConfig cfg;
     cfg.plateCount = 12;
-    cfg.generatorSeed = 0;
+    cfg.structureSeed = 0;
     cfg.kTect = 0.0;
     auto r = PlateTectonics::build(cfg);
     REQUIRE(r.ok());
@@ -1518,7 +1545,7 @@ TEST_CASE("h_tect: matches documented max-over-convergent formula on a grid") {
     for (std::uint64_t seed : {0ULL, 1ULL}) {
         PlateTectonicsConfig cfg;
         cfg.plateCount = 12;
-        cfg.generatorSeed = seed;
+        cfg.structureSeed = seed;
         auto r = PlateTectonics::build(cfg);
         REQUIRE(r.ok());
         const auto& pt = r.value();
@@ -1538,7 +1565,7 @@ TEST_CASE("h_tect: matches documented max-over-convergent formula on a grid") {
 TEST_CASE("h_tect: on a convergent boundary d=0 contributes |dm|*K_tect") {
     PlateTectonicsConfig cfg;
     cfg.plateCount = 12;
-    cfg.generatorSeed = 0;
+    cfg.structureSeed = 0;
     cfg.kTect = 1.5;
     auto r = PlateTectonics::build(cfg);
     REQUIRE(r.ok());
@@ -1570,7 +1597,7 @@ TEST_CASE("h_tect: on a convergent boundary d=0 contributes |dm|*K_tect") {
 TEST_CASE("h_tect: ridge decays monotonically and vanishes at d >= dMax") {
     PlateTectonicsConfig cfg;
     cfg.plateCount = 12;
-    cfg.generatorSeed = 0;
+    cfg.structureSeed = 0;
     cfg.dMax = 0.2;
     cfg.kTect = 1.0;
     auto r = PlateTectonics::build(cfg);
@@ -1634,7 +1661,7 @@ TEST_CASE("h_tect: only convergent boundaries contribute, not divergent/transfor
     for (std::uint64_t seed : {0ULL, 1ULL, 3ULL, 5ULL}) {
         PlateTectonicsConfig cfg;
         cfg.plateCount = 12;
-        cfg.generatorSeed = seed;
+        cfg.structureSeed = seed;
         cfg.dMax = 0.5;
         cfg.kTect = 1.0;
         auto r = PlateTectonics::build(cfg);
@@ -1663,7 +1690,7 @@ TEST_CASE("h_tect: only convergent boundaries contribute, not divergent/transfor
 TEST_CASE("h_tect: points near divergent boundaries get no ridge from them") {
     PlateTectonicsConfig cfg;
     cfg.plateCount = 12;
-    cfg.generatorSeed = 0;
+    cfg.structureSeed = 0;
     cfg.dMax = 0.4;
     auto r = PlateTectonics::build(cfg);
     REQUIRE(r.ok());
@@ -1704,7 +1731,7 @@ TEST_CASE("h_tect: points near divergent boundaries get no ridge from them") {
 TEST_CASE("warp: default is identity and explicit identity warp changes nothing") {
     PlateTectonicsConfig cfg;
     cfg.plateCount = 12;
-    cfg.generatorSeed = 0;
+    cfg.structureSeed = 0;
     auto r = PlateTectonics::build(cfg);
     REQUIRE(r.ok());
     auto pt = r.value();
@@ -1730,7 +1757,7 @@ TEST_CASE("warp: default is identity and explicit identity warp changes nothing"
 TEST_CASE("warp: fake shift warp evaluates plate/h_tect in warped space") {
     PlateTectonicsConfig cfg;
     cfg.plateCount = 12;
-    cfg.generatorSeed = 0;
+    cfg.structureSeed = 0;
     auto ra = PlateTectonics::build(cfg);
     auto rb = PlateTectonics::build(cfg);
     REQUIRE(ra.ok());
@@ -1769,7 +1796,7 @@ TEST_CASE("warp: fake shift warp evaluates plate/h_tect in warped space") {
 TEST_CASE("warp: non-finite warp result falls back to identity") {
     PlateTectonicsConfig cfg;
     cfg.plateCount = 12;
-    cfg.generatorSeed = 0;
+    cfg.structureSeed = 0;
     auto r = PlateTectonics::build(cfg);
     REQUIRE(r.ok());
     auto pt = r.value();
@@ -1791,7 +1818,7 @@ TEST_CASE("warp: non-finite warp result falls back to identity") {
 TEST_CASE("canonical coordinates: warpPoint wraps lon and clamps lat (B5)") {
     PlateTectonicsConfig cfg;
     cfg.plateCount = 12;
-    cfg.generatorSeed = 0;
+    cfg.structureSeed = 0;
     auto r = PlateTectonics::build(cfg);
     REQUIRE(r.ok());
     auto pt = r.value();
@@ -1818,7 +1845,7 @@ TEST_CASE("canonical coordinates: warpPoint wraps lon and clamps lat (B5)") {
 TEST_CASE("periodicity: plateAt and hTect are invariant under lon +/- 2*pi") {
     PlateTectonicsConfig cfg;
     cfg.plateCount = 12;
-    cfg.generatorSeed = 0;
+    cfg.structureSeed = 0;
     auto r = PlateTectonics::build(cfg);
     REQUIRE(r.ok());
     const auto& pt = r.value();
@@ -1841,16 +1868,88 @@ TEST_CASE("periodicity: plateAt and hTect are invariant under lon +/- 2*pi") {
 // Determinism / integration
 // ---------------------------------------------------------------------------
 
+TEST_CASE("structureSeed: identical explicit params => bit-identical PlateMap; other seed differs") {
+    PlateTectonicsConfig cfg;
+    cfg.plateCount = 12;
+    cfg.structureSeed = 0x5EED57A0ULL;
+    cfg.boundarySamples = 11;
+    auto r1 = PlateTectonics::build(cfg);
+    auto r2 = PlateTectonics::build(cfg);
+    REQUIRE(r1.ok());
+    REQUIRE(r2.ok());
+    const PlateTectonics& t1 = r1.value();
+    const PlateTectonics& t2 = r2.value();
+
+    // Sites + Delaunay structure bitwise identical.
+    REQUIRE(t1.voronoi().sites().size() == t2.voronoi().sites().size());
+    bool sitesSame = true;
+    for (std::size_t i = 0; i < t1.voronoi().sites().size(); ++i) {
+        const PlateSite& a = t1.voronoi().sites()[i];
+        const PlateSite& b = t2.voronoi().sites()[i];
+        sitesSame = sitesSame && a.id == b.id && a.lon == b.lon && a.lat == b.lat;
+    }
+    CHECK(sitesSame);
+    CHECK(t1.voronoi().edges() == t2.voronoi().edges());
+    CHECK(t1.voronoi().adjacency() == t2.voronoi().adjacency());
+    CHECK(t1.voronoi().boundaries().size() == t2.voronoi().boundaries().size());
+
+    // Whole PlateMap bitwise: plates (motions/baseElev) + boundaries +
+    // convergence classes.
+    CHECK(samePlateMapBitwise(t1.map(), t2.map()));
+
+    // Public queries are bit-identical as well (identity warp).
+    bool plateAtSame = true;
+    bool hTectSame = true;
+    for (int a = 0; a < 12; ++a) {
+        for (int b = 0; b < 7; ++b) {
+            const CylCoord p{kTwoPi * (static_cast<double>(a) + 0.31) / 12.0,
+                             -kHalfPi + kPi * (static_cast<double>(b) + 0.27) / 7.0,
+                             0.0};
+            plateAtSame = plateAtSame && t1.plateAt(p) == t2.plateAt(p);
+            hTectSame = hTectSame && t1.hTect(p) == t2.hTect(p);
+        }
+    }
+    CHECK(plateAtSame);
+    CHECK(hTectSame);
+
+    // Different explicit structureSeed => different PlateMap: sites differ,
+    // and the derived motions/baseElev differ too (all keyed by structureSeed).
+    PlateTectonicsConfig cfg2 = cfg;
+    cfg2.structureSeed = cfg.structureSeed ^ 0x1ULL;
+    auto r3 = PlateTectonics::build(cfg2);
+    REQUIRE(r3.ok());
+    const PlateTectonics& t3 = r3.value();
+    CHECK(!samePlateMapBitwise(t1.map(), t3.map()));
+    bool sitesDiffer = false;
+    bool plateFieldsDiffer = false;
+    for (std::size_t i = 0; i < t1.voronoi().sites().size(); ++i) {
+        const PlateSite& a = t1.voronoi().sites()[i];
+        const PlateSite& b = t3.voronoi().sites()[i];
+        if (a.lon != b.lon || a.lat != b.lat) sitesDiffer = true;
+    }
+    for (std::size_t i = 0; i < t1.plates().size(); ++i) {
+        const Plate& a = t1.plates()[i];
+        const Plate& b = t3.plates()[i];
+        if (a.motionX != b.motionX || a.motionY != b.motionY ||
+            a.baseElev != b.baseElev) {
+            plateFieldsDiffer = true;
+        }
+    }
+    CHECK(sitesDiffer);
+    CHECK(plateFieldsDiffer);
+}
+
 TEST_CASE("PlateTectonics: two builds are bit-identical and build rejects bad config") {
     PlateTectonicsConfig cfg;
     cfg.plateCount = 12;
-    cfg.generatorSeed = 314159;
+    cfg.structureSeed = 314159;
     auto r1 = PlateTectonics::build(cfg);
     auto r2 = PlateTectonics::build(cfg);
     REQUIRE(r1.ok());
     REQUIRE(r2.ok());
     const auto& p1 = r1.value();
     const auto& p2 = r2.value();
+    CHECK(samePlateMapBitwise(p1.map(), p2.map()));
     REQUIRE(p1.boundaries().size() == p2.boundaries().size());
     for (std::size_t k = 0; k < p1.boundaries().size(); ++k) {
         const auto& a = p1.boundaries()[k];
@@ -1866,7 +1965,7 @@ TEST_CASE("PlateTectonics: two builds are bit-identical and build rejects bad co
                              -kHalfPi + kPi * (static_cast<double>(b) + 0.37) / 5.0,
                              0.0};
             CHECK(p1.plateAt(p) == p2.plateAt(p));
-            CHECK(p1.hTect(p) == doctest::Approx(p2.hTect(p)));
+            CHECK(p1.hTect(p) == p2.hTect(p));
         }
     }
 

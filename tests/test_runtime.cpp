@@ -353,7 +353,7 @@ Scene makeScene(const std::string& mapId = kMapId,
 
     plate_ns::PlateTectonicsConfig pc;
     pc.plateCount = 6;
-    pc.generatorSeed = 42;
+    pc.structureSeed = 42;
     pc.boundarySamples = 9;
     auto ptRes = plate_ns::PlateTectonics::build(pc);
     REQUIRE(ptRes.ok());
@@ -1769,10 +1769,10 @@ TEST_CASE("B17: runtime layer change alters h_detail/h only; bake, kinds, flow l
 namespace {
 
 plate_ns::PlateTectonics makeTectonics(std::uint32_t plateCount,
-                                       std::uint64_t generatorSeed) {
+                                       std::uint64_t structureSeed) {
     plate_ns::PlateTectonicsConfig pc;
     pc.plateCount = plateCount;
-    pc.generatorSeed = generatorSeed;
+    pc.structureSeed = structureSeed;
     pc.boundarySamples = 9;
     auto res = plate_ns::PlateTectonics::build(pc);
     REQUIRE(res.ok());

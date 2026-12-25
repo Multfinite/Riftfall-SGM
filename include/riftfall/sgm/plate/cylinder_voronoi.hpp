@@ -7,7 +7,10 @@
 // Native C++ implementation (NOT a port of the Python generator).
 //
 // Algorithm [G]:
-// 1. Sites: N = plateCount in [3, 24], deterministic from generator_seed.
+// 1. Sites: N = plateCount in [3, 24], deterministic from the explicit
+//    structureSeed (PlateTectonicsConfig::structureSeed; NOT the noise stack
+//    generator_seed - spec §9.2: structure stays the same when the noise
+//    generator_seed changes). All inputs are explicit.
 //    Stranded layout: N equal longitude sectors x shuffled latitude strata
 //    across [-kSiteLatBand, +kSiteLatBand] (0.4*pi = 72 deg), jitter +/-0.35
 //    of a cell on both axes from SplitMix64 hash streams. A candidate is
@@ -16,7 +19,8 @@
 //    (band_area = 2*pi * 2*kSiteLatBand). Rejections use attempt-indexed hash
 //    streams, so resolution is deterministic; after kMaxSiteAttempts the build
 //    fails with Result (never loops forever, no rand/time/pointers).
-//    Same (seed, N, config) => identical sites; different seed => other sites.
+//    Same (structureSeed, N, config) => bitwise identical sites; different
+//    structureSeed => other sites.
 // 2. Metric: cylDistance == core::CylCoord::distanceTo:
 //      sqrt(dlon^2 + dlat^2), dlon = min(|lon1-lon2|, 2*pi - |lon1-lon2|)
 //    with periodic longitude everywhere (seam wrap).
@@ -98,7 +102,7 @@ public:
         auto valid = validatePlateTectonicsConfig(cfg);
         if (!valid.ok()) return core::Result<CylinderVoronoi>::failure(valid.error());
 
-        auto sitesRes = generateSites(cfg.plateCount, cfg.generatorSeed,
+        auto sitesRes = generateSites(cfg.plateCount, cfg.structureSeed,
                                       cfg.minSeparationFactor);
         if (!sitesRes.ok()) {
             return core::Result<CylinderVoronoi>::failure(sitesRes.error());

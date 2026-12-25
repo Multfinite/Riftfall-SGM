@@ -60,7 +60,7 @@
 //   fake warp in tests does not observe this.
 // - Configuration defaults [G]:
 //     plateCount          = 12   (valid 3..24)
-//     generatorSeed       = 0
+//     structureSeed       = 0    (any uint64; explicit plate-structure seed)
 //     dMax                = 0.5  rad (cylindrical distance, ridge half-width)
 //     kTect               = 1.0
 //     baseElevMin/Max     = -0.5f / 0.5f
@@ -70,6 +70,18 @@
 //     minSeparationFactor = 0.25 (fraction of mean site spacing)
 //   The warp callback is owned by PlateTectonics (plate_tectonics.hpp),
 //   default identity, NOT by this plain-data config [G].
+// - Seeding [G] (W22, explicit structure seed; spec §8 / §9.2):
+//   `structureSeed` is the ONLY seed for the plate structure: it drives the
+//   Voronoi site layout (CylinderVoronoi::generateSites), plate motions,
+//   baseElev, boundary geometry and boundary convergence classes, hence the
+//   derived plate masks (plate_id / plate_type / boundary distances) too.
+//   It is NOT related to the noise stack's `generator_seed` (CompiledPlan /
+//   NOISE_STACK_HASH): changing generator_seed changes h1 but leaves the
+//   plate structure (plates, boundaries, masks) intact (spec §9.2), while
+//   changing structureSeed changes the plate geometry.
+//   All inputs are explicit (no global state / random / time / pointers used
+//   as entropy): same explicit PlateTectonicsConfig => bitwise identical
+//   PlateMap (sites, boundaries, motions, baseElev, convergence).
 
 #include <cmath>
 #include <cstdint>
@@ -226,7 +238,10 @@ struct PlateMap {
 
 struct PlateTectonicsConfig {
     std::uint32_t plateCount = kDefaultPlateCount;
-    std::uint64_t generatorSeed = 0;
+    // Explicit plate-structure seed (independent from the noise stack's
+    // generator_seed; spec §8/§9.2). Any uint64 is valid. Seeding the same
+    // explicit config twice gives a bitwise identical PlateMap.
+    std::uint64_t structureSeed = 0;
 
     double dMax = 0.5;    // h_tect ridge half-width, cylindrical distance (rad)
     double kTect = 1.0;   // ridge amplitude coefficient

@@ -157,7 +157,7 @@ Scene makeScene(const std::string& mapId = "base", double frequency = 2.0) {
 
     plate_ns::PlateTectonicsConfig pc;
     pc.plateCount = 6;
-    pc.generatorSeed = 42;
+    pc.structureSeed = 42;
     pc.boundarySamples = 9;
     auto ptRes = plate_ns::PlateTectonics::build(pc);
     REQUIRE(ptRes.ok());

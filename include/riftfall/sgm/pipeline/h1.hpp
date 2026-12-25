@@ -76,6 +76,24 @@
 //       anything else / empty -> quiet NaN (plugins apply their configured
 //              fallback, e.g. Gabor orientation.fallback; see gabor.hpp).
 //
+// Explicit inputs / seeding [G] (W22; spec §8 and §9.2):
+//   - `tect` (PlateTectonics) is built from the explicit
+//     PlateTectonicsConfig::structureSeed (plate sites, motions, baseElev,
+//     boundaries, convergence; hence the masks/orientation exposed here).
+//     It never reads the noise stack generator_seed.
+//   - `eval` (NoiseStackEvaluator) is built from a compiled plan
+//     (CompiledPlan.generator_seed, YAML/params) and EvaluatorOptions
+//     (seed_ctx / orientation / masks / resolved_warps).
+//   - PlateNoiseContext depends only on `tect` and the explicit
+//     PlateNoiseContextOptions{chunkSizeRad, plateTypeMidElev}; it has no
+//     cache, no hidden seed and no global state (every method is a pure
+//     function of its arguments + those explicit inputs).
+//   Therefore: same (structureSeed, plan + generator_seed, options) =>
+//   bit-identical h1; changing generator_seed at the same structureSeed
+//   changes h1/evaluator output while plateAt/hTect/boundaries/masks stay
+//   identical (spec §9.2 "same structure"); changing structureSeed changes
+//   the plate structure, not the noise plan.
+//
 // H1Field (h1 = h_tect + noise_stack, spec lines 257-263):
 //   evaluateBake(p)    = finite_float(hTect(p) + eval.evaluate_bake(p))
 //   evaluateRuntime(p) = eval.evaluate_runtime(p)   (W6: full - bake)
@@ -261,6 +279,8 @@ inline std::function<core::CylCoord(const core::CylCoord&)> makeCurlPlateWarp(
     };
 }
 
+// All options are explicit [G] W22 (no hidden seed / global defaults beyond
+// the two documented struct-default values below).
 struct PlateNoiseContextOptions {
     // Chunk grid step in radians for chunkCoordHashAt; <= 0 or non-finite
     // disables chunk hashing (hash returns 0).
@@ -435,6 +455,9 @@ private:
 
 // h1(p) = h_tect(p) + noise_stack(p) (spec Stage 1, lines 252-263).
 // Non-owning: `tect` and `eval` must outlive this object.
+// Explicit inputs [G] W22: `tect` comes from structureSeed, `eval` from the
+// plan's generator_seed + EvaluatorOptions; same (structureSeed,
+// plan+generator_seed, options) => bitwise identical h1 (no hidden inputs).
 class H1Field {
 public:
     H1Field(const plate::PlateTectonics& tect,

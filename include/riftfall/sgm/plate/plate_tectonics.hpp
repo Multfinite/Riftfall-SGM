@@ -9,8 +9,16 @@
 // later. W10 only owns the hook and tests it with a deterministic fake warp.
 //
 // Decisions [G]:
+// - Seeding [G] (W22): all plate-structure randomness is keyed by the
+//   explicit PlateTectonicsConfig::structureSeed: Voronoi sites (through
+//   CylinderVoronoi), plate motions and baseElev (below), hence boundary
+//   geometry, convergence classes and derived plate masks too. It is
+//   independent from the noise stack's generator_seed (spec §9.2): same
+//   explicit config => bitwise identical PlateMap; same structureSeed with
+//   different noise generator_seed => same plate structure, different h1.
+//   No hidden inputs (no global state / rand / time / pointer entropy).
 // - Motion: direction = 2*pi*u1, magnitude = motionScale * (0.5 + 0.5*u2),
-//   u1/u2 from SplitMix64 hash streams keyed by (generatorSeed, plate id).
+//   u1/u2 from SplitMix64 hash streams keyed by (structureSeed, plate id).
 //   Magnitude is >= 0.5*motionScale > 0, finite; stored as float in Plate
 //   (SHM PLATE.motionX/motionY are float).
 // - baseElev: uniform in [baseElevMin, baseElevMax] from a hash stream,
@@ -128,9 +136,9 @@ public:
             p.seedLon = sites[i].lon;
             p.seedLat = sites[i].lat;
             const std::uint64_t hAng =
-                detail::hashMix(cfg.generatorSeed, 0x4D4F54494FULL, i, 0);
+                detail::hashMix(cfg.structureSeed, 0x4D4F54494FULL, i, 0);
             const std::uint64_t hMag =
-                detail::hashMix(cfg.generatorSeed, 0x4D4F54494FULL, i, 1);
+                detail::hashMix(cfg.structureSeed, 0x4D4F54494FULL, i, 1);
             const double ang = core::kTwoPi * detail::unitDouble(hAng);
             const double mag =
                 static_cast<double>(cfg.motionScale) *
@@ -138,7 +146,7 @@ public:
             p.motionX = static_cast<float>(mag * std::cos(ang));
             p.motionY = static_cast<float>(mag * std::sin(ang));
             const std::uint64_t hElev =
-                detail::hashMix(cfg.generatorSeed, 0x42415345ULL, i, 0);
+                detail::hashMix(cfg.structureSeed, 0x42415345ULL, i, 0);
             p.baseElev =
                 static_cast<float>(elevMin + elevSpan * detail::unitDouble(hElev));
         }
