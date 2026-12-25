@@ -907,7 +907,7 @@ TEST_CASE("particle_erosion: seam topology and relocation across the cylinder se
     const tin_ns::Tin tin = std::move(rb.value());
     // Face 31 = (8, 16, 23): v0=(lon 0, lat 0), v1=(lon 0, lat pi/3),
     // v2=(lon 7pi/4, lat pi/3) -> spans the 7pi/4..2pi side of the seam.
-    REQUIRE(tin.faces.size() == 32);
+    REQUIRE(tin.faces.size() == 48);  // 32 side + 16 polar cap fans [W24/F9]
     CHECK(tin.faces[31].v0 == 8);
     CHECK(tin.faces[31].v1 == 16);
     CHECK(tin.faces[31].v2 == 23);
@@ -1037,7 +1037,7 @@ TEST_CASE("particle_erosion: B7 density and AotBake integration") {
     // 16x32 = 512 vertices; keep the particle budget small so fewer than 10%
     // of the vertices get a non-zero erosionDelta (B7 strict rule).
     tin_ns::Tin tin = makeSmoothScene(16, 32);
-    REQUIRE(tin.vertices.size() == 512);
+    REQUIRE(tin.vertices.size() == 514);  // 16x32 grid + 2 pole vertices [W24/F9]
     erosion::ParticleErosionParams p = baseParticleParams();
     p.particles = 2;
     p.iterations = 2;

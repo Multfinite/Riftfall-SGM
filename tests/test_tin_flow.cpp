@@ -510,21 +510,23 @@ TEST_CASE("SyntheticTIN: 6x12 grid counts, B5 and connectivity") {
         6, 12, [](const CylCoord& p) { return -p.lat; });
     REQUIRE(r.ok());
     const Tin& t = r.value();
-    CHECK(t.vertices.size() == 72u);
-    CHECK(t.faces.size() == 120u);
-    CHECK(t.edgeCount() == 192u);
+    // [W24/F9] closed cylinder: 6*12 grid + 2 pole vertices; side
+    // 2*5*12=120 triangles + 2*12 cap fans = 144 faces; E=3*72=216.
+    CHECK(t.vertices.size() == 74u);
+    CHECK(t.faces.size() == 144u);
+    CHECK(t.edgeCount() == 216u);
 
     for (const TinVertex& v : t.vertices) {
         CHECK(v.pos.lon >= 0.0);
         CHECK(v.pos.lon < kTwoPi);
-        CHECK(v.pos.lat > -core::kHalfPi);
-        CHECK(v.pos.lat < core::kHalfPi);
+        CHECK(v.pos.lat >= -core::kHalfPi);
+        CHECK(v.pos.lat <= core::kHalfPi);
     }
     for (std::size_t fi = 0; fi < t.faces.size(); ++fi) {
         const TinFace& f = t.faces[fi];
-        CHECK(f.v0 < 72u);
-        CHECK(f.v1 < 72u);
-        CHECK(f.v2 < 72u);
+        CHECK(f.v0 < 74u);
+        CHECK(f.v1 < 74u);
+        CHECK(f.v2 < 74u);
         CHECK(f.v0 != f.v1);
         CHECK(f.v1 != f.v2);
         CHECK(f.v0 != f.v2);
@@ -546,7 +548,33 @@ TEST_CASE("SyntheticTIN: 6x12 grid counts, B5 and connectivity") {
             }
         }
     }
-    CHECK(reached == 72u);
+    CHECK(reached == 74u);
+
+    // [W24/F9] polar caps: pole vertices + fan adjacency, locateFace and
+    // interpolation cover the cap regions up to +-pi/2 (no nullopt at poles).
+    const std::uint32_t poleN = 72u;
+    const std::uint32_t poleS = 73u;
+    CHECK(t.vertices[poleN].pos.lat == doctest::Approx(core::kHalfPi));
+    CHECK(t.vertices[poleS].pos.lat == doctest::Approx(-core::kHalfPi));
+    CHECK(t.neighbors(poleN).size() == 12u);
+    CHECK(t.neighbors(poleS).size() == 12u);
+    const double topRingLat = -core::kHalfPi + (5.0 + 0.5) * (core::kPi / 6.0);
+    const double capNLat = (topRingLat + core::kHalfPi) * 0.5;
+    const double capSLat = -capNLat;
+    for (double lon : {0.0, 0.3, 3.1, 6.2}) {
+        CylCoord pn; pn.lon = lon; pn.lat = capNLat; pn.z = 0.0;
+        CylCoord ps; ps.lon = lon; ps.lat = capSLat; ps.z = 0.0;
+        auto fn = t.locateFace(pn);
+        auto fs = t.locateFace(ps);
+        CHECK(fn.has_value());
+        CHECK(fs.has_value());
+        if (fn) CHECK(std::isfinite(t.interpolateHeight(*fn, pn)));
+        if (fs) CHECK(std::isfinite(t.interpolateHeight(*fs, ps)));
+    }
+    CylCoord atN; atN.lon = 0.0; atN.lat = core::kHalfPi; atN.z = 0.0;
+    CylCoord atS; atS.lon = 0.0; atS.lat = -core::kHalfPi; atS.z = 0.0;
+    CHECK(t.locateFace(atN).has_value());
+    CHECK(t.locateFace(atS).has_value());
 }
 
 TEST_CASE("SyntheticTIN: seam connectivity and wrap-aware edge length") {
@@ -613,9 +641,12 @@ TEST_CASE("FlowGraph: tilted surface to ocean routes everything (B1/B2/B4/B5)") 
     const auto rg = buildFlowGraph(tin, 0.0f);
     REQUIRE(rg.ok());
     FlowGraph g = rg.value();
-    CHECK(g.nodes.size() == 72u);
-    CHECK(countOcean(g) == 36u);  // rows 3..5 (lat > 0)
-    CHECK(g.edges.size() == 36u); // rows 0..2 route downhill
+    CHECK(g.nodes.size() == 74u);
+    // rows 3..5 (lat > 0) = 36 Ocean + north pole (h=-pi/2 < 0); south pole
+    // is high land and routes to the bottom ring [W24/F9].
+    CHECK(countOcean(g) == 37u);
+    // rows 0..2 route downhill (36) + south pole out-edge (1) = 37.
+    CHECK(g.edges.size() == 37u);
     CHECK(g.allNonOceanRouted());
     CHECK(g.allReachOcean());
     CHECK(g.oceanHasNoOutgoing());
@@ -633,8 +664,8 @@ TEST_CASE("FlowGraph: tilted surface to ocean routes everything (B1/B2/B4/B5)") 
         CHECK(e.kind == FlowEdgeKind::Surface);
         CHECK(e.connect_id == 0u);
         CHECK_FALSE(e.breached);
-        CHECK(e.from < 72u);
-        CHECK(e.to < 72u);
+        CHECK(e.from < 74u);
+        CHECK(e.to < 74u);
     }
     // No breaching was needed: flow-next equals Tin steepestDescent.
     for (const FlowEdge& e : g.edges) {
@@ -654,7 +685,7 @@ TEST_CASE("FlowGraph: tilted surface to ocean routes everything (B1/B2/B4/B5)") 
 
     FlowGraph g2 = rg.value();
     g2.accumulate();
-    CHECK(oceanAccumulationSum(g2) == doctest::Approx(72.0).epsilon(1e-3));
+    CHECK(oceanAccumulationSum(g2) == doctest::Approx(74.0).epsilon(1e-3));
     // Idempotent: repeat accumulate yields the same field.
     std::vector<float> first;
     for (const FlowNode& n : g2.nodes) first.push_back(n.accumulation);
@@ -662,7 +693,7 @@ TEST_CASE("FlowGraph: tilted surface to ocean routes everything (B1/B2/B4/B5)") 
     for (std::size_t i = 0; i < first.size(); ++i) {
         CHECK(g2.nodes[i].accumulation == doctest::Approx(first[i]).epsilon(1e-6));
     }
-    CHECK(oceanAccumulationSum(g2) == doctest::Approx(72.0).epsilon(1e-3));
+    CHECK(oceanAccumulationSum(g2) == doctest::Approx(74.0).epsilon(1e-3));
 }
 
 TEST_CASE("FlowGraph: depression bowl is breached without relief change (B2/B4)") {

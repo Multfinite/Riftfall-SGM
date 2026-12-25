@@ -1166,7 +1166,7 @@ TEST_CASE("FlowConnect: breaching with CONNECTS on double bowl (Ponor not breach
     REQUIRE(rt.ok());
     Tin tin = rt.value();
     const std::size_t n = tin.vertices.size();
-    REQUIRE(n == 96u);
+    REQUIRE(n == 98u);  // 8x12 grid + 2 polar cap vertices [W24/F9]
 
     std::vector<float> elevationsBefore;
     for (const TinVertex& v : tin.vertices) elevationsBefore.push_back(v.baseElevation);
@@ -1673,7 +1673,7 @@ TEST_CASE("FlowConnect: synthetic bowl TIN with CONNECTS (Ponor -> Spring, B1-B5
     REQUIRE(rt.ok());
     const Tin& tin = rt.value();
     const std::size_t n = tin.vertices.size();
-    REQUIRE(n == 96u);
+    REQUIRE(n == 98u);  // 8x12 grid + 2 polar cap vertices [W24/F9]
 
     const auto r8 = tin_ns::buildFlowGraph(tin, 0.0f);
     REQUIRE(r8.ok());

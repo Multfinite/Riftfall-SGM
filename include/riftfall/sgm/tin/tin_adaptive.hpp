@@ -86,6 +86,7 @@
 #include "riftfall/sgm/core/cyl_coord.hpp"
 #include "riftfall/sgm/core/result.hpp"
 #include "riftfall/sgm/tin/tin.hpp"
+#include "riftfall/sgm/tin/tin_synthetic.hpp"  // appendPolarCaps [W24/F9]
 
 namespace riftfall::sgm::tin {
 
@@ -273,10 +274,21 @@ inline core::Result<Tin> buildAdaptiveTin(const AdaptiveTinParams& params,
     }
 
     std::vector<TinFace> outFaces;
-    outFaces.reserve(faces.size());
+    outFaces.reserve(faces.size() + 2ULL * lonBands);
     for (const WorkFace& f : faces) {
         outFaces.push_back(TinFace{f.a, f.b, f.c});
     }
+
+    // [W24/F9] Polar caps close the open lat bands so locateFace covers the
+    // whole cylinder up to +-pi/2. Cap fans are NOT centroid-refined (they are
+    // appended after refinement); shared ring edges are unchanged, so the
+    // mesh stays conforming. Pole heights use the same injected height field.
+    if (auto capRes = appendPolarCaps(vertices, outFaces, latBands, lonBands,
+                                      heightFn);
+        !capRes.ok()) {
+        return Res::failure(capRes.error());
+    }
+
     return Tin::build(std::move(vertices), std::move(outFaces));
 }
 

@@ -28,8 +28,13 @@
 //    Both triangles are CCW in (lon, lat). Alternating by row removes a global
 //    diagonal bias and keeps every interior vertex at degree 6.
 //
-// 4. Counts: V = latBands * lonBands, F = 2 * (latBands - 1) * lonBands,
-//    E = 3*V - 2*lonBands (V - E + F = 0, open cylinder Euler characteristic).
+// 4. Polar caps [W24/F9]: two pole vertices (lon=0, lat=+-pi/2) plus fan
+//    triangles to the top/bottom ring close the open lat bands, so the mesh
+//    covers the whole cylinder up to the poles (locateFace never returns
+//    nullopt near a pole). Counts: V = latBands*lonBands + 2,
+//    F = 2*(latBands-1)*lonBands + 2*lonBands = 2*latBands*lonBands,
+//    E = 3*latBands*lonBands = 3*V - 6 (closed cylinder/sphere-like Euler
+//    V - E + F = 2). Cap seam fan across lon 0/2pi is an ordinary wrap face.
 //
 // 5. A non-finite heightFn result surfaces as Tin::build validation failure.
 
@@ -43,6 +48,77 @@
 #include "riftfall/sgm/tin/tin.hpp"
 
 namespace riftfall::sgm::tin {
+
+// Append north/south pole vertices and fan triangles closing the open
+// lat bands of a row-major cylindrical grid (latBands rows x lonBands
+// columns, vertex id = j*lonBands+i). Vertices/faces are appended; pole
+// ids are the current vertices.size() and vertices.size()+1 (Tin::build
+// reassigns sequential ids anyway). Shared by the synthetic builder and
+// the adaptive base mesh so both cover the full cylinder [W24/F9].
+// North fan order (poleN, ring[i], ring[i+1]) and south fan order
+// (poleS, ring[i+1], ring[i]) are CCW/outward-positive in unwrapped
+// (lon,lat); the seam last->first edge is an ordinary wrapped face.
+template <typename HeightFn>
+core::Result<void> appendPolarCaps(std::vector<TinVertex>& vertices,
+                                   std::vector<TinFace>& faces,
+                                   std::uint32_t latBands,
+                                   std::uint32_t lonBands,
+                                   HeightFn&& heightFn) {
+    if (latBands < 1 || lonBands < 3) {
+        return core::Result<void>::failure("appendPolarCaps: bad grid dimensions");
+    }
+    const double dLat = core::kPi / static_cast<double>(latBands);
+    const double topLat = -core::kHalfPi +
+                          (static_cast<double>(latBands - 1) + 0.5) * dLat;
+    const double bottomLat = -core::kHalfPi + 0.5 * dLat;
+    const std::uint32_t topRow = (latBands - 1u) * lonBands;
+    const std::uint32_t bottomRow = 0u;
+
+    const std::size_t poleNIdx = vertices.size();
+    const std::size_t poleSIdx = poleNIdx + 1;
+
+    auto makePole = [&](double lat, std::size_t idx) -> core::Result<void> {
+        core::CylCoord p;
+        p.lon = 0.0;
+        p.lat = lat;
+        p.z = 0.0;
+        const double h = static_cast<double>(heightFn(p));
+        if (!std::isfinite(h)) {
+            return core::Result<void>::failure(
+                "appendPolarCaps: non-finite height at pole lat " +
+                std::to_string(lat));
+        }
+        const float hf = static_cast<float>(h);
+        if (!std::isfinite(hf)) {
+            return core::Result<void>::failure(
+                "appendPolarCaps: height out of float range at pole lat " +
+                std::to_string(lat));
+        }
+        TinVertex v;
+        v.id = static_cast<std::uint32_t>(idx);
+        v.pos = p;
+        v.baseElevation = hf;
+        v.kind = core::NodeKind::Regular;
+        vertices.push_back(v);
+        return core::Result<void>::success();
+    };
+
+    if (auto r = makePole(core::kHalfPi, poleNIdx); !r.ok()) return r;
+    if (auto r = makePole(-core::kHalfPi, poleSIdx); !r.ok()) return r;
+
+    const auto poleN = static_cast<std::uint32_t>(poleNIdx);
+    const auto poleS = static_cast<std::uint32_t>(poleSIdx);
+    for (std::uint32_t i = 0; i < lonBands; ++i) {
+        const std::uint32_t iNext = (i + 1) % lonBands;
+        // North cap: outward CCW (pole, top[i], top[i+1]).
+        faces.push_back(TinFace{poleN, topRow + i, topRow + iNext});
+        // South cap: outward CCW (pole, bottom[i+1], bottom[i]).
+        faces.push_back(TinFace{poleS, bottomRow + iNext, bottomRow + i});
+    }
+    (void)topLat;
+    (void)bottomLat;
+    return core::Result<void>::success();
+}
 
 // Build a regular cylindrical TIN sampled from heightFn(CylCoord) -> double.
 template <typename HeightFn>
@@ -65,7 +141,7 @@ core::Result<Tin> buildSyntheticCylinderTin(std::uint32_t latBands,
     const double dLat = core::kPi / static_cast<double>(latBands);
 
     std::vector<TinVertex> vertices;
-    vertices.reserve(static_cast<std::size_t>(total));
+    vertices.reserve(static_cast<std::size_t>(total) + 2u);
     for (std::uint32_t j = 0; j < latBands; ++j) {
         const double lat = -core::kHalfPi + (static_cast<double>(j) + 0.5) * dLat;
         for (std::uint32_t i = 0; i < lonBands; ++i) {
@@ -86,7 +162,8 @@ core::Result<Tin> buildSyntheticCylinderTin(std::uint32_t latBands,
     std::vector<TinFace> faces;
     const std::uint64_t faceCount =
         2ULL * (static_cast<std::uint64_t>(latBands) - 1ULL) *
-        static_cast<std::uint64_t>(lonBands);
+            static_cast<std::uint64_t>(lonBands) +
+        2ULL * static_cast<std::uint64_t>(lonBands);  // polar cap fans
     faces.reserve(static_cast<std::size_t>(faceCount));
     for (std::uint32_t j = 0; j + 1 < latBands; ++j) {
         for (std::uint32_t i = 0; i < lonBands; ++i) {
@@ -103,6 +180,12 @@ core::Result<Tin> buildSyntheticCylinderTin(std::uint32_t latBands,
                 faces.push_back(TinFace{v01, v11, v10});
             }
         }
+    }
+
+    if (auto capRes = appendPolarCaps(vertices, faces, latBands, lonBands,
+                                      heightFn);
+        !capRes.ok()) {
+        return core::Result<Tin>::failure(capRes.error());
     }
 
     return Tin::build(std::move(vertices), std::move(faces));

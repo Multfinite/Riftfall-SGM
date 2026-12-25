@@ -63,8 +63,8 @@ namespace {
 
 constexpr std::uint32_t kLatBands = 8;
 constexpr std::uint32_t kLonBands = 12;
-constexpr std::uint32_t kVertexCount = kLatBands * kLonBands;          // 96
-constexpr std::uint32_t kFaceCount = 2u * (kLatBands - 1u) * kLonBands;  // 168
+constexpr std::uint32_t kVertexCount = kLatBands * kLonBands + 2;      // 96 side + 2 polar caps [W24/F9]
+constexpr std::uint32_t kFaceCount = 2u * kLatBands * kLonBands;  // 168 side + 24 polar cap fans [W24/F9]
 constexpr std::uint64_t kGenSeed = 424242ULL;
 constexpr double kCurlFreq = 1.0;
 constexpr double kCurlAmp = 0.05;

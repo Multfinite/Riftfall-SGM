@@ -54,8 +54,8 @@ namespace {
 
 constexpr std::uint32_t kLatBands = 8;
 constexpr std::uint32_t kLonBands = 12;
-constexpr std::uint32_t kVertexCount = kLatBands * kLonBands;  // 96
-constexpr std::uint32_t kFaceCount = 2u * (kLatBands - 1u) * kLonBands;  // 168
+constexpr std::uint32_t kVertexCount = kLatBands * kLonBands + 2;  // 96 side + 2 polar caps [W24/F9]
+constexpr std::uint32_t kFaceCount = 2u * kLatBands * kLonBands;  // 168 side + 24 polar cap fans [W24/F9]
 constexpr float kSeaLevel = -0.35f;
 constexpr std::uint32_t kSubFrom = 75;     // row 6, high elevation
 constexpr std::uint32_t kSubTo = 24;       // row 2, low but not Ocean
@@ -343,7 +343,7 @@ TEST_CASE("bake full: all TIN_VERTEX and TIN_FACE records, tin_storage == Full")
 // B7 density (strict < 10%)
 // ---------------------------------------------------------------------------
 
-TEST_CASE("B7 strict: 9/96 nonzero deltas accepted, 10/96 rejected by bake") {
+TEST_CASE("B7 strict: 9/98 nonzero deltas accepted, 10/98 rejected by bake") {
     const Scene s = makeScene();
     AotBake in = makeBakeInput(s, TinStorage::Sparse);
 
@@ -364,7 +364,7 @@ TEST_CASE("B7 strict: 9/96 nonzero deltas accepted, 10/96 rejected by bake") {
     CHECK_FALSE(badRes.ok());
     CHECK(contains(badRes.error(), "B7"));
     CHECK(contains(badRes.error(), "10"));
-    CHECK(contains(badRes.error(), "96"));
+    CHECK(contains(badRes.error(), "98"));  // total TIN vertices incl. 2 cap poles [W24/F9]
 
     // Full mode has the same strict rule (no exemption).
     AotBake tenFull = ten;

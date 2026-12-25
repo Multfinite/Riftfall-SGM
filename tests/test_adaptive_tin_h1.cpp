@@ -313,7 +313,9 @@ bool faceIsCcw(const tin_ns::Tin& tin, const tin_ns::TinFace& f) {
     const CylCoord& b = tin.vertices[f.v1].pos;
     const CylCoord& c = tin.vertices[f.v2].pos;
     const double dB = tin_ns::detail::wrapDiffSigned(b.lon - a.lon);
-    const double dC = tin_ns::detail::wrapDiffSigned(c.lon - a.lon);
+    const double dBC = tin_ns::detail::wrapDiffSigned(c.lon - b.lon);
+    // [W24/F9] edge-consistent unwrap for pole fan antipodal longitudes.
+    const double dC = dB + dBC;
     const double area2 = dB * (c.lat - a.lat) - dC * (b.lat - a.lat);
     return area2 > 0.0;
 }
@@ -391,9 +393,10 @@ TEST_CASE("tin_adaptive: default params and base grid match synthetic builder") 
     const tin_ns::Tin& ad = adRes.value();
 
     CHECK(ad.vertices.size() == syn.vertices.size());
-    CHECK(ad.vertices.size() == 48);
+    // [W24/F9] 6x8 side grid 48 + 2 pole vertices; 80 side faces + 16 cap fans.
+    CHECK(ad.vertices.size() == 50);
     CHECK(ad.faces.size() == syn.faces.size());
-    CHECK(ad.faces.size() == 80);
+    CHECK(ad.faces.size() == 96);
     CHECK(ad.edgeCount() == syn.edgeCount());
 
     bool sameVerts = ad.vertices.size() == syn.vertices.size();
@@ -473,10 +476,10 @@ TEST_CASE("tin_adaptive: invalid params and callbacks fail") {
     }
     {
         tin_ns::AdaptiveTinParams p = ok;
-        p.maxVertices = 48;  // exactly the base count is valid, no room to split
+        p.maxVertices = 48;  // exactly the side base count is valid, no room to split
         auto r = tin_ns::buildAdaptiveTin(p, h);
         REQUIRE(r.ok());
-        CHECK(r.value().vertices.size() == 48);
+        CHECK(r.value().vertices.size() == 50);  // +2 mandatory pole vertices
     }
     {
         tin_ns::AdaptiveTinParams p = ok;
@@ -504,8 +507,8 @@ TEST_CASE("tin_adaptive: plane and constant heights produce zero refinement") {
         p.maxVertices = 0;
         auto r = tin_ns::buildAdaptiveTin(p, plane);
         REQUIRE(r.ok());
-        CHECK(r.value().vertices.size() == 48);
-        CHECK(r.value().faces.size() == 80);
+        CHECK(r.value().vertices.size() == 50);
+        CHECK(r.value().faces.size() == 96);
     }
     {
         auto plane = [](const CylCoord& p) { return 2.5 * p.lat + 1.25; };
@@ -516,8 +519,9 @@ TEST_CASE("tin_adaptive: plane and constant heights produce zero refinement") {
         p.maxDepth = 3;
         auto r = tin_ns::buildAdaptiveTin(p, plane);
         REQUIRE(r.ok());
-        CHECK(r.value().vertices.size() == 96);
-        CHECK(r.value().faces.size() == 168);
+        // [W24/F9] 8x12: 96 side + 2 poles; 168 side faces + 24 cap fans.
+        CHECK(r.value().vertices.size() == 98);
+        CHECK(r.value().faces.size() == 192);
     }
     {
         auto constant = [](const CylCoord&) { return 3.25; };
@@ -528,8 +532,8 @@ TEST_CASE("tin_adaptive: plane and constant heights produce zero refinement") {
         p.maxDepth = 5;
         auto r = tin_ns::buildAdaptiveTin(p, constant);
         REQUIRE(r.ok());
-        CHECK(r.value().vertices.size() == 48);
-        CHECK(r.value().faces.size() == 80);
+        CHECK(r.value().vertices.size() == 50);
+        CHECK(r.value().faces.size() == 96);
     }
 }
 
@@ -550,14 +554,16 @@ TEST_CASE("tin_adaptive: bump refinement concentrates vertices near curvature") 
     REQUIRE(r.ok());
     const tin_ns::Tin& t = r.value();
 
+    // [W24/F9] side base 48/80; caps add 2 pole vertices and 16 fan faces;
+    // only side faces split: S = V - 50, F = 96 + 2S.
     const std::size_t baseV = 48;
-    const std::size_t baseF = 80;
     CHECK(t.vertices.size() > baseV);
-    CHECK(t.faces.size() == baseF + 2 * (t.vertices.size() - baseV));
+    CHECK(t.faces.size() == 96 + 2 * (t.vertices.size() - 50));
 
     std::size_t nearAdaptive = 0;
     std::size_t farAdaptive = 0;
     for (const auto& v : t.vertices) {
+        if (std::abs(v.pos.lat) >= kHalfPi - 1e-6) continue;  // cap poles
         const double d = v.pos.distanceTo(center);
         if (d <= 0.7) ++nearAdaptive;
         if (d > 1.5) ++farAdaptive;
@@ -638,7 +644,7 @@ TEST_CASE("tin_adaptive: threshold sensitivity is monotone") {
     p.curvatureThreshold = 1.0e6;
     auto rHuge = tin_ns::buildAdaptiveTin(p, bump);
     REQUIRE(rHuge.ok());
-    CHECK(rHuge.value().vertices.size() == 48);
+    CHECK(rHuge.value().vertices.size() == 50);  // no side splits + 2 poles
 
     p.curvatureThreshold = 0.1;
     auto rHigh = tin_ns::buildAdaptiveTin(p, bump);
@@ -676,17 +682,17 @@ TEST_CASE("tin_adaptive: maxVertices cap is hard") {
     const std::size_t uncapped = rUncapped.value().vertices.size();
     CHECK(uncapped > 300);
 
-    p.maxVertices = 98;  // base 48 + 50
+    p.maxVertices = 98;  // side cap: base 48 + 50 splits; poles appended after
     auto r1 = tin_ns::buildAdaptiveTin(p, bump);
     REQUIRE(r1.ok());
-    CHECK(r1.value().vertices.size() == 98);
-    CHECK(r1.value().faces.size() == 80 + 2 * (98 - 48));
+    CHECK(r1.value().vertices.size() == 100);  // 98 side + 2 mandatory poles
+    CHECK(r1.value().faces.size() == 96 + 2 * (100 - 50));
 
     p.maxVertices = 200;
     auto r2 = tin_ns::buildAdaptiveTin(p, bump);
     REQUIRE(r2.ok());
-    CHECK(r2.value().vertices.size() == 200);
-    CHECK(r2.value().faces.size() == 80 + 2 * (200 - 48));
+    CHECK(r2.value().vertices.size() == 202);  // 200 side + 2 poles
+    CHECK(r2.value().faces.size() == 96 + 2 * (202 - 50));
 
     p.maxVertices = 10000;
     auto r3 = tin_ns::buildAdaptiveTin(p, bump);
@@ -707,8 +713,9 @@ TEST_CASE("tin_adaptive: maxDepth bounds the number of splits") {
     p.curvatureThreshold = 0.01;
     p.maxVertices = 0;
 
-    const std::size_t baseV = 48;
-    const std::size_t baseF = 80;
+    // [W24/F9] side base 48/80; caps add 2 vertices / 16 faces and never split.
+    const std::size_t baseV = 50;
+    const std::size_t baseF = 96;
 
     p.maxDepth = 0;
     auto r0 = tin_ns::buildAdaptiveTin(p, bump);
@@ -719,16 +726,17 @@ TEST_CASE("tin_adaptive: maxDepth bounds the number of splits") {
     p.maxDepth = 1;
     auto r1 = tin_ns::buildAdaptiveTin(p, bump);
     REQUIRE(r1.ok());
-    // Each base face can split at most once => at most baseF new vertices.
+    // Each side base face can split at most once => at most 80 new vertices;
+    // caps/poles are not refined.
     CHECK(r1.value().vertices.size() > baseV);
-    CHECK(r1.value().vertices.size() <= baseV + baseF);
+    CHECK(r1.value().vertices.size() <= baseV + 80);
 
     p.maxDepth = 2;
     auto r2 = tin_ns::buildAdaptiveTin(p, bump);
     REQUIRE(r2.ok());
-    // Depth 0 faces contribute <= baseF; depth 1 faces <= 3*baseF splits.
+    // Depth 0 faces contribute <= 80; depth 1 faces <= 3*80 splits.
     CHECK(r2.value().vertices.size() >= r1.value().vertices.size());
-    CHECK(r2.value().vertices.size() <= baseV + baseF + 3 * baseF);
+    CHECK(r2.value().vertices.size() <= baseV + 80 + 3 * 80);
 
     p.maxDepth = 4;
     auto r4 = tin_ns::buildAdaptiveTin(p, bump);
@@ -852,7 +860,7 @@ TEST_CASE("tin_adaptive: result is a valid TIN (B5, CCW, adjacency, locateFace)"
         vertsOk = vertsOk && v.id == static_cast<std::uint32_t>(i) &&
                   std::isfinite(v.pos.lon) && std::isfinite(v.pos.lat) &&
                   std::isfinite(v.baseElevation) && v.pos.lon >= 0.0 &&
-                  v.pos.lon < kTwoPi && v.pos.lat > -kHalfPi && v.pos.lat < kHalfPi;
+                  v.pos.lon < kTwoPi && v.pos.lat >= -kHalfPi && v.pos.lat <= kHalfPi;
     }
     CHECK(vertsOk);
     CHECK(t.vertices.size() > 48);
@@ -867,10 +875,11 @@ TEST_CASE("tin_adaptive: result is a valid TIN (B5, CCW, adjacency, locateFace)"
     }
     CHECK(facesInRange);
     CHECK(ccwOk);
-    CHECK(t.faces.size() == 80 + 2 * (t.vertices.size() - 48));
+    // [W24/F9] side 80 + 2S, caps 16, poles +2: F = 96 + 2*(V-50).
+    CHECK(t.faces.size() == 96 + 2 * (t.vertices.size() - 50));
 
-    // Open-cylinder Euler characteristic: V - E + F = 0.
-    CHECK(t.edgeCount() == t.vertices.size() + t.faces.size());
+    // Closed capped cylinder/sphere-like Euler: V - E + F = 2 -> E = V + F - 2.
+    CHECK(t.edgeCount() == t.vertices.size() + t.faces.size() - 2);
 
     bool adjSymmetric = true;
     for (const auto& e : t.edges()) {
@@ -892,6 +901,15 @@ TEST_CASE("tin_adaptive: result is a valid TIN (B5, CCW, adjacency, locateFace)"
         const CylCoord& a = t.vertices[f.v0].pos;
         const CylCoord& b = t.vertices[f.v1].pos;
         const CylCoord& c = t.vertices[f.v2].pos;
+        // [W24/F9] pole fan triangles are longitude-degenerate; cap locate/
+        // interpolation is covered by dedicated polar-cap tests, so skip the
+        // generic planar-centroid containment/mean check for them.
+        const double kPoleEps = 1e-9;
+        if (std::abs(a.lat) >= kHalfPi - kPoleEps ||
+            std::abs(b.lat) >= kHalfPi - kPoleEps ||
+            std::abs(c.lat) >= kHalfPi - kPoleEps) {
+            continue;
+        }
         const double dlonB = tin_ns::detail::wrapDiffSigned(b.lon - a.lon);
         const double dlonC = tin_ns::detail::wrapDiffSigned(c.lon - a.lon);
         CylCoord m;
@@ -913,15 +931,20 @@ TEST_CASE("tin_adaptive: result is a valid TIN (B5, CCW, adjacency, locateFace)"
     CHECK(locateOk);
     CHECK(interpOk);
 
-    // The TIN covers the open lat band between base row centres only.
+    // [W24/F9] polar caps close the open bands: poles and the former gap
+    // between the top row and the pole are now covered (locate + interpolate).
     CylCoord pole;
     pole.lon = 1.0;
     pole.lat = kHalfPi;
-    CHECK(!t.locateFace(pole).has_value());
+    CHECK(t.locateFace(pole).has_value());
+    CHECK(std::isfinite(t.interpolateHeight(*t.locateFace(pole), pole)));
     CylCoord aboveBand;
     aboveBand.lon = 1.0;
     aboveBand.lat = kHalfPi - 1e-4;
-    CHECK(!t.locateFace(aboveBand).has_value());
+    CHECK(t.locateFace(aboveBand).has_value());
+    const auto capSample = t.sample(aboveBand);
+    CHECK(capSample.has_value());
+    CHECK(std::isfinite(*capSample));
     // A face centroid samples to the mean vertex height.
     const auto sample = t.sample(CylCoord{0.4, 0.1, 0.0});
     CHECK(sample.has_value());
@@ -1917,8 +1940,8 @@ TEST_CASE("H1 adaptive TIN: valid, denser near convergent ridges, elevations mat
 
     const std::uint32_t latBands = 8;
     const std::uint32_t lonBands = 12;
-    const std::size_t baseV = 96;
-    const std::size_t baseF = 168;
+    // [W24/F9] side 8x12 = 96/168; caps add 2 pole vertices and 24 fan faces.
+    const std::size_t baseV = 98;
 
     tin_ns::AdaptiveTinParams p;
     p.baseLatBands = latBands;
@@ -1933,9 +1956,11 @@ TEST_CASE("H1 adaptive TIN: valid, denser near convergent ridges, elevations mat
     const tin_ns::Tin& t = r.value();
 
     CHECK(t.vertices.size() > baseV);
-    CHECK(t.vertices.size() <= 3000);
-    CHECK(t.faces.size() == baseF + 2 * (t.vertices.size() - baseV));
-    CHECK(t.edgeCount() == t.vertices.size() + t.faces.size());
+    CHECK(t.vertices.size() <= 3002);  // refinement cap 3000 side + 2 poles
+    // side splits S = V - 98; side faces 168 + 2S; caps +24 => 192 + 2S.
+    CHECK(t.faces.size() == 192 + 2 * (t.vertices.size() - 98));
+    // Closed capped mesh Euler: E = V + F - 2.
+    CHECK(t.edgeCount() == t.vertices.size() + t.faces.size() - 2);
 
     // Vertex elevation equals evaluateBake(vertex.pos) (float) [G].
     bool elevOk = true;
@@ -1949,7 +1974,7 @@ TEST_CASE("H1 adaptive TIN: valid, denser near convergent ridges, elevations mat
     bool vertsOk = true;
     for (const auto& v : t.vertices) {
         vertsOk = vertsOk && v.pos.lon >= 0.0 && v.pos.lon < kTwoPi &&
-                  v.pos.lat > -kHalfPi && v.pos.lat < kHalfPi &&
+                  v.pos.lat >= -kHalfPi && v.pos.lat <= kHalfPi &&
                   std::isfinite(v.baseElevation);
     }
     CHECK(vertsOk);
@@ -1970,6 +1995,7 @@ TEST_CASE("H1 adaptive TIN: valid, denser near convergent ridges, elevations mat
     std::size_t nearAdaptive = 0;
     std::size_t farAdaptive = 0;
     for (const auto& v : t.vertices) {
+        if (std::abs(v.pos.lat) >= kHalfPi - 1e-6) continue;  // cap poles
         const double d = ctx.distanceToBoundary(v.pos, "convergent");
         if (d < 0.15) ++nearAdaptive;
         if (d > 1.0) ++farAdaptive;
@@ -1989,11 +2015,12 @@ TEST_CASE("H1 adaptive TIN: valid, denser near convergent ridges, elevations mat
     CHECK(farBase > 0);
     CHECK(nearAdaptive > nearBase);
     CHECK(nearAdaptive > 3 * nearBase);
-    const double totalV = static_cast<double>(t.vertices.size());
+    // Density ratios over side vertices only (exclude the two cap poles).
+    const double totalV = static_cast<double>(t.vertices.size() - 2);
     const double densNear = (static_cast<double>(nearAdaptive) / totalV) /
-                            (static_cast<double>(nearBase) / static_cast<double>(baseV));
+                            (static_cast<double>(nearBase) / static_cast<double>(96));
     const double densFar = (static_cast<double>(farAdaptive) / totalV) /
-                           (static_cast<double>(farBase) / static_cast<double>(baseV));
+                           (static_cast<double>(farBase) / static_cast<double>(96));
     CHECK(densNear > 1.3);          // enriched near convergent ridges
     CHECK(densFar < 0.9);           // depleted away from ridges
     CHECK(densNear > 2.0 * densFar);

@@ -1115,8 +1115,8 @@ TEST_CASE("stream_power: tilt W8 one iteration matches manual formula, ocean unc
             CHECK(s.flow.nodes[i].elevation <= initialElev[i]);
         }
     }
-    CHECK(nonOcean == 12u);
-    CHECK(s.flow.nodes.size() == 24u);
+    CHECK(nonOcean == 13u);  // 12 land grid + high south pole [W24/F9]
+    CHECK(s.flow.nodes.size() == 26u);  // 4x6 grid + 2 poles [W24/F9]
     bool anyStrictDrop = false;
     for (std::size_t i = 0; i < s.flow.nodes.size(); ++i) {
         if (s.flow.nodes[i].elevation < initialElev[i]) anyStrictDrop = true;

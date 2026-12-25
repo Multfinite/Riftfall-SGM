@@ -198,14 +198,31 @@ public:
             // Full face longitude span after unwrapping around vertex a.
             // Pairwise shortest arcs alone miss faces that loop around the
             // cylinder (e.g. lon {0, 2.5, -2.5}, all pairs < pi, span 5 rad).
+            // [W24/F9] Pole fan triangles legitimately contain a vertex whose
+            // longitude is degenerate (all longitudes meet at +-pi/2): a ring
+            // vertex can be antipodal to the pole's arbitrary lon=0, and the
+            // flat unwrap span is not an ambiguity. Skip the antipodal/span
+            // rejection for faces touching a pole; seam-wrap and area checks
+            // still apply, and Fix-R5 loop faces without poles stay rejected.
+            const bool hasPoleVertex =
+                std::abs(a.lat) >= core::kHalfPi - 1e-9 ||
+                std::abs(b.lat) >= core::kHalfPi - 1e-9 ||
+                std::abs(c.lat) >= core::kHalfPi - 1e-9;
             const double minDlon = std::min(0.0, std::min(dlonB, dlonC));
             const double maxDlon = std::max(0.0, std::max(dlonB, dlonC));
-            if (std::abs(dlonB) >= kPiTol || std::abs(dlonC) >= kPiTol ||
-                std::abs(dlonBC) >= kPiTol || (maxDlon - minDlon) >= kPiTol) {
+            if (!hasPoleVertex &&
+                (std::abs(dlonB) >= kPiTol || std::abs(dlonC) >= kPiTol ||
+                 std::abs(dlonBC) >= kPiTol || (maxDlon - minDlon) >= kPiTol)) {
                 return core::Result<Tin>::failure("tin.build: face " + std::to_string(fi) +
                                                   " spans >= pi longitude (ambiguous on cylinder)");
             }
-            const double area2 = dlonB * (c.lat - a.lat) - dlonC * (b.lat - a.lat);
+            // [W24/F9] For pole fan triangles the pole longitude is
+            // degenerate: ring vertices antipodal to lon=0 wrap independently
+            // and the flat cross product can flip sign. Use edge-consistent
+            // unwrap c' = b' + wrap(c-b) for the area sign on cap faces.
+            const double dlonCConsistent = hasPoleVertex ? (dlonB + dlonBC) : dlonC;
+            const double area2 = dlonB * (c.lat - a.lat) -
+                                 dlonCConsistent * (b.lat - a.lat);
             if (!std::isfinite(area2) || std::abs(area2) <= 1e-14) {
                 return core::Result<Tin>::failure("tin.build: face " + std::to_string(fi) +
                                                   " is degenerate (area ~ 0)");
@@ -303,7 +320,10 @@ public:
                 return static_cast<std::uint32_t>(fi);
             }
         }
-        return std::nullopt;
+        // [W24/F9] Polar cap fallback: longitude degenerates at the pole, so
+        // planar barycentric containment fails for fan triangles; locate by
+        // angular sector + radial fraction of the cap cone.
+        return locateCapFace(p);
     }
 
     // Barycentric linear interpolation; out-of-face points are clamped (see [G] 7).
@@ -313,6 +333,9 @@ public:
             return std::numeric_limits<float>::quiet_NaN();
         }
         const TinFace& f = faces[face];
+        if (capPoleIndex(f) >= 0) {
+            return interpolateCapHeight(face, p);
+        }
         double w0 = 0.0;
         double w1 = 0.0;
         double w2 = 0.0;
@@ -345,6 +368,98 @@ public:
     }
 
 private:
+    bool vertexIsPole(std::uint32_t id) const noexcept {
+        return id < vertices.size() &&
+               std::abs(vertices[id].pos.lat) >= core::kHalfPi - 1e-9;
+    }
+
+    int capPoleIndex(const TinFace& f) const noexcept {
+        const std::uint32_t ids[3] = {f.v0, f.v1, f.v2};
+        for (int k = 0; k < 3; ++k) {
+            if (vertexIsPole(ids[k])) return k;
+        }
+        return -1;
+    }
+
+    // [W24/F9] Locate a query point in a polar fan by radial range and
+    // wrapped angular sector. At the exact pole any fan of that hemisphere.
+    std::optional<std::uint32_t> locateCapFace(const core::CylCoord& p) const noexcept {
+        constexpr double kEps = 1e-9;
+        for (std::size_t fi = 0; fi < faces.size(); ++fi) {
+            const TinFace& f = faces[fi];
+            const int pk = capPoleIndex(f);
+            if (pk < 0) continue;
+            const std::uint32_t ids[3] = {f.v0, f.v1, f.v2};
+            const std::uint32_t poleId = ids[pk];
+            std::uint32_t r0 = ids[(pk + 1) % 3];
+            std::uint32_t r1 = ids[(pk + 2) % 3];
+            const double poleLat = vertices[poleId].pos.lat;
+            const double ringLat = vertices[r0].pos.lat;
+            const bool north = poleLat > 0.0;
+            if (north) {
+                if (p.lat < ringLat - kEps || p.lat > core::kHalfPi + kEps) continue;
+            } else {
+                if (p.lat > ringLat + kEps || p.lat < -core::kHalfPi - kEps) continue;
+            }
+            if (std::abs(std::abs(p.lat) - core::kHalfPi) <= 1e-7) {
+                return static_cast<std::uint32_t>(fi);  // exact pole
+            }
+            double dlon = detail::wrapDiffSigned(vertices[r1].pos.lon -
+                                                 vertices[r0].pos.lon);
+            if (dlon < 0.0) {
+                std::swap(r0, r1);
+                dlon = -dlon;
+            }
+            if (!(dlon > 1e-12)) continue;
+            const double x = detail::wrapDiffSigned(p.lon - vertices[r0].pos.lon);
+            if (x >= -kEps && x <= dlon + kEps) {
+                return static_cast<std::uint32_t>(fi);
+            }
+        }
+        return std::nullopt;
+    }
+
+    // [W24/F9] Radial fan interpolation: t from ring edge (0) to pole (1),
+    // angular f along the ring edge; convex weights pole/ring endpoints.
+    float interpolateCapHeight(std::uint32_t face, const core::CylCoord& p) const noexcept {
+        if (face >= faces.size()) return std::numeric_limits<float>::quiet_NaN();
+        const TinFace& f = faces[face];
+        const int pk = capPoleIndex(f);
+        if (pk < 0) return std::numeric_limits<float>::quiet_NaN();
+        const std::uint32_t ids[3] = {f.v0, f.v1, f.v2};
+        const std::uint32_t poleId = ids[pk];
+        std::uint32_t r0 = ids[(pk + 1) % 3];
+        std::uint32_t r1 = ids[(pk + 2) % 3];
+        const double poleLat = vertices[poleId].pos.lat;
+        const double ringLat = vertices[r0].pos.lat;
+        const bool north = poleLat > 0.0;
+        double dlon = detail::wrapDiffSigned(vertices[r1].pos.lon -
+                                             vertices[r0].pos.lon);
+        if (dlon < 0.0) {
+            std::swap(r0, r1);
+            dlon = -dlon;
+        }
+        if (!(dlon > 1e-12)) return std::numeric_limits<float>::quiet_NaN();
+        double t;
+        if (north) {
+            t = (p.lat - ringLat) / (poleLat - ringLat);
+        } else {
+            t = (ringLat - p.lat) / (ringLat - poleLat);
+        }
+        t = std::max(0.0, std::min(1.0, t));
+        const double x = detail::wrapDiffSigned(p.lon - vertices[r0].pos.lon);
+        double frac = x / dlon;
+        frac = std::max(0.0, std::min(1.0, frac));
+        const double wPole = t;
+        const double w0 = (1.0 - t) * (1.0 - frac);
+        const double w1 = (1.0 - t) * frac;
+        const double h = wPole * static_cast<double>(vertices[poleId].baseElevation) +
+                         w0 * static_cast<double>(vertices[r0].baseElevation) +
+                         w1 * static_cast<double>(vertices[r1].baseElevation);
+        return std::isfinite(h) ? static_cast<float>(h)
+                                : std::numeric_limits<float>::quiet_NaN();
+    }
+
     std::vector<std::vector<std::uint32_t>> neighbors_;
     std::vector<TinEdge> edges_;
 };
