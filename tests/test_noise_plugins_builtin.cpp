@@ -12,6 +12,7 @@
 #include "riftfall/sgm/noise/plugins/simplex.hpp"
 #include "riftfall/sgm/noise/plugins/value.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -905,4 +906,649 @@ TEST_CASE("perlin evaluate: seam-periodic across lon 0/2pi and continuous (W19 F
 
 TEST_CASE("ridged_simplex evaluate: seam-periodic across lon 0/2pi and continuous (W19 F1)") {
     checkSeamPeriodic("ridged_simplex", RidgedSimplexParams{}, 0.0f, 1.0f, true);
+}
+
+// ===========================================================================
+// W20: production Gabor (sparse impulse convolution) + production Simplex
+// (canonical 2D/3D simplex FBM). All criteria below are [G] and documented in
+// the headers include/riftfall/sgm/noise/plugins/{gabor,simplex}.hpp.
+// ===========================================================================
+
+namespace {
+
+constexpr double kTwoPiTest = 2.0 * 3.14159265358979323846;
+
+// Orientation provider that records the requested source string and can
+// return NaN (unavailable orientation).
+class ProbeOrientation : public OrientationProvider {
+public:
+    double theta = 0.0;
+    mutable std::string seenSource;
+    double orientationAt(const CylCoord&, std::string_view source) const override {
+        seenSource.assign(source.begin(), source.end());
+        return theta;
+    }
+};
+
+struct GaborGridStats {
+    int total = 0;
+    int nonFinite = 0;
+    int pos = 0;
+    int neg = 0;
+    int zeros = 0;
+    int extrema = 0;
+    int signChangesLon = 0;
+    double mean = 0.0;
+    double variance = 0.0;
+    double minValue = 1.0e9;
+    double maxValue = -1.0e9;
+};
+
+// Evaluate gabor on a lon x lat grid (lon in [0, 2pi), lat in [-1.4, 1.4])
+// and collect non-degeneracy / multi-impulse statistics.
+GaborGridStats gaborGridStats(const GaborParams& gp, std::uint64_t seed, double theta,
+                              int nx, int ny) {
+    GaborGridStats st;
+    const NoisePlugin* plugin = NoisePluginRegistry::instance().find("gabor");
+    if (plugin == nullptr) return st;
+    ProbeOrientation ori;
+    ori.theta = theta;
+    std::vector<double> values(static_cast<std::size_t>(nx) * static_cast<std::size_t>(ny),
+                               0.0);
+    for (int i = 0; i < nx; ++i) {
+        for (int j = 0; j < ny; ++j) {
+            const double lon =
+                kTwoPiTest * (static_cast<double>(i) + 0.5) / static_cast<double>(nx);
+            const double lat =
+                -1.4 + 2.8 * (static_cast<double>(j) + 0.5) / static_cast<double>(ny);
+            const double v = static_cast<double>(
+                plugin->evaluate(gp, CylCoord{lon, lat, 0.0}, seed, ori));
+            values[static_cast<std::size_t>(i) * static_cast<std::size_t>(ny) +
+                   static_cast<std::size_t>(j)] = v;
+            ++st.total;
+            if (!std::isfinite(v)) {
+                ++st.nonFinite;
+                continue;
+            }
+            st.mean += v;
+            st.minValue = std::min(st.minValue, v);
+            st.maxValue = std::max(st.maxValue, v);
+            if (v > 0.0) ++st.pos;
+            if (v < 0.0) ++st.neg;
+            if (v == 0.0) ++st.zeros;
+        }
+    }
+    if (st.total > 0) st.mean /= static_cast<double>(st.total);
+    for (double v : values) {
+        if (!std::isfinite(v)) continue;
+        const double d = v - st.mean;
+        st.variance += d * d;
+    }
+    if (st.total > 0) st.variance /= static_cast<double>(st.total);
+    auto at = [&](int i, int j) -> double {
+        const int ii = ((i % nx) + nx) % nx;
+        return values[static_cast<std::size_t>(ii) * static_cast<std::size_t>(ny) +
+                      static_cast<std::size_t>(j)];
+    };
+    for (int i = 0; i < nx; ++i) {
+        for (int j = 0; j < ny; ++j) {
+            const double v = at(i, j);
+            const double vl = at(i - 1, j);
+            const double vr = at(i + 1, j);
+            const double vd = (j > 0) ? at(i, j - 1) : v;
+            const double vu = (j + 1 < ny) ? at(i, j + 1) : v;
+            const bool isMax = v > vl && v > vr && v > vd && v > vu;
+            const bool isMin = v < vl && v < vr && v < vd && v < vu;
+            if (isMax || isMin) ++st.extrema;
+        }
+    }
+    for (int i = 0; i < nx; ++i) {
+        for (int j = 0; j < ny; ++j) {
+            const double v = at(i, j);
+            const double vr = at(i + 1, j);
+            if ((v > 0.0) != (vr > 0.0)) ++st.signChangesLon;
+        }
+    }
+    return st;
+}
+
+// Directional roughness ratio lat / lon of the gabor field on a full-lon
+// grid at low carrier frequency (so the envelope shape dominates).
+// anisotropy > 1 with theta = 0 stretches the kernel along the lon/u axis:
+// the field is smooth along lon and rough across lat -> ratio >> 1.
+// theta = pi/2 swaps the axes -> ratio << 1.
+double gaborRoughnessRatio(double aniso, double theta, double frequency,
+                           std::uint64_t seed) {
+    const NoisePlugin* plugin = NoisePluginRegistry::instance().find("gabor");
+    if (plugin == nullptr) return 0.0;
+    GaborParams gp;
+    gp.frequency = frequency;
+    gp.anisotropy = aniso;
+    gp.sigma = 0.5;
+    gp.phase = 0.0;
+    ProbeOrientation ori;
+    ori.theta = theta;
+    const int nl = 140;
+    const int nb = 70;
+    std::vector<double> v(static_cast<std::size_t>(nl) * static_cast<std::size_t>(nb),
+                          0.0);
+    for (int i = 0; i < nl; ++i) {
+        for (int j = 0; j < nb; ++j) {
+            const double lon =
+                kTwoPiTest * (static_cast<double>(i) + 0.5) / static_cast<double>(nl);
+            const double lat =
+                -1.5 + 3.0 * (static_cast<double>(j) + 0.5) / static_cast<double>(nb);
+            v[static_cast<std::size_t>(i) * static_cast<std::size_t>(nb) +
+              static_cast<std::size_t>(j)] = static_cast<double>(
+                plugin->evaluate(gp, CylCoord{lon, lat, 0.0}, seed, ori));
+        }
+    }
+    double diffLon = 0.0;
+    double diffLat = 0.0;
+    int count = 0;
+    for (int i = 0; i < nl; ++i) {
+        const int ip = (i + 1) % nl;
+        for (int j = 0; j + 1 < nb; ++j) {
+            const double here =
+                v[static_cast<std::size_t>(i) * static_cast<std::size_t>(nb) +
+                  static_cast<std::size_t>(j)];
+            const double nextLon =
+                v[static_cast<std::size_t>(ip) * static_cast<std::size_t>(nb) +
+                  static_cast<std::size_t>(j)];
+            const double nextLat =
+                v[static_cast<std::size_t>(i) * static_cast<std::size_t>(nb) +
+                  static_cast<std::size_t>(j + 1)];
+            const double dLon = nextLon - here;
+            const double dLat = nextLat - here;
+            diffLon += dLon * dLon;
+            diffLat += dLat * dLat;
+            ++count;
+        }
+    }
+    if (count <= 0 || !(diffLon > 0.0) || !std::isfinite(diffLat) ||
+        !std::isfinite(diffLon))
+        return 0.0;
+    return (diffLat / static_cast<double>(count)) /
+           (diffLon / static_cast<double>(count));
+}
+
+}  // namespace
+
+TEST_CASE("gabor: production sparse convolution - multiple impulses, extrema, non-degenerate (W20)") {
+    const auto* plugin = NoisePluginRegistry::instance().find("gabor");
+    REQUIRE(plugin != nullptr);
+    if (plugin == nullptr) return;
+    const std::uint64_t seed = 0x5EEDULL;
+
+    // Default params: frequency 2, anisotropy 1, sigma 0.5. The field is a sum
+    // of many sparse Gabor impulses, so the grid must show many local extrema
+    // and plenty of sign changes (not a single localized spot).
+    const GaborGridStats def = gaborGridStats(GaborParams{}, seed, 0.0, 96, 48);
+    CHECK(def.total == 96 * 48);
+    CHECK(def.nonFinite == 0);
+    CHECK(def.zeros == 0);
+    CHECK(def.variance > 0.05);
+    CHECK(def.minValue < -0.2);
+    CHECK(def.maxValue > 0.2);
+    CHECK(def.pos > 1000);
+    CHECK(def.neg > 1000);
+    CHECK(def.extrema >= 20);
+    CHECK(def.signChangesLon >= 50);
+
+    // §6.3 fold_gabor params (low carrier frequency 0.02, anisotropy 2.5):
+    // still many impulses (the lattice is independent of carrier frequency).
+    GaborParams fold;
+    fold.frequency = 0.02;
+    fold.anisotropy = 2.5;
+    fold.orientation.source = "connects_land";
+    const GaborGridStats fs = gaborGridStats(fold, seed, 0.0, 96, 48);
+    CHECK(fs.nonFinite == 0);
+    CHECK(fs.zeros == 0);
+    CHECK(fs.variance > 0.05);
+    CHECK(fs.pos > 500);
+    CHECK(fs.neg > 500);
+    CHECK(fs.extrema >= 8);
+    CHECK(fs.signChangesLon >= 20);
+}
+
+TEST_CASE("gabor: anisotropy elongation + orientation steering + NaN fallback (W20)") {
+    const auto* plugin = NoisePluginRegistry::instance().find("gabor");
+    REQUIRE(plugin != nullptr);
+    if (plugin == nullptr) return;
+    const std::uint64_t seed = 0x5EEDULL;
+    const double pi = 3.14159265358979323846;
+
+    // [G] elongation criterion: directional roughness ratio lat/lon at low
+    // carrier frequency (0.05).
+    const double rIso = gaborRoughnessRatio(1.0, 0.0, 0.05, seed);
+    const double rAniso = gaborRoughnessRatio(4.0, 0.0, 0.05, seed);
+    const double rRot = gaborRoughnessRatio(4.0, pi * 0.5, 0.05, seed);
+    const double rMid = gaborRoughnessRatio(4.0, 1.0, 0.05, seed);
+    CHECK(std::isfinite(rIso));
+    CHECK(std::isfinite(rAniso));
+    CHECK(std::isfinite(rRot));
+    CHECK(std::isfinite(rMid));
+    // Isotropic control: ratio near 1 (finite-sample realisation 0.3..2.5).
+    CHECK(rIso > 0.3);
+    CHECK(rIso < 2.5);
+    // anisotropy 4 at theta=0 -> elongated along u/lon: rough across lat.
+    CHECK(rAniso > 5.0);
+    CHECK(rAniso > 4.0 * rIso);
+    // rotate orientation by pi/2 -> elongation along lat: ratio << 1.
+    CHECK(rRot < 0.5);
+    CHECK(rRot * 10.0 < rAniso);
+    // orientation ~1 rad rotates the elongation (pattern and stretch change).
+    CHECK(rMid < 2.0);
+    CHECK(rMid < 0.5 * rAniso);
+
+    // Orientation provider: source string is passed through, angle 0 vs ~1 rad
+    // changes the value, NaN provider falls back to orientation.fallback.
+    GaborParams fold;
+    fold.frequency = 0.02;
+    fold.anisotropy = 2.5;
+    fold.orientation.source = "connects_land";
+    fold.orientation.fallback = 0.75;
+    const CylCoord p{0.4, 0.3, 0.0};
+
+    ProbeOrientation o0;
+    o0.theta = 0.0;
+    ProbeOrientation o1;
+    o1.theta = 1.0;
+    const float v0 = plugin->evaluate(fold, p, seed, o0);
+    const float v1 = plugin->evaluate(fold, p, seed, o1);
+    CHECK(o0.seenSource == "connects_land");
+    CHECK(o1.seenSource == "connects_land");
+    CHECK(std::isfinite(v0));
+    CHECK(std::isfinite(v1));
+    CHECK(std::fabs(static_cast<double>(v0) - static_cast<double>(v1)) > 1e-3);
+
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const double inf = std::numeric_limits<double>::infinity();
+    ProbeOrientation nanOri;
+    nanOri.theta = nan;
+    ProbeOrientation good;
+    good.theta = 0.75;
+    GaborParams fb;
+    fb.frequency = 2.0;
+    fb.anisotropy = 1.5;
+    fb.orientation.source = "connects_land";
+    fb.orientation.fallback = 0.75;
+    const float vNan = plugin->evaluate(fb, p, seed, nanOri);
+    const float vGood = plugin->evaluate(fb, p, seed, good);
+    CHECK(nanOri.seenSource == "connects_land");
+    CHECK(vNan == vGood);
+    CHECK(std::isfinite(vNan));
+    CHECK(vNan >= -1.0f);
+    CHECK(vNan <= 1.0f);
+
+    // A different configured fallback steers the unavailable-orientation value.
+    GaborParams fb2 = fb;
+    fb2.orientation.fallback = 1.2;
+    ProbeOrientation good2;
+    good2.theta = 1.2;
+    const float v2 = plugin->evaluate(fb2, p, seed, good2);
+    CHECK(v2 != vGood);
+    CHECK(plugin->evaluate(fb2, p, seed, nanOri) == v2);
+
+    // Invalid fallback (NaN) degrades to a deterministic layer-seed angle.
+    GaborParams badFb = fb;
+    badFb.orientation.fallback = nan;
+    const float degraded = plugin->evaluate(badFb, p, seed, nanOri);
+    CHECK(std::isfinite(degraded));
+    CHECK(degraded >= -1.0f);
+    CHECK(degraded <= 1.0f);
+    CHECK(degraded == plugin->evaluate(badFb, p, seed, nanOri));
+
+    // Non-finite lon/lat -> exactly 0.0f; auxiliary z is ignored (unchanged).
+    ProbeOrientation horizontal;
+    horizontal.theta = 0.0;
+    CHECK(plugin->evaluate(fb, CylCoord{nan, 0.0, 0.0}, seed, horizontal) == 0.0f);
+    CHECK(plugin->evaluate(fb, CylCoord{0.0, inf, 0.0}, seed, horizontal) == 0.0f);
+    CHECK(plugin->evaluate(fb, CylCoord{0.0, nan, 0.0}, seed, horizontal) == 0.0f);
+    const float z0 = plugin->evaluate(fb, CylCoord{0.4, 0.3, 0.0}, seed, horizontal);
+    const float z1 = plugin->evaluate(fb, CylCoord{0.4, 0.3, 2.5}, seed, horizontal);
+    CHECK(z0 == z1);
+
+    // Out-of-range kernel fields fall back to the documented defaults.
+    GaborParams bad = fb;
+    bad.frequency = nan;
+    bad.anisotropy = -1.0;
+    bad.sigma = nan;
+    bad.phase = nan;
+    GaborParams def;
+    const float vBad = plugin->evaluate(bad, CylCoord{0.4, 0.3, 0.0}, seed, good);
+    const float vDef = plugin->evaluate(def, CylCoord{0.4, 0.3, 0.0}, seed, good);
+    CHECK(vBad == vDef);
+}
+
+TEST_CASE("simplex: production simplex FBM - non-degenerate, continuity, params influence (W20)") {
+    const auto* plugin = NoisePluginRegistry::instance().find("simplex");
+    REQUIRE(plugin != nullptr);
+    if (plugin == nullptr) return;
+    const std::uint64_t seed = 0x5EEDULL;
+    FakeOrientation ori;
+    const SimplexParams sp;
+
+    // Grid distribution: significant variance, both signs, many distinct
+    // values (not constant, not a few plateau levels).
+    const int nl = 32;
+    const int nb = 16;
+    std::vector<float> vals;
+    vals.reserve(static_cast<std::size_t>(nl) * static_cast<std::size_t>(nb));
+    double mean = 0.0;
+    double minV = 1.0e9;
+    double maxV = -1.0e9;
+    int pos = 0;
+    int neg = 0;
+    int nonFinite = 0;
+    for (int i = 0; i < nl; ++i) {
+        for (int j = 0; j < nb; ++j) {
+            const double lon =
+                kTwoPiTest * (static_cast<double>(i) + 0.5) / static_cast<double>(nl);
+            const double lat =
+                -1.2 + 2.4 * (static_cast<double>(j) + 0.5) / static_cast<double>(nb);
+            const float v = plugin->evaluate(sp, CylCoord{lon, lat, 0.0}, seed, ori);
+            if (!std::isfinite(v)) {
+                ++nonFinite;
+                continue;
+            }
+            CHECK(v >= -1.0f);
+            CHECK(v <= 1.0f);
+            vals.push_back(v);
+            mean += static_cast<double>(v);
+            minV = std::min(minV, static_cast<double>(v));
+            maxV = std::max(maxV, static_cast<double>(v));
+            if (v > 0.0f) ++pos;
+            if (v < 0.0f) ++neg;
+        }
+    }
+    CHECK(nonFinite == 0);
+    REQUIRE(vals.size() == static_cast<std::size_t>(nl) * static_cast<std::size_t>(nb));
+    mean /= static_cast<double>(vals.size());
+    double var = 0.0;
+    for (float v : vals) {
+        const double d = static_cast<double>(v) - mean;
+        var += d * d;
+    }
+    var /= static_cast<double>(vals.size());
+    CHECK(var > 0.005);
+    CHECK(minV < -0.05);
+    CHECK(maxV > 0.05);
+    CHECK(pos > 100);
+    CHECK(neg > 100);
+    std::vector<float> sorted = vals;
+    std::sort(sorted.begin(), sorted.end());
+    const auto uniqueIt = std::unique(sorted.begin(), sorted.end());
+    CHECK(static_cast<std::size_t>(uniqueIt - sorted.begin()) > 450);
+
+    // Continuity: small steps (1e-4) produce only small value changes.
+    double maxStep = 0.0;
+    for (int i = 0; i < nl; ++i) {
+        for (int j = 0; j < nb; ++j) {
+            const double lon =
+                kTwoPiTest * (static_cast<double>(i) + 0.5) / static_cast<double>(nl);
+            const double lat =
+                -1.2 + 2.4 * (static_cast<double>(j) + 0.5) / static_cast<double>(nb);
+            const double a = static_cast<double>(
+                plugin->evaluate(sp, CylCoord{lon, lat, 0.0}, seed, ori));
+            const double b = static_cast<double>(
+                plugin->evaluate(sp, CylCoord{lon + 1e-4, lat, 0.0}, seed, ori));
+            const double c = static_cast<double>(
+                plugin->evaluate(sp, CylCoord{lon, lat + 1e-4, 0.0}, seed, ori));
+            maxStep = std::max(maxStep, std::max(std::fabs(a - b), std::fabs(a - c)));
+        }
+    }
+    CHECK(std::isfinite(maxStep));
+    CHECK(maxStep < 0.01);
+
+    // FBM parameters steer the field (octaves, lacunarity, gain, frequency).
+    const std::vector<CylCoord> pts = {
+        {0.37, -0.21, 0.0}, {0.81, 0.25, 0.11}, {1.4, -0.7, 0.3},
+        {2.2, 0.5, -0.2},   {4.1, -0.9, 0.7},   {5.7, 1.1, 0.2}};
+    auto meanAbsDiff = [&](const SimplexParams& a, const SimplexParams& b) -> double {
+        double acc = 0.0;
+        for (const auto& q : pts) {
+            const double va = static_cast<double>(plugin->evaluate(a, q, seed, ori));
+            const double vb = static_cast<double>(plugin->evaluate(b, q, seed, ori));
+            acc += std::fabs(va - vb);
+        }
+        return acc / static_cast<double>(pts.size());
+    };
+    SimplexParams o1 = sp;
+    o1.octaves = 1;
+    SimplexParams o5 = sp;
+    o5.octaves = 5;
+    SimplexParams lac = sp;
+    lac.lacunarity = 3.0;
+    SimplexParams gain = sp;
+    gain.gain = 0.8;
+    SimplexParams fast = sp;
+    fast.frequency = 2.0;
+    CHECK(meanAbsDiff(sp, o1) > 1e-3);
+    CHECK(meanAbsDiff(sp, o5) > 1e-3);
+    CHECK(meanAbsDiff(sp, lac) > 1e-3);
+    CHECK(meanAbsDiff(sp, gain) > 1e-3);
+    CHECK(meanAbsDiff(sp, fast) > 1e-3);
+
+    // Octaves > 8 saturate at 8; non-finite coordinates -> exactly 0.0f.
+    SimplexParams deep = sp;
+    deep.octaves = 9;
+    SimplexParams sat = sp;
+    sat.octaves = 8;
+    CHECK(plugin->evaluate(deep, pts[0], seed, ori) ==
+          plugin->evaluate(sat, pts[0], seed, ori));
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const double inf = std::numeric_limits<double>::infinity();
+    CHECK(plugin->evaluate(sp, CylCoord{nan, 0.0, 0.0}, seed, ori) == 0.0f);
+    CHECK(plugin->evaluate(sp, CylCoord{0.0, inf, 0.0}, seed, ori) == 0.0f);
+    CHECK(plugin->evaluate(sp, CylCoord{0.0, 0.0, nan}, seed, ori) == 0.0f);
+}
+
+TEST_CASE("simplex detail: canonical 2D/3D kernels bounded, non-degenerate, continuous (W20)") {
+    const std::uint64_t seed = 0x5EEDULL;
+    const double base2 = detail::simplexNoise2D(0.37, -0.21, seed, 0);
+    const double base3 = detail::simplexNoise3D(0.37, -0.21, 0.11, seed, 0);
+    CHECK(std::isfinite(base2));
+    CHECK(std::isfinite(base3));
+    CHECK(base2 == detail::simplexNoise2D(0.37, -0.21, seed, 0));
+    CHECK(base3 == detail::simplexNoise3D(0.37, -0.21, 0.11, seed, 0));
+
+    // Aggregate grid check (2D and 3D): bounded in [-1, 1], significant
+    // variance, both signs, non-constant.
+    const int n = 40;
+    double sum2 = 0.0;
+    double sum3 = 0.0;
+    double min2 = 1.0e9;
+    double max2 = -1.0e9;
+    double min3 = 1.0e9;
+    double max3 = -1.0e9;
+    int nonFinite = 0;
+    int pos2 = 0;
+    int neg2 = 0;
+    int pos3 = 0;
+    int neg3 = 0;
+    std::vector<double> v2;
+    std::vector<double> v3;
+    v2.reserve(static_cast<std::size_t>(n) * static_cast<std::size_t>(n));
+    v3.reserve(static_cast<std::size_t>(n) * static_cast<std::size_t>(n));
+    for (int i = 0; i < n; ++i) {
+        for (int j = 0; j < n; ++j) {
+            const double x = -1.5 + static_cast<double>(i) * 0.075 + 0.00013;
+            const double y = -1.5 + static_cast<double>(j) * 0.075 + 0.00007;
+            const double a = detail::simplexNoise2D(x, y, seed, 0);
+            const double b = detail::simplexNoise3D(x, y, 0.37 * x + 0.11 * y, seed, 0);
+            if (!std::isfinite(a) || !std::isfinite(b)) {
+                ++nonFinite;
+                continue;
+            }
+            v2.push_back(a);
+            v3.push_back(b);
+            sum2 += a;
+            sum3 += b;
+            min2 = std::min(min2, a);
+            max2 = std::max(max2, a);
+            min3 = std::min(min3, b);
+            max3 = std::max(max3, b);
+            if (a > 0.0) ++pos2;
+            if (a < 0.0) ++neg2;
+            if (b > 0.0) ++pos3;
+            if (b < 0.0) ++neg3;
+        }
+    }
+    CHECK(nonFinite == 0);
+    REQUIRE(v2.size() == static_cast<std::size_t>(n) * static_cast<std::size_t>(n));
+    CHECK(min2 >= -1.0);
+    CHECK(max2 <= 1.0);
+    CHECK(min3 >= -1.0);
+    CHECK(max3 <= 1.0);
+    CHECK(min2 < -0.05);
+    CHECK(max2 > 0.05);
+    CHECK(min3 < -0.05);
+    CHECK(max3 > 0.05);
+    CHECK(pos2 > 200);
+    CHECK(neg2 > 200);
+    CHECK(pos3 > 200);
+    CHECK(neg3 > 200);
+    sum2 /= static_cast<double>(v2.size());
+    sum3 /= static_cast<double>(v3.size());
+    double var2 = 0.0;
+    double var3 = 0.0;
+    for (double a : v2) var2 += (a - sum2) * (a - sum2);
+    for (double b : v3) var3 += (b - sum3) * (b - sum3);
+    var2 /= static_cast<double>(v2.size());
+    var3 /= static_cast<double>(v3.size());
+    CHECK(var2 > 0.01);
+    CHECK(var3 > 0.01);
+
+    // Continuity (1e-7 step) and seed/octave sensitivity.
+    CHECK(std::fabs(detail::simplexNoise2D(0.37 + 1e-7, -0.21, seed, 0) - base2) < 1e-5);
+    CHECK(std::fabs(detail::simplexNoise3D(0.37 + 1e-7, -0.21, 0.11, seed, 0) - base3) <
+          1e-5);
+    CHECK(detail::simplexNoise2D(0.37, -0.21, seed, 1) != base2);
+    CHECK(detail::simplexNoise3D(0.37, -0.21, 0.11, seed ^ 0x1234ULL, 0) != base3);
+}
+
+TEST_CASE("gabor/simplex evaluate: tight seam 0 vs 2pi and continuity at +-1e-6 (W20)") {
+    const NoisePlugin* gabor = NoisePluginRegistry::instance().find("gabor");
+    const NoisePlugin* simplex = NoisePluginRegistry::instance().find("simplex");
+    REQUIRE(gabor != nullptr);
+    REQUIRE(simplex != nullptr);
+    if (gabor == nullptr || simplex == nullptr) return;
+    const std::uint64_t seed = 0x5EEDULL;
+    const double eps = 1e-6;
+    FakeOrientation ori;
+    const GaborParams gp;
+    const SimplexParams sp;
+
+    struct Entry {
+        const NoisePlugin* plugin;
+        const NoiseParams* params;
+        const char* id;
+    };
+    const Entry entries[] = {{gabor, &gp, "gabor"}, {simplex, &sp, "simplex"}};
+    for (const Entry& e : entries) {
+        INFO("plugin " << e.id);
+        for (double lat : {0.0, 0.4, -0.7, 1.2}) {
+            for (double z : {0.0, 0.13}) {
+                const float at0 =
+                    e.plugin->evaluate(*e.params, CylCoord{0.0, lat, z}, seed, ori);
+                const float at2 =
+                    e.plugin->evaluate(*e.params, CylCoord{kTwoPiTest, lat, z}, seed, ori);
+                const float right =
+                    e.plugin->evaluate(*e.params, CylCoord{eps, lat, z}, seed, ori);
+                const float left = e.plugin->evaluate(
+                    *e.params, CylCoord{kTwoPiTest - eps, lat, z}, seed, ori);
+                CHECK(std::isfinite(at0));
+                CHECK(std::isfinite(at2));
+                CHECK(std::isfinite(right));
+                CHECK(std::isfinite(left));
+                CHECK(at0 >= -1.0f);
+                CHECK(at0 <= 1.0f);
+                CHECK(std::fabs(static_cast<double>(at0) - static_cast<double>(at2)) <=
+                      1e-5);
+                CHECK(std::fabs(static_cast<double>(right) - static_cast<double>(at0)) <=
+                      1e-4);
+                CHECK(std::fabs(static_cast<double>(left) - static_cast<double>(at2)) <=
+                      1e-4);
+                CHECK(std::fabs(static_cast<double>(right) - static_cast<double>(left)) <=
+                      1e-3);
+            }
+        }
+        // Interior continuity along both axes with 1e-6 steps.
+        const CylCoord p{0.91, -0.37, 0.05};
+        const float base = e.plugin->evaluate(*e.params, p, seed, ori);
+        const float dLon =
+            e.plugin->evaluate(*e.params, CylCoord{p.lon + eps, p.lat, p.z}, seed, ori);
+        const float dLat =
+            e.plugin->evaluate(*e.params, CylCoord{p.lon, p.lat + eps, p.z}, seed, ori);
+        CHECK(std::fabs(static_cast<double>(base) - static_cast<double>(dLon)) <= 1e-4);
+        CHECK(std::fabs(static_cast<double>(base) - static_cast<double>(dLat)) <= 1e-4);
+    }
+}
+
+TEST_CASE("gabor/simplex: defaults, validate and parse stub preserved (W20)") {
+    const auto* gabor = NoisePluginRegistry::instance().find("gabor");
+    const auto* simplex = NoisePluginRegistry::instance().find("simplex");
+    REQUIRE(gabor != nullptr);
+    REQUIRE(simplex != nullptr);
+    if (gabor == nullptr || simplex == nullptr) return;
+
+    const ParamsPtr gDef = gabor->default_params();
+    REQUIRE(gDef != nullptr);
+    const auto* gp = dynamic_cast<const GaborParams*>(gDef.get());
+    REQUIRE(gp != nullptr);
+    CHECK(gp->frequency == 2.0);
+    CHECK(gp->anisotropy == 1.0);
+    CHECK(gp->orientation.source == "default");
+    CHECK(gp->orientation.fallback == 0.0);
+    CHECK(gp->sigma == 0.5);
+    CHECK(gp->phase == 0.0);
+    CHECK(gabor->validate(*gDef).ok());
+
+    const ParamsPtr sDef = simplex->default_params();
+    REQUIRE(sDef != nullptr);
+    const auto* sp = dynamic_cast<const SimplexParams*>(sDef.get());
+    REQUIRE(sp != nullptr);
+    CHECK(sp->frequency == 1.0);
+    CHECK(sp->octaves == 3);
+    CHECK(sp->lacunarity == 2.0);
+    CHECK(sp->gain == 0.5);
+    CHECK(simplex->validate(*sDef).ok());
+
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const double inf = std::numeric_limits<double>::infinity();
+    GaborParams gBad;
+    gBad.frequency = 0.0;
+    const auto gR1 = gabor->validate(gBad);
+    CHECK_FALSE(gR1.ok());
+    CHECK(gR1.error().find("frequency") != std::string::npos);
+    gBad = GaborParams{};
+    gBad.anisotropy = -1.0;
+    const auto gR2 = gabor->validate(gBad);
+    CHECK_FALSE(gR2.ok());
+    CHECK(gR2.error().find("anisotropy") != std::string::npos);
+    gBad = GaborParams{};
+    gBad.sigma = inf;
+    const auto gR3 = gabor->validate(gBad);
+    CHECK_FALSE(gR3.ok());
+    CHECK(gR3.error().find("sigma") != std::string::npos);
+
+    SimplexParams sBad;
+    sBad.octaves = 0;
+    const auto sR1 = simplex->validate(sBad);
+    CHECK_FALSE(sR1.ok());
+    CHECK(sR1.error().find("octaves") != std::string::npos);
+    sBad = SimplexParams{};
+    sBad.lacunarity = 1.0;
+    const auto sR2 = simplex->validate(sBad);
+    CHECK_FALSE(sR2.ok());
+    CHECK(sR2.error().find("lacunarity") != std::string::npos);
+    sBad = SimplexParams{};
+    sBad.gain = nan;
+    const auto sR3 = simplex->validate(sBad);
+    CHECK_FALSE(sR3.ok());
+    CHECK(sR3.error().find("gain") != std::string::npos);
+
+    checkParseStub(gabor);
+    checkParseStub(simplex);
 }

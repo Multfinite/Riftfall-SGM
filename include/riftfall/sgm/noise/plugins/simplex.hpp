@@ -1,22 +1,57 @@
 #pragma once
 
-// Minimal std-only deterministic gradient (simplex-family) noise plugin for
-// the M1 noise stack smoke path. NOT the final production simplex algorithm:
-// M3/M4/M9 may replace the kernel with the canonical spec v2.0 implementation
-// without changing the NoisePlugin ABI (id/parse_params/validate/evaluate/
-// default_params/allowed_stages).
+// Production Simplex noise plugin (spec v2.0 §6.2 builtin `simplex`, Both).
 //
-// Parameter schema (§6.3): frequency, octaves, lacunarity, gain.
+// Kernel [G, W20 — replaces the M1-B gradient-lattice FBM minimal scaffold]:
+// canonical 2D/3D Simplex noise (Perlin/Gustavson) sampled per FBM octave on
+// the cylindrical longitude embedding. No lattice-aligned separable FBM: each
+// octave traverses a simplex cell (3 corners in 2D, 4 in 3D) with skew/unskew
+// F2/G2 (2D) and F3/G3 (3D).
+//
+//   [G] 2D simplex:
+//       F2 = (sqrt(3) - 1) / 2,  G2 = (3 - sqrt(3)) / 6
+//       s = (x + y) * F2;  i = floor(x + s), j = floor(y + s)
+//       t = (i + j) * G2;  x0 = x - (i - t), y0 = y - (j - t)
+//       simplex corner order: (0,0), (i1,j1) [i1 = x0>y0 ? 1 : 0],
+//       (1,1); offsets shifted by G2 / 2*G2
+//       n_k = (0.5 - |r_k|^2)^4 * dot(g_k, r_k)  (0 when 0.5 - |r_k|^2 < 0)
+//       value2D = 70 * (n0 + n1 + n2)
+//       g_k: 8 canonical 2D gradients { (1,1), (-1,1), (1,-1), (-1,-1),
+//                                        (1,0), (-1,0), (0,1), (0,-1) }
+//   [G] 3D simplex:
+//       F3 = 1/3,  G3 = 1/6
+//       s = (x + y + z) * F3;  i,j,k = floor(x+s), floor(y+s), floor(z+s)
+//       t = (i + j + k) * G3;  x0 = x - (i - t), ...
+//       corner order: (0,0,0), (i1,j1,k1), (i2,j2,k2), (1,1,1) by the
+//       standard rank ordering of (x0, y0, z0); offsets shifted by G3, 2*G3,
+//       3*G3
+//       n_k = (0.5 - |r_k|^2)^4 * dot(g_k, r_k)  (0 when 0.5 - |r_k|^2 < 0)
+//       value3D = 32 * (n0 + n1 + n2 + n3)
+//       g_k: 12 canonical 3D gradients (the classic cube-edge set:
+//            (±1,±1,0), (±1,0,±1), (0,±1,±1))
+//   [G] hash: deterministic splitmix64 of (FNV-1a domain tag "simplex",
+//       layerSeed, integer simplex corner coordinates, octave); gradient
+//       index = hash % 8 (2D) / hash % 12 (3D); no gradient table/permutation
+//       state, so any integer coordinate maps directly (no 256 wrap). Input
+//       coordinates are clamped to +/-1e9 before the int64 cast (finite
+//       output guarantee).
+//
+//   [G] FBM (params §6.3: frequency, octaves, lacunarity, gain):
+//       per octave o = 0..octaves-1:
+//         f_o = frequency * lacunarity^o,  a_o = gain^o
+//         radial = f_o
+//         (x, y, z_axial) = (cos(lon) * radial, sin(lon) * radial,
+//                            (lat + z) * radial)
+//         sum += a_o * value3D(x, y, z_axial)
+//       value = (sum / sum(a_o))   (normalized by the sum of amplitudes)
+//       octaves <= 0 -> default 3; octaves > 8 -> 8; invalid
+//       frequency/lacunarity/gain -> defaults (1.0 / 2.0 / 0.5).
+//       Output clamped to [-1, 1]; non-finite lon/lat/z -> 0.0f.
+//
+// Seam periodicity [G, spec §2 cylinder]: per-octave cylindrical embedding
+// (cos/sin of lon) makes the field exactly 2*pi-periodic and continuous across
+// the lon seam; z is the auxiliary axial offset folded into lat as before.
 // parse_params is an honest "requires yaml-cpp adapter" stub until C1/B1.
-//
-// Seam periodicity [G, W19] (spec §2 cylinder): the FBM kernel is sampled on
-// the same cylindrical embedding as the `curl` plugin (Fix-R4):
-//   x = cos(lon) * f,  y = sin(lon) * f,  z_axial = (lat + z) * f
-// where f is the per-octave frequency (frequency * lacunarity^octave). The
-// lon coordinate wraps around a circle of radius f (local arc length scale
-// equals the old lon*f scale), lat is the axial coordinate and the auxiliary
-// height z is folded additively into it. The field is therefore 2*pi-periodic
-// and continuous across the lon seam; non-finite lon/lat/z -> 0.0f.
 
 #include "riftfall/sgm/noise/noise_hash.hpp"
 #include "riftfall/sgm/noise/noise_plugin.hpp"
@@ -67,8 +102,8 @@ inline std::uint64_t simplexLatticeHash(std::uint64_t layerSeed, std::int64_t ix
     return h;
 }
 
-inline double simplexGradDot(std::uint64_t h, double dx, double dy, double dz) noexcept {
-    // 12 canonical 3D lattice gradients (2D is the z = 0 slice).
+// 12 canonical 3D gradients (cube-edge set).
+inline double simplexGradDot3D(std::uint64_t h, double dx, double dy, double dz) noexcept {
     constexpr std::array<std::array<double, 3>, 12> kGrads{{
         {{1.0, 1.0, 0.0}},  {{-1.0, 1.0, 0.0}}, {{1.0, -1.0, 0.0}}, {{-1.0, -1.0, 0.0}},
         {{1.0, 0.0, 1.0}},  {{-1.0, 0.0, 1.0}}, {{1.0, 0.0, -1.0}}, {{-1.0, 0.0, -1.0}},
@@ -78,50 +113,167 @@ inline double simplexGradDot(std::uint64_t h, double dx, double dy, double dz) n
     return g[0] * dx + g[1] * dy + g[2] * dz;
 }
 
-inline double simplexFade(double t) noexcept {
-    return t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+// 8 canonical 2D gradients (diagonals + axes).
+inline double simplexGradDot2D(std::uint64_t h, double dx, double dy) noexcept {
+    constexpr std::array<std::array<double, 2>, 8> kGrads{{
+        {{1.0, 1.0}},  {{-1.0, 1.0}}, {{1.0, -1.0}}, {{-1.0, -1.0}},
+        {{1.0, 0.0}},  {{-1.0, 0.0}}, {{0.0, 1.0}},  {{0.0, -1.0}}
+    }};
+    const auto& g = kGrads[static_cast<std::size_t>(h % kGrads.size())];
+    return g[0] * dx + g[1] * dy;
 }
 
-inline double simplexLerp(double a, double b, double t) noexcept {
-    return a + t * (b - a);
-}
-
-inline double simplexGradient3D(double x, double y, double z, std::uint64_t layerSeed,
-                                std::uint32_t octave) noexcept {
-    // Defensive range: prevents UB on int64 cast and keeps evaluate() finite.
+// Canonical 2D simplex noise [G]: scaled to ~[-1, 1] (constant 70).
+inline double simplexNoise2D(double xin, double yin, std::uint64_t layerSeed,
+                             std::uint32_t octave) noexcept {
+    if (!std::isfinite(xin) || !std::isfinite(yin)) return 0.0;
     constexpr double kMaxLattice = 1.0e9;
-    if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) return 0.0;
-    x = std::clamp(x, -kMaxLattice, kMaxLattice);
-    y = std::clamp(y, -kMaxLattice, kMaxLattice);
-    z = std::clamp(z, -kMaxLattice, kMaxLattice);
+    xin = std::clamp(xin, -kMaxLattice, kMaxLattice);
+    yin = std::clamp(yin, -kMaxLattice, kMaxLattice);
 
-    const double fx = std::floor(x);
-    const double fy = std::floor(y);
-    const double fz = std::floor(z);
-    const auto ix = static_cast<std::int64_t>(fx);
-    const auto iy = static_cast<std::int64_t>(fy);
-    const auto iz = static_cast<std::int64_t>(fz);
-    const double tx = x - fx;
-    const double ty = y - fy;
-    const double tz = z - fz;
-    const double u = simplexFade(tx);
-    const double v = simplexFade(ty);
-    const double w = simplexFade(tz);
+    constexpr double kSqrt3 = 1.73205080756887729353;
+    constexpr double kF2 = 0.5 * (kSqrt3 - 1.0);
+    constexpr double kG2 = (3.0 - kSqrt3) / 6.0;
 
-    const double c000 = simplexGradDot(simplexLatticeHash(layerSeed, ix, iy, iz, octave), tx, ty, tz);
-    const double c100 = simplexGradDot(simplexLatticeHash(layerSeed, ix + 1, iy, iz, octave), tx - 1.0, ty, tz);
-    const double c010 = simplexGradDot(simplexLatticeHash(layerSeed, ix, iy + 1, iz, octave), tx, ty - 1.0, tz);
-    const double c110 = simplexGradDot(simplexLatticeHash(layerSeed, ix + 1, iy + 1, iz, octave), tx - 1.0, ty - 1.0, tz);
-    const double c001 = simplexGradDot(simplexLatticeHash(layerSeed, ix, iy, iz + 1, octave), tx, ty, tz - 1.0);
-    const double c101 = simplexGradDot(simplexLatticeHash(layerSeed, ix + 1, iy, iz + 1, octave), tx - 1.0, ty, tz - 1.0);
-    const double c011 = simplexGradDot(simplexLatticeHash(layerSeed, ix, iy + 1, iz + 1, octave), tx, ty - 1.0, tz - 1.0);
-    const double c111 = simplexGradDot(simplexLatticeHash(layerSeed, ix + 1, iy + 1, iz + 1, octave), tx - 1.0, ty - 1.0, tz - 1.0);
+    const double s = (xin + yin) * kF2;
+    const double fi = std::floor(xin + s);
+    const double fj = std::floor(yin + s);
+    const auto i = static_cast<std::int64_t>(fi);
+    const auto j = static_cast<std::int64_t>(fj);
+    const double t = (fi + fj) * kG2;
+    const double x0 = xin - (fi - t);
+    const double y0 = yin - (fj - t);
 
-    const double x00 = simplexLerp(c000, c100, u);
-    const double x10 = simplexLerp(c010, c110, u);
-    const double x01 = simplexLerp(c001, c101, u);
-    const double x11 = simplexLerp(c011, c111, u);
-    return simplexLerp(simplexLerp(x00, x10, v), simplexLerp(x01, x11, v), w);
+    std::int64_t i1 = 0;
+    std::int64_t j1 = 1;
+    if (x0 > y0) {
+        i1 = 1;
+        j1 = 0;
+    }
+
+    const double x1 = x0 - static_cast<double>(i1) + kG2;
+    const double y1 = y0 - static_cast<double>(j1) + kG2;
+    const double x2 = x0 - 1.0 + 2.0 * kG2;
+    const double y2 = y0 - 1.0 + 2.0 * kG2;
+
+    double n = 0.0;
+    double t0 = 0.5 - x0 * x0 - y0 * y0;
+    if (t0 > 0.0) {
+        t0 *= t0;
+        n += t0 * t0 * simplexGradDot2D(
+                           simplexLatticeHash(layerSeed, i, j, 0, octave), x0, y0);
+    }
+    double t1 = 0.5 - x1 * x1 - y1 * y1;
+    if (t1 > 0.0) {
+        t1 *= t1;
+        n += t1 * t1 * simplexGradDot2D(
+                           simplexLatticeHash(layerSeed, i + i1, j + j1, 0, octave),
+                           x1, y1);
+    }
+    double t2 = 0.5 - x2 * x2 - y2 * y2;
+    if (t2 > 0.0) {
+        t2 *= t2;
+        n += t2 * t2 * simplexGradDot2D(
+                           simplexLatticeHash(layerSeed, i + 1, j + 1, 0, octave),
+                           x2, y2);
+    }
+    return 70.0 * n;
+}
+
+// Canonical 3D simplex noise [G]: scaled to ~[-1, 1] (constant 32).
+inline double simplexNoise3D(double xin, double yin, double zin, std::uint64_t layerSeed,
+                             std::uint32_t octave) noexcept {
+    if (!std::isfinite(xin) || !std::isfinite(yin) || !std::isfinite(zin)) return 0.0;
+    constexpr double kMaxLattice = 1.0e9;
+    xin = std::clamp(xin, -kMaxLattice, kMaxLattice);
+    yin = std::clamp(yin, -kMaxLattice, kMaxLattice);
+    zin = std::clamp(zin, -kMaxLattice, kMaxLattice);
+
+    constexpr double kF3 = 1.0 / 3.0;
+    constexpr double kG3 = 1.0 / 6.0;
+
+    const double s = (xin + yin + zin) * kF3;
+    const double fi = std::floor(xin + s);
+    const double fj = std::floor(yin + s);
+    const double fk = std::floor(zin + s);
+    const auto i = static_cast<std::int64_t>(fi);
+    const auto j = static_cast<std::int64_t>(fj);
+    const auto k = static_cast<std::int64_t>(fk);
+    const double t = (fi + fj + fk) * kG3;
+    const double x0 = xin - (fi - t);
+    const double y0 = yin - (fj - t);
+    const double z0 = zin - (fk - t);
+
+    // Rank the simplex deltas to find the middle two corners.
+    std::int64_t i1 = 0;
+    std::int64_t j1 = 0;
+    std::int64_t k1 = 0;
+    std::int64_t i2 = 0;
+    std::int64_t j2 = 0;
+    std::int64_t k2 = 0;
+    if (x0 >= y0) {
+        if (y0 >= z0) {
+            i1 = 1; j1 = 0; k1 = 0;
+            i2 = 1; j2 = 1; k2 = 0;
+        } else if (x0 >= z0) {
+            i1 = 1; j1 = 0; k1 = 0;
+            i2 = 1; j2 = 0; k2 = 1;
+        } else {
+            i1 = 0; j1 = 0; k1 = 1;
+            i2 = 1; j2 = 0; k2 = 1;
+        }
+    } else {
+        if (y0 < z0) {
+            i1 = 0; j1 = 0; k1 = 1;
+            i2 = 0; j2 = 1; k2 = 1;
+        } else if (x0 < z0) {
+            i1 = 0; j1 = 1; k1 = 0;
+            i2 = 0; j2 = 1; k2 = 1;
+        } else {
+            i1 = 0; j1 = 1; k1 = 0;
+            i2 = 1; j2 = 1; k2 = 0;
+        }
+    }
+
+    const double x1 = x0 - static_cast<double>(i1) + kG3;
+    const double y1 = y0 - static_cast<double>(j1) + kG3;
+    const double z1 = z0 - static_cast<double>(k1) + kG3;
+    const double x2 = x0 - static_cast<double>(i2) + 2.0 * kG3;
+    const double y2 = y0 - static_cast<double>(j2) + 2.0 * kG3;
+    const double z2 = z0 - static_cast<double>(k2) + 2.0 * kG3;
+    const double x3 = x0 - 1.0 + 3.0 * kG3;
+    const double y3 = y0 - 1.0 + 3.0 * kG3;
+    const double z3 = z0 - 1.0 + 3.0 * kG3;
+
+    double n = 0.0;
+    double t0 = 0.5 - x0 * x0 - y0 * y0 - z0 * z0;
+    if (t0 > 0.0) {
+        t0 *= t0;
+        n += t0 * t0 * simplexGradDot3D(
+                           simplexLatticeHash(layerSeed, i, j, k, octave), x0, y0, z0);
+    }
+    double t1 = 0.5 - x1 * x1 - y1 * y1 - z1 * z1;
+    if (t1 > 0.0) {
+        t1 *= t1;
+        n += t1 * t1 * simplexGradDot3D(
+                           simplexLatticeHash(layerSeed, i + i1, j + j1, k + k1, octave),
+                           x1, y1, z1);
+    }
+    double t2 = 0.5 - x2 * x2 - y2 * y2 - z2 * z2;
+    if (t2 > 0.0) {
+        t2 *= t2;
+        n += t2 * t2 * simplexGradDot3D(
+                           simplexLatticeHash(layerSeed, i + i2, j + j2, k + k2, octave),
+                           x2, y2, z2);
+    }
+    double t3 = 0.5 - x3 * x3 - y3 * y3 - z3 * z3;
+    if (t3 > 0.0) {
+        t3 *= t3;
+        n += t3 * t3 * simplexGradDot3D(
+                           simplexLatticeHash(layerSeed, i + 1, j + 1, k + 1, octave),
+                           x3, y3, z3);
+    }
+    return 32.0 * n;
 }
 
 } // namespace detail
@@ -196,7 +348,7 @@ public:
         for (int o = 0; o < octaves; ++o) {
             // Cylindrical embedding (W19): periodic in lon, lat+z axial.
             const double radial = freq;
-            sum += amp * detail::simplexGradient3D(
+            sum += amp * detail::simplexNoise3D(
                               std::cos(p.lon) * radial, std::sin(p.lon) * radial,
                               (p.lat + p.z) * radial, seed,
                               static_cast<std::uint32_t>(o));
@@ -204,7 +356,7 @@ public:
             freq *= lacunarity;
             amp *= gain;
         }
-        const double value = norm > 0.0 ? (sum / norm) * 0.5 : 0.0;
+        const double value = norm > 0.0 ? (sum / norm) : 0.0;
         if (!std::isfinite(value)) return 0.0f;
         return static_cast<float>(std::clamp(value, -1.0, 1.0));
     }

@@ -1,45 +1,81 @@
 #pragma once
 
-// REMAINDER (M1-B minimal scaffold, params aligned with spec v2.0 §6.2/§6.3):
-// This is a MINIMAL oriented Gabor-like kernel for the M1 end-to-end plugin
-// registration / stage-gating smoke path, NOT the production Gabor model from
-// spec v2.0. Missing on purpose (deferred to B2 verbatim spec section / C1 YAML
-// adapter): impulse-based Gabor convolution/impulse sampling, surface noise,
-// per-impulse phase/amplitude/width distributions, noise_stack.yaml parsing
-// (parse_params is an honest "requires yaml-cpp adapter" stub until C1/B1).
-// No geophysical accuracy is claimed.
+// Production sparse-convolution Gabor noise plugin (spec v2.0 §6.2 builtin
+// `gabor`, BakeOnly; §6.3 `fold_gabor` params). [G, W20 — replaces the M1-B
+// single-window minimal scaffold; owner task "Заменить"].
 //
-// Parameter schema aligned with §6.3 `fold_gabor`:
-//   frequency: 0.02
-//   anisotropy: 2.5
-//   orientation: { source: connects_land, fallback: 0.0 }
-// Internal kernel constants sigma/phase ([G], not YAML keys) keep minimal
-// defaults so direct C++ construction and tests stay deterministic.
+// This is a genuine Gabor noise (Lagarias-style sparse convolution): the field
+// is the normalized sum of Gabor kernels centred at deterministic sparse
+// impulses placed on a jittered lattice on the cylinder, NOT one localized
+// window. Each cell contributes at most one impulse whose position offset,
+// signed weight and phase are derived from hash(cell, seed); a query sums all
+// impulses in the cells around it (neighbourhood bounded deterministically).
 //
-// The NoisePlugin ABI (id/parse_params/validate/evaluate/default_params/
-// allowed_stages) is stable so the kernel can be replaced without touching
-// core or tests.
+//   Parameters (§6.3):
+//     frequency  > 0 finite : carrier cycles per coordinate unit (u axis)
+//     anisotropy > 0 finite : envelope aspect; anisotropy > 1 stretches the
+//                             kernel along the orientation axis (u) and
+//                             narrows it across (v)
+//     orientation { source, fallback } : OrientationProvider::orientationAt(p,
+//                             source) supplies theta (radians); non-finite ->
+//                             orientation.fallback; non-finite fallback ->
+//                             deterministic layer-seed angle
+//     sigma      > 0 finite : [G] Gaussian envelope stddev (bandwidth)
+//     phase      finite     : [G] added carrier phase offset (radians)
+//   Output: finite float in [-1, 1]; non-finite lon/lat -> 0.0f.
 //
-// Seam periodicity [G, W19] (spec §2 cylinder): the oriented Gabor-like kernel
-// is evaluated on a cylindrical chord embedding of the longitude so it is
-// 2*pi-periodic and continuous across the lon seam (lon = 0/2pi). The window
-// is centered at the seam (lon=0, lat=0) in the tangent basis of the cylinder:
-//   t_lon = sin(lon)        (tangent coordinate along lon, ~ lon near lon=0)
-//   t_lat = lat             (axial coordinate)
-//   n     = 1 - cos(lon)    (inward chord distance, ~ lon^2/2 near lon=0,
-//                            n = 2 at the antipode lon=pi)
-//   u =  t_lon*cos(theta) + t_lat*sin(theta)
-//   v = -t_lon*sin(theta) + t_lat*cos(theta)
-//   cross = v * anisotropy
-//   envelope = exp(-(u^2 + cross^2 + n^2) / (2*sigma^2))
-//   carrier  = cos(2*pi*frequency*u + phase + seed_phase)
-//   value    = envelope * carrier
-// Near the seam (lon ~ 0) t_lon ~ lon and n^2 ~ lon^4/4, so this matches the
-// original planar oriented Gabor (u = lon*cos+lat*sin) to first order, while
-// n^2 suppresses the wrap-around ghost at the antipode. Orientation, phase,
-// sigma and anisotropy semantics are unchanged; orientation resolution (source
-// provider / fallback / deterministic seed angle) is unchanged. The auxiliary
-// coordinate z is ignored, as before. Output: finite float in [-1, 1].
+// [G] Lattice / impulses / kernel (all formulas fixed by this header):
+//   cell       = 1.5 * sigma                     (square lattice cell size)
+//   M          = clamp(round(2*pi / cell), 1, 65536)
+//   dlon = dlat = 2*pi / M                       (cell angular sizes; M lon
+//                                                 cells wrap around the circle)
+//   query cell : a0 = floor(wrap(lon) / dlon) in [0, M), b0 = floor(lat / dlat)
+//   neighbourhood: da in [-na, na], db in [-nb, nb] around (a0, b0), with
+//     scaleMin = min(1, anisotropy)
+//     tail radius R = kTail * sigma / scaleMin, kTail = 5.3
+//       (Gaussian tail at the neighbourhood boundary in the scaled metric
+//        rho >= 5.3 -> exp(-rho^2/2) <= 8e-7; far impulse set is negligible)
+//     na = clamp(ceil(R / dlon), 1, 8), nb = clamp(ceil(R / dlat), 1, 8)
+//     (typical sigma=0.5, anisotropy>=1 -> na=nb=4; lon cells wrap modulo M:
+//      a = ((a0 + da) mod M + M) mod M; when 2*na+1 >= M every lon cell is
+//      visited exactly once, so there are no wrap duplicates; at most 17x17).
+//   per cell (a, b): h = cellHash(seed, a, b) (splitmix64 of FNV-1a domain
+//     "gabor::cell" ^ seed ^ cell coordinates); four independent uniforms
+//     r1..r4 in [0,1) from h:
+//       impulse position: lon_i = (a + 0.5 + (r1 - 0.5)) * dlon   in [a*dlon,
+//                                                            (a+1)*dlon)
+//                         lat_i = (b + 0.5 + (r2 - 0.5)) * dlat
+//       signed weight:    w_i = 2*r3 - 1   in [-1, 1)
+//       impulse phase:    phi_i = 2*pi*r4
+//   query -> impulse difference on the cylinder:
+//     dlon = wrapSigned(p.lon - lon_i)  in [-pi, pi]  (seam-safe)
+//     dlat = p.lat - lat_i
+//   rotated frame (theta from the orientation provider):
+//     u =  dlon*cos(theta) + dlat*sin(theta)
+//     v = -dlon*sin(theta) + dlat*cos(theta)
+//   Gabor kernel (envelope * carrier):
+//     rho^2 = (u/sigma)^2 + (anisotropy*v/sigma)^2
+//           = (u^2 + (anisotropy*v)^2) / sigma^2
+//     envelope E_i = exp(-rho^2/2)
+//       (= exp(-pi*(a^2 u^2 + b^2 v^2)), a = 1/(sqrt(2*pi)*sigma),
+//        b = a*anisotropy; equals exp(-(u^2 + (anisotropy*v)^2)/(2*sigma^2)))
+//     carrier  C_i = cos(2*pi*frequency*u + phi_i + phase)
+//     term         = w_i * E_i * C_i
+//   energy normalization and range:
+//     value = clamp( sum_i term_i / sqrt( sum_i E_i^2 ), -1, 1 )
+//     (0.0f when sum_i E_i^2 == 0; clamped to [-1,1]); the normalized sum has
+//     a stable O(1) scale independent of the local impulse count.
+//
+// Seam periodicity [G, spec §2 cylinder]: lon cells wrap modulo M and dlon is
+// the shortest signed angular difference, so every impulse contribution is
+// 2*pi-periodic in lon and continuous across the lon seam. The neighbourhood
+// radius covers the Gaussian tail down to <= 8e-7 in the scaled metric in
+// every direction, so the set of contributing impulses changes smoothly across
+// cell boundaries (no truncation jump; default sigma=0.5 tail radius ~2.65 rad
+// < pi, far from the antipode). Auxiliary z is ignored (as before).
+// Orientation is queried once per evaluate() with params.orientation.source;
+// fallback semantics unchanged.
+// parse_params is an honest "requires yaml-cpp adapter" stub until C1/B1.
 
 #include "riftfall/sgm/noise/noise_hash.hpp"
 #include "riftfall/sgm/noise/noise_plugin.hpp"
@@ -60,6 +96,14 @@ inline constexpr double kGaborDefaultAnisotropy = 1.0;  // isotropic envelope
 inline constexpr double kGaborDefaultSigma = 0.5;       // [G] envelope stddev
 inline constexpr double kGaborDefaultPhase = 0.0;       // [G] carrier phase offset
 
+// [G] sparse-convolution lattice constants (see header comment).
+inline constexpr double kGaborCellScale = 1.5;   // cell = 1.5 * sigma
+inline constexpr double kGaborTailSigmas = 5.3;  // Gaussian tail radius (sigma units)
+inline constexpr int kGaborMaxCellOffset = 8;    // cap: 17x17 cells max
+inline constexpr int kGaborMaxLonCells = 65536;  // cap on cells around lon
+
+inline constexpr double kGaborTwoPi = 6.28318530717958647692;
+
 inline std::uint64_t gaborMix64(std::uint64_t x) noexcept {
     x ^= x >> 30;
     x *= 0xBF58476D1CE4E5B9ULL;
@@ -72,19 +116,39 @@ inline std::uint64_t gaborMix64(std::uint64_t x) noexcept {
 inline double gaborDefaultAngle(std::uint64_t layerSeed) noexcept {
     constexpr std::string_view kDomainStr = "riftfall::sgm::noise::gabor::angle";
     constexpr std::uint64_t kDomain = fnv1a64(kDomainStr.data(), kDomainStr.size());
-    constexpr double kTwoPi = 6.28318530717958647692;
     constexpr double kResolution = 65536.0;
     const std::uint64_t h = gaborMix64(kDomain ^ layerSeed) & 0xFFFFULL;
-    return (static_cast<double>(h) / kResolution) * kTwoPi;
+    return (static_cast<double>(h) / kResolution) * kGaborTwoPi;
 }
 
-inline double gaborSeedPhase(std::uint64_t layerSeed) noexcept {
-    constexpr std::string_view kDomainStr = "riftfall::sgm::noise::gabor::phase";
+// Signed shortest angular difference in [-pi, pi] on the cylinder.
+inline double gaborWrapSigned(double d) noexcept {
+    d -= kGaborTwoPi * std::round(d / kGaborTwoPi);
+    return d;
+}
+
+// Canonical longitude in [0, 2*pi).
+inline double gaborWrapLon(double lon) noexcept {
+    double w = std::fmod(lon, kGaborTwoPi);
+    if (w < 0.0) w += kGaborTwoPi;
+    return w;
+}
+
+inline std::uint64_t gaborCellHash(std::uint64_t layerSeed, std::int64_t cellLon,
+                                   std::int64_t cellLat) noexcept {
+    constexpr std::string_view kDomainStr = "riftfall::sgm::noise::gabor::cell";
     constexpr std::uint64_t kDomain = fnv1a64(kDomainStr.data(), kDomainStr.size());
-    constexpr double kTwoPi = 6.28318530717958647692;
-    constexpr double kResolution = 16777216.0;
-    const std::uint64_t h = gaborMix64(kDomain ^ layerSeed) & 0xFFFFFFULL;
-    return (static_cast<double>(h) / kResolution) * kTwoPi;
+    std::uint64_t h = gaborMix64(kDomain ^ layerSeed);
+    h = gaborMix64(h ^ (static_cast<std::uint64_t>(cellLon) * 0x9E3779B97F4A7C15ULL));
+    h = gaborMix64(h ^ (static_cast<std::uint64_t>(cellLat) * 0xC2B2AE3D27D4EB4FULL));
+    return h;
+}
+
+// Independent uniform [0, 1) stream from a cell hash (salt selects the stream).
+inline double gaborRand01(std::uint64_t cellHash, std::uint64_t salt) noexcept {
+    const std::uint64_t x =
+        gaborMix64(cellHash ^ (salt * 0x9E3779B97F4A7C15ULL + 0xD1B54A32D192ED03ULL));
+    return static_cast<double>(x >> 11) * (1.0 / 9007199254740992.0);
 }
 
 } // namespace detail
@@ -189,6 +253,9 @@ public:
                 : 0.0;
 
         if (!std::isfinite(p.lon) || !std::isfinite(p.lat)) return 0.0f;
+        // Defensive bound for the int64 cell-index cast on absurd finite lat
+        // (physical lat is in [-pi/2, pi/2]; huge values stay finite).
+        const double latQuery = std::clamp(p.lat, -1.0e6, 1.0e6);
 
         // Orientation hook: a provider returning NaN/Inf (unavailable field or
         // plate orientation) falls back to the configured orientation.fallback;
@@ -197,25 +264,118 @@ public:
         double theta = provided;
         if (!std::isfinite(theta)) theta = configuredFallback;
         if (!std::isfinite(theta)) theta = detail::gaborDefaultAngle(seed);
-
         const double ca = std::cos(theta);
         const double sa = std::sin(theta);
-        // Cylindrical chord embedding (W19): periodic in lon. Near the seam
-        // t_lon ~ lon, so the oriented window matches the planar Gabor to
-        // first order; n^2 suppresses the wrap-around ghost at lon = pi.
-        const double t_lon = std::sin(p.lon);
-        const double t_lat = p.lat;
-        const double n_chord = 1.0 - std::cos(p.lon);
-        const double u = t_lon * ca + t_lat * sa;
-        const double v = -t_lon * sa + t_lat * ca;
-        // anisotropy > 1 stretches the envelope along the orientation axis.
-        const double cross = v * anisotropy;
-        const double envelope = std::exp(
-            -(u * u + cross * cross + n_chord * n_chord) / (2.0 * sigma * sigma));
-        constexpr double kTwoPi = 6.28318530717958647692;
-        const double carrier =
-            std::cos(kTwoPi * frequency * u + phase + detail::gaborSeedPhase(seed));
-        const double value = envelope * carrier;
+
+        // [G] Lattice geometry (see header comment).
+        const double cell = detail::kGaborCellScale * sigma;
+        int lonCells = 1;
+        if (std::isfinite(cell) && cell > 0.0) {
+            const double mReal = detail::kGaborTwoPi / cell;
+            if (mReal >= 1.0) {
+                if (mReal >= static_cast<double>(detail::kGaborMaxLonCells)) {
+                    lonCells = detail::kGaborMaxLonCells;
+                } else {
+                    lonCells = static_cast<int>(std::llround(mReal));
+                    if (lonCells < 1) lonCells = 1;
+                    if (lonCells > detail::kGaborMaxLonCells)
+                        lonCells = detail::kGaborMaxLonCells;
+                }
+            }
+        }
+        const double dlon = detail::kGaborTwoPi / static_cast<double>(lonCells);
+        const double dlat = dlon;
+
+        // Tail radius in the scaled metric: rho = |scaled vector| >= scaleMin
+        // * euclid / sigma, where scaleMin = min(1, anisotropy). Cover the
+        // Euclidean radius R so every impulse with non-negligible envelope is
+        // included in all orientations.
+        const double scaleMin = anisotropy < 1.0 ? anisotropy : 1.0;
+        double wide = 1.0 / scaleMin;
+        if (!std::isfinite(wide) || wide > 1.0e6) wide = 1.0e6;
+        const double support = detail::kGaborTailSigmas * sigma * wide;
+
+        auto cellOffsetCount = [&](double cellSize) noexcept -> int {
+            const double ratio = support / cellSize;
+            if (!(ratio > 0.0)) return 1;
+            if (!(ratio < static_cast<double>(detail::kGaborMaxCellOffset))) {
+                if (ratio >= static_cast<double>(detail::kGaborMaxCellOffset))
+                    return detail::kGaborMaxCellOffset;
+                return 1;  // NaN guard
+            }
+            int n = static_cast<int>(std::ceil(ratio));
+            if (n < 1) n = 1;
+            if (n > detail::kGaborMaxCellOffset) n = detail::kGaborMaxCellOffset;
+            return n;
+        };
+        const int na = cellOffsetCount(dlon);
+        const int nb = cellOffsetCount(dlat);
+
+        const double lonWrapped = detail::gaborWrapLon(p.lon);
+        std::int64_t a0 = static_cast<std::int64_t>(std::floor(lonWrapped / dlon));
+        if (a0 < 0) a0 = 0;
+        if (a0 >= lonCells) a0 = static_cast<std::int64_t>(lonCells) - 1;
+        const std::int64_t b0 =
+            static_cast<std::int64_t>(std::floor(latQuery / dlat));
+
+        const double invSigma = 1.0 / sigma;
+        const double anisoOverSigma = anisotropy * invSigma;
+
+        double sum = 0.0;
+        double energy = 0.0;  // sum of E_i^2
+        auto accumulateCell = [&](std::int64_t a, std::int64_t b) {
+            const std::uint64_t h = detail::gaborCellHash(seed, a, b);
+            const double jitterLon = detail::gaborRand01(h, 1) - 0.5;
+            const double jitterLat = detail::gaborRand01(h, 2) - 0.5;
+            const double weight = 2.0 * detail::gaborRand01(h, 3) - 1.0;
+            const double impulsePhase =
+                detail::kGaborTwoPi * detail::gaborRand01(h, 4);
+
+            const double lonImpulse =
+                (static_cast<double>(a) + 0.5 + jitterLon) * dlon;
+            const double latImpulse =
+                (static_cast<double>(b) + 0.5 + jitterLat) * dlat;
+
+            const double dLon = detail::gaborWrapSigned(lonWrapped - lonImpulse);
+            const double dLat = latQuery - latImpulse;
+            const double u = dLon * ca + dLat * sa;
+            const double v = -dLon * sa + dLat * ca;
+
+            // rho^2 = (u/sigma)^2 + (anisotropy*v/sigma)^2;
+            // envelope = exp(-rho^2 / 2).
+            const double su = u * invSigma;
+            const double sv = v * anisoOverSigma;
+            const double rho2 = su * su + sv * sv;
+            const double env = std::exp(-0.5 * rho2);
+            if (!(env > 0.0)) return;
+
+            const double carrier =
+                std::cos(detail::kGaborTwoPi * frequency * u + impulsePhase +
+                         phase);
+            sum += weight * env * carrier;
+            energy += env * env;
+        };
+
+        const std::int64_t lonCellCount = static_cast<std::int64_t>(lonCells);
+        if (2 * na + 1 >= lonCells) {
+            // Small cylinder: visit every lon cell exactly once (no wrap
+            // duplicates).
+            for (std::int64_t a = 0; a < lonCellCount; ++a) {
+                for (int db = -nb; db <= nb; ++db) {
+                    accumulateCell(a, b0 + db);
+                }
+            }
+        } else {
+            for (int da = -na; da <= na; ++da) {
+                std::int64_t a = (a0 + da) % lonCellCount;
+                if (a < 0) a += lonCellCount;
+                for (int db = -nb; db <= nb; ++db) {
+                    accumulateCell(a, b0 + db);
+                }
+            }
+        }
+        if (!(energy > 0.0)) return 0.0f;
+        const double value = sum / std::sqrt(energy);
         if (!std::isfinite(value)) return 0.0f;
         return static_cast<float>(std::clamp(value, -1.0, 1.0));
     }

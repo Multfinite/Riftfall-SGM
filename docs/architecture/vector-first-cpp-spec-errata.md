@@ -1,4 +1,4 @@
-# Errata / decisions: vector-first C++ (full M1–M10: W0–W18, W7, Fix-R1…R16, W19)
+# Errata / decisions: vector-first C++ (full M1–M10: W0–W18, W7, Fix-R1…R16, W19, W20)
 
 **Статус:** сводный документ errata/decisions/open-questions для владельца, ПВУ и АВУ.
 **База:** `docs/architecture/vector-first-cpp-spec-v2.md` (spec v2.0, коммит `00d273d`) и
@@ -290,10 +290,11 @@ owner decisions Q1–Q4; реализация — `include/riftfall/sgm/**`, т�
     validate_plan после arena/hash/map_id гейтов, поэтому tampered arena
     по-прежнему сообщает arena/gate-ошибку первой), F11 (stale docs:
     fixtures README/yaml-комментарии, `bake.hpp` rivers W13, эта errata) —
-    закрыты W19. F2/F4/F5/F6 и minor F7–F10/F14 остаются OPEN/известными
-    ограничениями (см. §3 #7, #10, #12, #18, #23–#30).
+    закрыты W19. F2 закрыт W20 (§2 п.20); F4/F5/F6 и minor F7–F10/F14
+    остаются OPEN/известными ограничениями (см. §3 #7, #12, #18, #23–#30).
     Явный список остающихся open items (без ложного green):
-    - **F2** gabor/simplex minimal kernels (owner accept/replace, §3 #10);
+    - **F2** CLOSED W20: gabor/simplex minimal kernels заменены production-ядрами
+      (sparse-convolution Gabor + canonical 2D/3D Simplex, §2 п.20, §3 #10);
     - **F4** B4 vs branching — literal accumulate дублирует массу (§3 #7, §2.4);
     - **F5** M10 transport remainder: `chunkCoord`/сетка, `readMacroSlice`, `mmap`,
       chip streaming (§3 #18, §2.16);
@@ -306,6 +307,67 @@ owner decisions Q1–Q4; реализация — `include/riftfall/sgm/**`, т�
     - `parse_params(YAML::Node)` — заглушки (yaml-cpp нет; файловый путь W17
       работает через `ParamValue` adapter, §2.17, §3 #19).
 
+20. **W20 — production Gabor + Simplex (закрывает F2, owner «Заменить»; §3 #10).**
+    - `noise/plugins/simplex.hpp`: канонический Simplex 2D/3D + FBM. `[Г]` 2D:
+      `F2=(sqrt(3)-1)/2`, `G2=(3-sqrt(3))/6`, 3 симплекс-угла,
+      `n_k=(0.5-|r_k|^2)^4 * dot(g_k,r_k)`, `value2D=70*sum(n_k)`, 8 канонических
+      градиентов (диагонали+оси); 3D: `F3=1/3`, `G3=1/6`, 4 угла,
+      `value3D=32*sum(n_k)`, 12 канонических градиентов (рёбра куба); градиент —
+      `splitmix64(FNV-1a domain "simplex", seed, целочисленные simplex-координаты,
+      octave) % 8` (2D) / `% 12` (3D); вход clamp `±1e9`. FBM:
+      `f_o=frequency*lacunarity^o`, `a_o=gain^o`,
+      `(x,y,z_axial)=(cos(lon)*f_o, sin(lon)*f_o, (lat+z)*f_o)`,
+      `value=sum(a_o*v3D)/sum(a_o)`, clamp `[-1,1]`; octaves `[1,8]` (`<=0 -> 3`),
+      invalid fields -> defaults, non-finite -> 0. API сохранён: id `"simplex"`,
+      `StageMask::Both`, `SimplexParams` (1.0/3/2.0/0.5), validate/default_params/
+      parse stub/`REGISTER_NOISE_PLUGIN`.
+    - `noise/plugins/gabor.hpp`: настоящий sparse-convolution Gabor (Lagarias-style,
+      jittered lattice на цилиндре). `[Г]`: `cell=1.5*sigma`,
+      `M=clamp(round(2*pi/cell),1,65536)`, `dlon=dlat=2*pi/M`; ячейка `(a,b)`
+      (lon-индекс `a` по модулю `M`) -> `h=splitmix64(FNV-1a domain "gabor::cell",
+      seed, a, b)`; 4 uniform из `h`: импульс
+      `lon_i=(a+0.5+(r1-0.5))*dlon`, `lat_i=(b+0.5+(r2-0.5))*dlat`,
+      weight `w_i=2*r3-1`, phase `phi_i=2*pi*r4`; `dlon=wrapSigned(p.lon-lon_i)`
+      в `[-pi,pi]`, `dlat=p.lat-lat_i`; поворот theta:
+      `u=dlon*cos(theta)+dlat*sin(theta)`, `v=-dlon*sin(theta)+dlat*cos(theta)`;
+      `rho^2=(u/sigma)^2+(anisotropy*v/sigma)^2`; envelope `E_i=exp(-rho^2/2)`
+      (= `exp(-pi*(a^2 u^2+b^2 v^2))`, `a=1/(sqrt(2*pi)*sigma)`,
+      `b=a*anisotropy`), carrier `C_i=cos(2*pi*frequency*u+phi_i+phase)`,
+      `term=w_i*E_i*C_i`; `value=clamp(sum(term)/sqrt(sum(E_i^2)),-1,1)`
+      (0 при `sum(E^2)==0`). Neighbourhood:
+      `R=5.3*sigma/min(1,anisotropy)`, `na=clamp(ceil(R/dlon),1,8)`,
+      `nb=clamp(ceil(R/dlat),1,8)`; при `2*na+1>=M` все M lon-ячеек обходятся
+      ровно один раз (без дублей wrap); хвост за границей
+      `<= exp(-5.3^2/2) ~ 8e-7`. Orientation: `provider.orientationAt(p, source)`;
+      non-finite -> `orientation.fallback`; non-finite fallback ->
+      детерминированный `gaborDefaultAngle(seed)`; `anisotropy>1` вытягивает ядро
+      вдоль `u` (ориентационная ось) и сужает вдоль `v`; `z` игнорируется.
+      API сохранён: id `"gabor"`, `StageMask::BakeOnly`, `GaborParams`
+      (frequency=2, anisotropy=1, orientation{default,0}, sigma=0.5, phase=0),
+      validate/default_params/parse stub/`REGISTER_NOISE_PLUGIN`.
+    - Тесты (`test_noise_plugins_builtin`, W20): gabor — несколько импульсов
+      (>20 локальных экстремумов и >50 смен знака на сетке 96x48, var>0.05,
+      ноль exact-zero; fold-параметры 0.02/2.5: >8 экстремумов, >20 смен знака);
+      анизотропия — `[Г]` критерий directional roughness `lat/lon` при
+      frequency=0.05: iso `aniso=1` в `[0.3,2.5]`, `aniso=4 theta=0` >5 и
+      >4*iso, `theta=pi/2` <0.5 и *10<aniso-ratio, `theta=1.0` <0.5*aniso-ratio;
+      orientation provider 0 vs 1 рад, NaN provider == fallback angle, разный
+      fallback, invalid fallback детерминирован, non-finite lon/lat -> 0, z
+      игнорируется, invalid fields -> defaults; simplex — var>0.005, оба знака,
+      >450 уникальных из 512, continuity шаг 1e-4 <0.01, octaves/lacunarity/gain/
+      frequency влияют, octaves 9==8, non-finite -> 0; detail 2D/3D — в `[-1,1]`,
+      var>0.01, оба знака, continuity шаг 1e-7 <1e-5; tight seam `0/2pi` <=1e-5 и
+      continuity `±1e-6` <=1e-4 (gabor + simplex); defaults/validate/parse stub
+      сохранены.
+    - Counts WSL g++ 14.2.0 `-O1 -Wall -Wextra -Wpedantic -Werror`:
+      `test_noise_plugins_builtin` 21/1080 -> **27/2406**;
+      `test_full_pipeline` 17/60785 -> **17/132771** (тест не менялся — выросло
+      число вершин/ассертов адаптивного TIN из-за более детального Gabor; жёстких
+      ожиданий 444/33 в тестах не было); `test_sgm_noise_core` 17/272,
+      `test_noise_evaluator` 63/909, `test_noise_stack_fixtures` 19/939,
+      `test_adaptive_tin_h1` 25/466 — без изменений; **18/18 PASS**; header
+      standalone gabor.hpp/simplex.hpp OK.
+
 ## 2.20 Audit trail (aud-dept-p0, aud-dept-full, aud-general-full)
 
 - **aud-dept-p0** — verdict: **pass-with-findings**; findings F1–F4 закрыты
@@ -313,8 +375,9 @@ owner decisions Q1–Q4; реализация — `include/riftfall/sgm/**`, т�
   hardening `bakeToArena`, stale comment `connect_graph.hpp`).
 - **aud-dept-full** — verdict: **pass-with-findings**; major F1/F3/F11/F12/F13
   закрыты W19 (`66868b9`), F1/F3/F11/F12/F13 → CLOSED W19 (см. §2.19, §3 #27–#29,
-  #31, #32). Открытыми остаются F2/F4/F5/F6 + minor F7–F10/F14 (owner/PVU;
-  перечислены в §2.19 и §3 #7, #10, #12, #18, #23–#26, #30) — **не green**.
+  #31, #32). F2 закрыт W20 (§2 п.20, §3 #10); открытыми остаются F4/F5/F6 +
+  minor F7–F10/F14 (owner/PVU; перечислены в §2.19 и §3 #7, #12, #18, #23–#26,
+  #30) — **не green**.
 - **aud-general-full** — verdict: **pass-with-findings**; единственное major
   finding **F-A1** — docs-only рассинхрон errata (W19 описан как незакоммиченный,
   MSVC W19 «за lead/не выполнялся»). F-A1 закрыт этим **Doc Sync Final**:
@@ -386,7 +449,7 @@ remainder-ы, не входящие в literal M1–M10, перечислены 
 Remainder-ы, явно **НЕ** закрытые literal M1–M10 (см. §3): W3-seam
 периодизация закрыта W19 (F1); warp границ полилиний (spec §246) — OPEN, но
 query-warp hook подключён W19 (F3, §2.12); B4 vs branching (literal accumulate);
-gabor/simplex minimal kernels (owner accept/replace, F2); `parse_params(YAML::Node)`
+gabor/simplex production-ядра закрыты W20 (F2, §2 п.20); `parse_params(YAML::Node)`
 stubs; M10 transport remainder; full stage1 CMake path (не прогонялся). Minor
 остатки `aud-dept-full`: F7–F10, F14 (§3 #23–#26, #30).
 
@@ -609,7 +672,7 @@ stubs; M10 transport remainder; full stage1 CMake path (не прогонялс�
 | 7 | B4 vs Stage 4 literal `accumulate`: квалифицировать B4 (functional routing, out-degree <= 1) или делить массу при ветвлении | owner / PVU | **OPEN (aud-dept-full F4)**; W8/W9 accumulate не менялся, тесты наблюдают 9/8 и 11/8 для ветвления; W13 RiverNetwork обрабатывает ветвления консервативно (каждая ветвь — новая reach) |
 | 8 | Хранение границ под warp: `polyline` unwarped + warp только query vs искривление границ `warp(p)` при записи/SHM (spec §246/§248) | owner / PVU | Частично W19 (F3): query-warp hook (`makeCurlPlateWarp` + `PlateTectonics::setWarp`) подключён в full_pipeline; сохранённые полилинии границ по-прежнему **unwarped** — искривление при записи/SHM остаётся OPEN (см. §2.12) |
 | 9 | W3-seam для `gabor`, `simplex`, `value`, `perlin`, `ridged_simplex`: периодизация по lon как у curl | PVU / W3-follow-up | **CLOSED W19 (F1)**: все пять переведены на цилиндрическое/хордовое вложение, периодичны на seam `0/2π` и непрерывны (см. §2.13; тесты builtin/evaluator/full_pipeline) |
-| 10 | gabor/simplex минимальные ядра M1-B (шапки: «NOT production Gabor model» / «NOT final production simplex»): принять или заменить каноническими ядрами spec v2.0 | owner / PVU | **OPEN owner (aud-dept-full F2)**: текущие ядра — M1-B smoke-путь с точным `NoisePlugin` ABI; W19 добавил seam-периодичность, но не заменял ядра на канонические production-модели spec v2.0 |
+| 10 | gabor/simplex минимальные ядра M1-B (шапки: «NOT production Gabor model» / «NOT final production simplex»): принять или заменить каноническими ядрами spec v2.0 | owner / PVU | **CLOSED W20 (F2)** owner «Заменить»: production Simplex (2D/3D канонический + FBM) и production Gabor (sparse-convolution, jittered lattice, Seam wrap, energy norm); ABI/params/стадии сохранены; `[Г]` формулы и counts — §2 п.20, §4; 18/18 PASS |
 | 11 | Подтвердить объём M3/M4: FlowGraph-level vs Stage 5 RiverNetwork extraction | owner / PVU | CLOSED W13: Stage 5 RiverNetwork extraction реализован (`A_crit`, Strahler, сегментация, mixed Surface→Ponor→Sub→Spring→Surface); M3/M4 приняты закрытыми |
 | 12 | `generator_seed` меняет и геометрию плит: §9.2 «same structure» проверено только на уровне YAML/плана | architect / owner | **OPEN (aud-dept-full F6)** `[Г1]` W18: `PlateTectonics` сеется `generatorSeed`; §9.2 structure same проверяется на уровне YAML/плана (`yaml_hash`, layer ids/stages/plugins, `map_id`), не на геометрии плит |
 | 13 | `map_id` как дополнительный gate в runtime (§7 называет только `yaml_hash` + `generator_seed`) | PVU / AVU | `[Г]` W12: `RuntimeChunkGen::create()` дополнительно требует `arena.map_id == plan.map_id`; gate §7 расширен осознанно (защита идентичности плана/арены) |
@@ -650,7 +713,7 @@ stubs; M10 transport remainder; full stage1 CMake path (не прогонялс�
   |---|---|---|
   | `test_cyl_coord` | 8 | 188 |
   | `test_sgm_noise_core` | 17 | 272 |
-  | `test_noise_plugins_builtin` | 21 | 1080 |
+  | `test_noise_plugins_builtin` | 27 | 2406 |
   | `test_noise_stack_compiler` | 24 | 594 |
   | `test_noise_validator` | 22 | 603 |
   | `test_noise_evaluator` | 63 | 909 |
@@ -665,7 +728,7 @@ stubs; M10 transport remainder; full stage1 CMake path (не прогонялс�
   | `test_streamlines_sedimentation` | 8 | 3258 |
   | `test_adaptive_tin_h1` | 25 | 466 |
   | `test_yaml_loader` | 48 | 1569 |
-  | `test_full_pipeline` | 17 | 60785 |
+  | `test_full_pipeline` | 17 | 132771 |
 
   Прирост к P0-базе: `runtime` 38/7208 → 44/9894 (W18 sparse-overlay тесты +
   Fix-R15 `h_tect` тесты) → **47/9963** (W19 F12 RBF overflow, F13 validate_plan
@@ -679,6 +742,14 @@ stubs; M10 transport remainder; full stage1 CMake path (не прогонялс�
   (W18). Счётчики 18 сьютов W18 совпадают с MSVC offline CMake build (см. ниже);
   W19 перепроверен WSL g++ 14.2.0 (18/18 PASS); после W19/Fix-R16 offline
   MSVC build + `ctest` **18/18 Passed** подтверждён независимо (см. ниже).
+  **W20** (production Gabor/Simplex, §2 п.20): WSL g++ 14.2.0 — `builtin`
+  21/1080 → **27/2406** (6 новых test cases: sparse-convolution экстремумы,
+  анизотропия/ориентация/fallback, simplex FBM свойства, detail 2D/3D,
+  tight seam ±1e-6, defaults/validate/parse stub); `full_pipeline`
+  17/60785 → **17/132771** (код теста не менялся — выросло число вершин
+  адаптивного TIN/ассертов из-за более детального Gabor; жёстких ожиданий
+  444 вершин/33 sparse в тестах не было); остальные 16 сьютов без изменений;
+  **18/18 PASS**; standalone-компиляция `gabor.hpp`/`simplex.hpp` OK.
 
 - **ASan/UBSan:** три независимых прогона, все clean:
   - P0-подмножество (W0–W12) — `aud-dept-p0`;
@@ -780,6 +851,7 @@ Doc Sync Final — этот документ, in-place поверх `44dad86` (�
 | W19 | `66868b9` | `fix(noise/plate/runtime): W19 final fix-wave - seam-periodic plugins, curl plate warp, RBF guard, validate_plan` — финальный fix-wave по `aud-dept-full`: F1 seam-периодизация W3-плагинов (`noise/plugins/{gabor,simplex,value,perlin,ridged_simplex}.hpp`), F3 curl warp hook в `pipeline/h1.hpp` + `test_full_pipeline`, F12 RBF overflow guard (`runtime/rbf.hpp`), F13 `validate_plan` в `runtime/chunk_gen.hpp` + `[G]` 11/12, F11 docs (`fixtures/noise` README/yaml-комментарии, `bake/bake.hpp` rivers, эта errata); тесты `test_noise_plugins_builtin` 21/1080, `test_noise_evaluator` 63/909, `test_runtime` 47/9963, `test_full_pipeline` 17/60785; 18/18 PASS |
 | Fix-R16 | `44dad86` | `test: Fix-R16 - rename MSVC far macro identifier in test_runtime (W19 regression)` — в `tests/test_runtime.cpp` переименован идентификатор, конфликтовавший с MSVC-макросом `far` (W19-регрессия); после него MSVC offline build + `ctest` 18/18 Passed |
 | Doc Sync Final | рабочее дерево поверх `44dad86` (in-place, `worktree:false`; коммит создаёт lead) | `docs: sync spec-errata` — закрытие F-A1 (`aud-general-full`, docs-only): HEAD `44dad86` (= W19 `66868b9` + Fix-R16 `44dad86`), §4 MSVC `ctest` 18/18 Passed после W19/Fix-R16, ASan/UBSan W19 4/4 clean (AVU General), §2.20 audit trail, явный список open items; код/тесты/CMake/spec v2.0 не менялись |
+| W20 | рабочее дерево поверх `44dad86` (in-place, `worktree:false`; коммит создаёт lead) | `feat(noise): W20 production Gabor + Simplex` — `noise/plugins/simplex.hpp` (канонический Simplex 2D/3D + FBM), `noise/plugins/gabor.hpp` (sparse-convolution Gabor: jittered lattice на цилиндре, wrap lon-ячеек по M, Gabor kernel с анизотропией, orientation provider/fallback, energy norm), `tests/test_noise_plugins_builtin.cpp` (21/1080 → 27/2406), errata §2 п.20/#10/F2/counts; ABI/params/стадии сохранены; `full_pipeline` 17/60785 → 17/132771 без правки теста; WSL g++ 14.2.0 **18/18 PASS** |
 
 Примечания к таблице:
 
@@ -810,7 +882,8 @@ Doc Sync Final — этот документ, in-place поверх `44dad86` (�
   — финальный fix-wave F1/F3/F11/F12/F13; Fix-R16 (`44dad86`) — MSVC-rename
   `far`-идентификатора в `test_runtime.cpp`.
 - Документ синхронизирован по факту: HEAD `44dad86` = W19 `66868b9` + Fix-R16
-  `44dad86`; Doc Sync Final внесён in-place (`worktree:false`, один writer).
+  `44dad86`; Doc Sync Final и W20 внесены in-place (`worktree:false`, один
+  writer на срез; коммит создаёт lead).
 
 ---
 
@@ -865,7 +938,10 @@ Doc Sync Final — этот документ, in-place поверх `44dad86` (�
   `noise/noise_validator.hpp`, `noise/noise_evaluator.hpp`, `noise/plugins/*.hpp`,
   `core/stage.hpp` — Q1, parser hook/C1, правила 1–11, стадии, B16, seam curl;
   W19: seam-периодизация `gabor`/`simplex`/`value`/`perlin`/`ridged_simplex`
-  (см. шапки плагинов, [Г] формулы).
+  (см. шапки плагинов, [Г] формулы). W20: production-ядра `gabor.hpp`
+  (sparse-convolution Gabor, jittered lattice на цилиндре, energy norm) и
+  `simplex.hpp` (канонический Simplex 2D/3D + FBM) — [Г] формулы в шапках,
+  §2 п.20.
 - `tests/fixtures/noise/README.md` — данные/эталон фикстур и errata §6.3/§6.4;
   W17 file loader читает их с диска, `test_noise_stack_fixtures.cpp` — C++
   эквиваленты + строковые drift-инварианты (W19 F11).
