@@ -1346,3 +1346,94 @@ in-place поверх `13931a8` (рабочее дерево; коммит со�
 - `tests/fixtures/noise/README.md` — данные/эталон фикстур и errata §6.3/§6.4;
   W17 file loader читает их с диска, `test_noise_stack_fixtures.cpp` — C++
   эквиваленты + строковые drift-инварианты (W19 F11).
+
+---
+
+## 7. Векторный перенос V4c (W27–W32)
+
+Источник: Python-клон `\workstation\e\Sessions\service_sim_topology\repos\Riftfall-SGM-clone`
+(commit `32e19b4`, сессия `ses_d868c244dffeYozIKjYhWEZFjA`), read-only. Карта переноса —
+`docs/architecture/v4c-simulation-port-mapping.md` (W27). Реализация — header-only C++20,
+std-only, offline; namespace `riftfall::sgm::{climate,vector_regions,exporters,worldsim}`
+(`export` — keyword C++, поэтому `exporters`).
+
+### 7.1 Что реализовано
+
+| Волна | Модули | Тесты (WSL g++ 14.2, cases/assertions) |
+|---|---|---|
+| W28 shared climate | `climate/{common,ice,albedo,insolation,moisture,ebalance,solver,sampling,classify,terrain_flow,wind,ocean}.hpp` | `test_climate_ice_albedo_insolation` 21/3364, `test_climate_moisture_ebalance` 15/1755, `test_climate_solver_sampling` 7/1003, `test_climate_classify` 18/48, `test_climate_wind` 6/62, `test_climate_ocean` 7/199 |
+| W29 vector_regions | `vector_regions/{domain_graph,policy,spherical_ops,dissolve,coverage,mesh_adapter,hydro,relief_builder,transport,domain_aggregation,domain_energy,domain_wind,domain_ocean,domain_moisture,domain_transport,domain_climate,vector_export}.hpp`, `climate/polygons.hpp` | `test_vector_domain_graph_geometry` 12/366, `test_vector_relief_aggregation` 18/1220, `test_vector_transport_energy` 22/1040, `test_vector_wind_transport` 9/113, `test_vector_ocean_transport` 18/386, `test_vector_transport_moisture` 16/116, `test_vector_climate_export` 24/143 |
+| W30 export | `export/{sha256,vector_regions_schema,vector_cli,state_export,field_export,overlays,vector_writers}.hpp` | `test_export_vector_cli` 11/159, `test_export_state_field` 13/237, `test_export_vector_writers` 8/57 |
+| W31 world-sim | `worldsim/{json_lite,map_import,plan_export}.hpp` | `test_worldsim_map_import_plan_export` 12/83 |
+| W32 e2e | `vector_regions/vector_pipeline.hpp` (`runPipelineVector`) | `test_vector_pipeline` 5/117 |
+
+### 7.2 Решения/упрощения [G]
+
+1. `climate/mesh.py` (icosahedral mesh) и legacy grid/mesh writers не портируются:
+   vector-first C++ использует DomainGraph/TIN; mesh — superseded. `mesh_adapter.hpp`
+   адаптирует готовый `CellGraph` → DomainGraph.
+2. `weather.py` — не отдельная C++-модель; `vector_cli` даёт минимальный placeholder
+   `weather_model` ([G]); целевой контракт — runtime.
+3. `state_export.build_geology_scaffold` (plates/faults/basins/resources) не портируется
+   (climate-only срез `planet.state/1`); ice semantics (real `ice_source` vs temperature
+   proxy, `proxy=true`) сохранены буквально, включая shape/NaN ошибки.
+4. Сферическая геометрия (`spherical_ops`/`dissolve`/`relief_builder`) — собственная
+   реализация вместо Python `spherely`; golden Python (площади/центроиды/shared_length до
+   1e-9) не воспроизводятся бит-в-бит. Тесты проверяют инварианты (validate().ok, сумма
+   площадей = 4πR² с допуском, симметрия соседей, нормировка representative_xyz, отсутствие
+   seam-jump) и golden, пересчитанные от C++-геометрии (допуск 1e-1).
+5. `field_export.hpp` — реестр полей `planet.field/1` и `unavailable`-семантика (ice.* без
+   реального льда, moisture decomposition без ключей, wind.psi/currents.psi/zetaTau без
+   ключа — unavailable, НЕ нули); `state_export`/`field_export` используют `worldsim::JsonValue`.
+6. `vector_cli` — строгая sea-ice проекция (`_proj1`: неверная длина → компонент пропущен;
+   `_proj12`: только 12xN/Nx12; annual обязателен; без resize/truncation); `schema`
+   `planet.vector-regions/1` round-trip.
+7. `vector_writers`/`overlays` — graticule генерируется в `maps/graticule/`; skeleton
+   hillshade/coast — на вызывающем (контракт Python); `currents.lines` присутствует даже
+   при 0 features; `overlays.json` не перезаписывает skeleton; `layers.json`
+   (`planet.layers/1`); sha256 (`export/sha256.hpp`) для `producer.inputsDigest`/block bytes.
+8. `worldsim` JSON (`json_lite.hpp`) — std-only, `double`-числа, порядок ключей сохраняется;
+   cache key — raw composite (не SHA-256), `std::round` half-away; `exportPlans` пишет
+   `c<cx>_<cz>.json` + `world.json`.
+9. W32 `runPipelineVector` — порядок стадий Python `STAGE_MAP`: aggregation → energy →
+   energy_transport → wind → ocean → sea_ice → moisture → water_transport → classify →
+   export; S1-нормализация sea-ice встроена (annual missing/wrong-size/non-finite/all-zero
+   `max|abs|<=1e-9` → `sea_ice=nullopt`, diag fallback); land-only Köppen/biomes;
+   детерминизм bit-identical. Точные числа отличаются от Python из-за сферической геометрии
+   [G] (сравниваются n_domains/структура/диапазоны).
+10. ODR-унификация при интегральной сборке: `climate/classify.hpp` `DEFAULT_BELTS` →
+    `kClassifyDefaultBelts`; в `vector_regions` канонические `divergence`/`antisymmetryCheck`/
+    `antisymmetry_check`/`fluxResidualSum`/`conductance` (guarded aliases), доменные
+    варианты переименованы (`transport*`, `energy*`, `wind*`, `ocean*`,
+    `waterMassBalance`).
+11. MSVC-совместимость (lead-регрессия, WSL+MSVC): `M_PI` guard в
+    `test_climate_classify.cpp`; переименование идентификаторов `near`/`far` (макросы
+    `windef.h`) в `test_climate_solver_sampling.cpp` (`near_vals`),
+    `test_vector_domain_graph_geometry.cpp` и `test_vector_relief_aggregation.cpp`
+    (`approx`, `far_piece`); `ifstream::close()` перед `remove`/`remove_all` в
+    Windows-тестах; tie-aware проверка `landform_class` для центроида на границе ячейки
+    (libm ulp GCC vs MSVC).
+12. Lead inline (HYAI-DEL-01): `include/riftfall/sgm/climate/common.hpp` (typed seam:
+    `CellGraph`, `Vec3`, константы, `lonLatToXyz`/`haversineM`/`wrapLonDeg`), литеральные
+    правки тестов из п.11 и документация.
+
+### 7.3 Не портировано / отложено
+
+- `climate/regions.py`, `climate/point.py`, полная `climate/weather.py`, `cache_store.py`
+  (pkl, SKIP), viewer/PNG/веб, legacy grid writers.
+- Real vector sea-ice wiring (domain_ocean hooks) — deferred; до wiring proxy обязателен.
+- T14 streamlines для vector currents — не реализуется (seed-step metadata хранится).
+- Вне объёма: остальные world-sim модули (`delta*`, plugins, runtime, world_store,
+  gplates_convert, plate_history, world_dsl).
+
+### 7.4 Верификация
+
+- WSL Debian, g++ 14.2.0: `verify_wsl.sh` — **36/36 PASS** (18 старых + 18 новых сьютов),
+  флаги `-std=c++20 -O1 -Wall -Wextra -Wpedantic -Werror`.
+- MSVC 2022 (14.42.34433), offline CMake/NMake (`Q:/Temp/riftfall-build-offline`):
+  сборка всех целей успешна, `ctest` — **36/36 Passed**.
+- Старые сьюты (WSL): adaptive 28/2903, bake 39/4833, cyl 8/188, flow_connects 31/4356,
+  full_pipeline 18/142851, noise_evaluator 63/909, noise_plugins_builtin 27/2406,
+  noise_stack_compiler 24/594, noise_stack_fixtures 19/939, noise_validator 22/603,
+  plate_voronoi 52/45595, river_stream_power 35/1161, runtime 47/10329, sgm_noise_core
+  17/272, streamlines 10/3358, thermal 33/3391, tin_flow 42/4203, yaml 48/1569.
