@@ -62,6 +62,45 @@ river::RiverReach mkReach(std::uint32_t up, std::uint32_t down,
     return r;
 }
 
+struct ManualVert {
+    double lon;
+    double lat;
+    double elev;
+};
+
+core::Result<tin_ns::Tin> makeManualTinAt(const std::vector<ManualVert>& pts) {
+    std::vector<tin_ns::TinVertex> vs;
+    vs.reserve(pts.size());
+    for (const ManualVert& m : pts) {
+        tin_ns::TinVertex v;
+        v.pos = mkPt(m.lon, m.lat);
+        v.baseElevation = static_cast<float>(m.elev);
+        v.kind = NodeKind::Regular;
+        vs.push_back(v);
+    }
+    return tin_ns::Tin::build(std::move(vs), {});
+}
+
+// F10 expected blend helper: given old elevation and a list of (weight,
+// target), returns the documented result (0 -> old, 1 -> legacy lerp, >1 ->
+// weighted-average target with clamped total weight). Independent test-side
+// re-implementation of sedimentation.hpp [G] 5.
+double expectedSedBlend(double oldE,
+                        const std::vector<std::pair<double, double>>& wt) {
+    if (wt.empty()) return oldE;
+    if (wt.size() == 1) return oldE + (wt[0].second - oldE) * wt[0].first;
+    double sumW = 0.0;
+    double sumWT = 0.0;
+    for (const auto& p : wt) {
+        sumW += p.first;
+        sumWT += p.first * p.second;
+    }
+    double alpha = sumW;
+    if (alpha > 1.0) alpha = 1.0;
+    if (alpha < 0.0) alpha = 0.0;
+    return oldE + (sumWT / sumW - oldE) * alpha;
+}
+
 bool sameDoubleBits(double a, double b) {
     return std::memcmp(&a, &b, sizeof(double)) == 0;
 }
@@ -711,7 +750,7 @@ TEST_CASE("sedimentation: seam symmetry, invalid params/tin/reach, empty no-op")
     }
 }
 
-TEST_CASE("sedimentation: nearest reach and deterministic tie-break") {
+TEST_CASE("sedimentation: per-reach d_effect, tie-break and overlap (F10)") {
     // Manual face-less TIN: fallback base elevation is the nearest TIN vertex.
     auto mkManualTin = [](const std::vector<std::pair<double, double>>& latElev) {
         std::vector<tin_ns::TinVertex> vs;
@@ -747,25 +786,28 @@ TEST_CASE("sedimentation: nearest reach and deterministic tie-break") {
         sp.distanceFalloff = 1.0f;
         sp.useReachFloodplain = true;
 
-        // Order [wide, narrow]: earliest reach wins the tie -> effect.
+        // F10: EVERY reach has its own d_effect. The narrow reach (d = 0.05)
+        // never reaches the vertex at dist 0.1; the wide reach contributes in
+        // both orders. weight = 1 - 0.1/0.2 = 0.5; base = 0.2 ->
+        // new = 0.5 + (0.2-0.5)*0.5 = 0.35.
         tin_ns::Tin tA = t0.value();
         river::RiverNetwork netA;
         netA.reaches.push_back(wide.reaches[0]);
         netA.reaches.push_back(narrow.reaches[0]);
         REQUIRE(erosion::sedimentation(tA, netA, sp).ok());
-        // weight = 1 - 0.1/0.2 = 0.5; base = 0.2 -> 0.5 + (0.2-0.5)*0.5 = 0.35
         CHECK(std::fabs(static_cast<double>(tA.vertices[0].baseElevation) - 0.35) < 1e-5);
 
-        // Order [narrow, wide]: earliest reach now has d = 0.05 -> untouched.
         tin_ns::Tin tB = t0.value();
         river::RiverNetwork netB;
         netB.reaches.push_back(narrow.reaches[0]);
         netB.reaches.push_back(wide.reaches[0]);
         REQUIRE(erosion::sedimentation(tB, netB, sp).ok());
-        CHECK(tB.vertices[0].baseElevation == 0.5f);
+        CHECK(std::fabs(static_cast<double>(tB.vertices[0].baseElevation) - 0.35) < 1e-5);
+        CHECK(sameDoubleBits(static_cast<double>(tA.vertices[0].baseElevation),
+                             static_cast<double>(tB.vertices[0].baseElevation)));
     }
 
-    // Nearest reach wins by distance (near at +0.05 vs far at -0.2).
+    // Overlapping reaches with different base levels blend (F10).
     {
         auto t0 = mkManualTin({{0.0, 0.5}, {0.05, 0.1}, {-0.2, 0.9}});
         REQUIRE(t0.ok());
@@ -778,7 +820,7 @@ TEST_CASE("sedimentation: nearest reach and deterministic tie-break") {
         river::RiverReach farR =
             mkReach(2, 3, {mkPt(0.5, -0.2), mkPt(0.7, -0.2)}, 1);
         farR.floodplainWidth = 0.4f;
-        net.reaches.push_back(farR);   // put far first; nearest still must win
+        net.reaches.push_back(farR);   // order does not matter (canonical sum)
         net.reaches.push_back(nearR);
 
         erosion::SedimentationParams sp;
@@ -789,9 +831,285 @@ TEST_CASE("sedimentation: nearest reach and deterministic tie-break") {
         sp.useReachFloodplain = true;
 
         REQUIRE(erosion::sedimentation(t, net, sp).ok());
-        // base = 0.1, dist = 0.05, d = 0.4 -> weight = 0.875
-        // new = 0.5 + (0.1 - 0.5) * 0.875 = 0.15
-        CHECK(std::fabs(static_cast<double>(t.vertices[0].baseElevation) - 0.15) < 1e-5);
+        // near: dist 0.05, d 0.4 -> w = 0.875, target = 0.1
+        // far : dist 0.20, d 0.4 -> w = 0.5,   target = 0.9
+        // sumW = 1.375 (alpha 1) -> avg = (0.875*0.1 + 0.5*0.9)/1.375
+        const double wNear = 1.0 - 0.05 / 0.4;
+        const double wFar = 1.0 - 0.2 / 0.4;
+        const double expected = 0.5 + (((wNear * 0.1 + wFar * 0.9) / (wNear + wFar)) - 0.5) * 1.0;
+        CHECK(std::fabs(static_cast<double>(t.vertices[0].baseElevation) - expected) < 1e-5);
+    }
+}
+
+TEST_CASE("sedimentation F10: overlapping reaches blend with weights, falloff, strength") {
+    // Face-less manual TIN: v0 is the vertex under test at lat 0 (old 0.3);
+    // the two channel base levels are 0.2 (lat +0.05) and 0.8 (lat -0.1).
+    const std::vector<ManualVert> pts{
+        {0.5, 0.0, 0.3}, {0.5, 0.05, 0.2}, {0.5, -0.1, 0.8}};
+    const double distA = 0.05;
+    const double distB = 0.10;
+    const double dEff = 0.2;
+    const double baseA = 0.2;
+    const double baseB = 0.8;
+    const double oldE = 0.3;
+
+    river::RiverReach reachA =
+        mkReach(0, 1, {mkPt(0.5, 0.05), mkPt(0.7, 0.05)}, 1);
+    river::RiverReach reachB =
+        mkReach(2, 3, {mkPt(0.5, -0.1), mkPt(0.7, -0.1)}, 1);
+    reachA.floodplainWidth = static_cast<float>(dEff);
+    reachB.floodplainWidth = static_cast<float>(dEff);
+
+    auto runCase = [&](double strength, double falloff, bool withA, bool withB,
+                       bool reverseOrder) {
+        auto tr = makeManualTinAt(pts);
+        REQUIRE(tr.ok());
+        tin_ns::Tin t = tr.value();
+        river::RiverNetwork net;
+        if (reverseOrder) {
+            if (withB) net.reaches.push_back(reachB);
+            if (withA) net.reaches.push_back(reachA);
+        } else {
+            if (withA) net.reaches.push_back(reachA);
+            if (withB) net.reaches.push_back(reachB);
+        }
+        erosion::SedimentationParams sp;
+        sp.influenceDistance = 0.05f;
+        sp.baseGradient = 0.0f;
+        sp.strength = static_cast<float>(strength);
+        sp.distanceFalloff = static_cast<float>(falloff);
+        sp.useReachFloodplain = true;
+        REQUIRE(erosion::sedimentation(t, net, sp).ok());
+        return static_cast<double>(t.vertices[0].baseElevation);
+    };
+
+    auto weightFor = [dEff](double dist, double strength, double falloff) {
+        double ratio = 1.0 - dist / dEff;
+        if (ratio < 0.0) ratio = 0.0;
+        if (ratio > 1.0) ratio = 1.0;
+        double w = strength * std::pow(ratio, falloff);
+        if (w > 1.0) w = 1.0;
+        if (w < 0.0) w = 0.0;
+        return w;
+    };
+
+    // 1) Linear falloff, full strength: both weights contribute; result is
+    // strictly between the two single-reach results and closer to the nearer
+    // (stronger) reach A.
+    {
+        const double wA = weightFor(distA, 1.0, 1.0);
+        const double wB = weightFor(distB, 1.0, 1.0);
+        CHECK(wA == doctest::Approx(0.75));
+        CHECK(wB == doctest::Approx(0.5));
+        const double singleA = runCase(1.0, 1.0, true, false, false);
+        const double singleB = runCase(1.0, 1.0, false, true, false);
+        const double both = runCase(1.0, 1.0, true, true, false);
+        const double expected = expectedSedBlend(
+            oldE, {{wA, baseA}, {wB, baseB}});
+        CHECK(singleA == doctest::Approx(expectedSedBlend(oldE, {{wA, baseA}})));
+        CHECK(singleB == doctest::Approx(expectedSedBlend(oldE, {{wB, baseB}})));
+        CHECK(both == doctest::Approx(expected));
+        CHECK(both > std::min(singleA, singleB));
+        CHECK(both < std::max(singleA, singleB));
+        // Reach order is irrelevant (canonical contribution sorting).
+        const double bothRev = runCase(1.0, 1.0, true, true, true);
+        CHECK(sameDoubleBits(both, bothRev));
+    }
+
+    // 2) distanceFalloff exponent changes the per-reach weights (w_i =
+    // strength * ratio^falloff) and therefore the blended target.
+    {
+        const double wA = weightFor(distA, 1.0, 2.0);
+        const double wB = weightFor(distB, 1.0, 2.0);
+        CHECK(wA == doctest::Approx(0.75 * 0.75));
+        CHECK(wB == doctest::Approx(0.25));
+        const double both = runCase(1.0, 2.0, true, true, false);
+        const double bothLin = runCase(1.0, 1.0, true, true, false);
+        const double expected = expectedSedBlend(
+            oldE, {{wA, baseA}, {wB, baseB}});
+        CHECK(both == doctest::Approx(expected));
+        CHECK(both != doctest::Approx(bothLin));
+    }
+
+    // 3) Partial strength: sum of weights < 1 is used as the lerp alpha.
+    {
+        const double wA = weightFor(distA, 0.6, 1.0);
+        const double wB = weightFor(distB, 0.6, 1.0);
+        CHECK(wA + wB < 1.0);
+        const double both = runCase(0.6, 1.0, true, true, false);
+        const double expected = expectedSedBlend(
+            oldE, {{wA, baseA}, {wB, baseB}});
+        CHECK(both == doctest::Approx(expected));
+    }
+
+    // 4) Weight saturation: two strong overlapping reaches sum > 1 -> alpha
+    // is clamped to 1 (lerp fully to the weighted-average target).
+    {
+        const double both = runCase(1.0, 1.0, true, true, false);
+        // Dist == 0 reaches would give w=1 each; verify clamping via ratio 0.75
+        // and 0.5 is 1.25 > 1 and result equals the bare average target.
+        const double wA = weightFor(distA, 1.0, 1.0);
+        const double wB = weightFor(distB, 1.0, 1.0);
+        CHECK(wA + wB > 1.0);
+        const double avg = (wA * baseA + wB * baseB) / (wA + wB);
+        CHECK(both == doctest::Approx(avg));
+    }
+}
+
+TEST_CASE("sedimentation F10: order invariance, far untouched, seam overlap, identical targets") {
+    // 1) Order invariance + far vertex untouched bit-for-bit.
+    {
+        const std::vector<ManualVert> pts{
+            {0.5, 0.0, 0.3}, {0.5, 0.05, 0.2}, {0.5, -0.1, 0.8},
+            {0.5, 1.2, 0.7}};  // lat 1.2 is far from both channels
+        river::RiverReach reachA =
+            mkReach(0, 1, {mkPt(0.5, 0.05), mkPt(0.7, 0.05)}, 1);
+        river::RiverReach reachB =
+            mkReach(2, 3, {mkPt(0.5, -0.1), mkPt(0.7, -0.1)}, 1);
+        reachA.floodplainWidth = 0.2f;
+        reachB.floodplainWidth = 0.2f;
+        erosion::SedimentationParams sp;
+        sp.influenceDistance = 0.05f;
+        sp.baseGradient = 0.0f;
+        sp.strength = 1.0f;
+        sp.distanceFalloff = 1.0f;
+        sp.useReachFloodplain = true;
+
+        auto tr = makeManualTinAt(pts);
+        REQUIRE(tr.ok());
+        tin_ns::Tin tAB = tr.value();
+        tin_ns::Tin tBA = tr.value();
+        river::RiverNetwork netAB;
+        netAB.reaches.push_back(reachA);
+        netAB.reaches.push_back(reachB);
+        river::RiverNetwork netBA;
+        netBA.reaches.push_back(reachB);
+        netBA.reaches.push_back(reachA);
+        REQUIRE(erosion::sedimentation(tAB, netAB, sp).ok());
+        REQUIRE(erosion::sedimentation(tBA, netBA, sp).ok());
+        for (std::size_t i = 0; i < tAB.vertices.size(); ++i) {
+            CHECK(sameDoubleBits(static_cast<double>(tAB.vertices[i].baseElevation),
+                                 static_cast<double>(tBA.vertices[i].baseElevation)));
+        }
+        // Far vertex unchanged bit-for-bit (outside every d_effect).
+        CHECK(sameDoubleBits(static_cast<double>(tAB.vertices[3].baseElevation),
+                             static_cast<double>(tr.value().vertices[3].baseElevation)));
+        // Near vertex did blend.
+        CHECK(tAB.vertices[0].baseElevation != tr.value().vertices[0].baseElevation);
+    }
+
+    // 2) Seam: two reaches on opposite sides of lon == 0 both contribute to a
+    // vertex at the seam (wrap-aware distances, bases from both channels).
+    {
+        const std::vector<ManualVert> pts{
+            {0.0, 0.0, 0.3},                       // vertex on the seam
+            {0.04, 0.0, 0.2},                      // channel A base
+            {core::kTwoPi - 0.04, 0.0, 0.8},       // channel B base (across seam)
+            {0.0, 1.2, 0.7}};                      // far vertex
+        auto mkVertical = [](double lon) {
+            std::vector<CylCoord> pl;
+            for (int k = 0; k <= 20; ++k) {
+                pl.push_back(mkPt(lon, -0.2 + 0.02 * static_cast<double>(k)));
+            }
+            river::RiverReach r = mkReach(0, 1, std::move(pl), 1);
+            r.floodplainWidth = 0.1f;
+            return r;
+        };
+        erosion::SedimentationParams sp;
+        sp.influenceDistance = 0.05f;
+        sp.baseGradient = 0.0f;
+        sp.strength = 1.0f;
+        sp.distanceFalloff = 1.0f;
+        sp.useReachFloodplain = true;
+
+        auto tr = makeManualTinAt(pts);
+        REQUIRE(tr.ok());
+        tin_ns::Tin t = tr.value();
+        river::RiverNetwork net;
+        net.reaches.push_back(mkVertical(0.04));
+        net.reaches.push_back(mkVertical(core::kTwoPi - 0.04));
+        REQUIRE(erosion::sedimentation(t, net, sp).ok());
+        // Both reaches are at wrap-aware distance 0.04 <= d 0.1 -> ratio 0.6,
+        // w = 0.6 each; targets 0.2 and 0.8 -> avg 0.5, sumW 1.2 -> alpha 1.
+        CHECK(std::fabs(static_cast<double>(t.vertices[0].baseElevation) - 0.5) < 1e-5);
+        CHECK(sameDoubleBits(static_cast<double>(t.vertices[3].baseElevation),
+                             static_cast<double>(tr.value().vertices[3].baseElevation)));
+
+        // Sanity: each channel alone moves the seam vertex toward its own base.
+        auto trA = makeManualTinAt(pts);
+        REQUIRE(trA.ok());
+        tin_ns::Tin tA = trA.value();
+        river::RiverNetwork netA;
+        netA.reaches.push_back(mkVertical(0.04));
+        REQUIRE(erosion::sedimentation(tA, netA, sp).ok());
+        CHECK(tA.vertices[0].baseElevation < 0.3f);
+        auto trB = makeManualTinAt(pts);
+        REQUIRE(trB.ok());
+        tin_ns::Tin tB = trB.value();
+        river::RiverNetwork netB;
+        netB.reaches.push_back(mkVertical(core::kTwoPi - 0.04));
+        REQUIRE(erosion::sedimentation(tB, netB, sp).ok());
+        CHECK(tB.vertices[0].baseElevation > 0.3f);
+    }
+
+    // 3) Two overlapping reaches with identical targets == one single reach
+    // carrying the summed strength.
+    {
+        const std::vector<ManualVert> pts{{0.5, 0.0, 0.3}, {0.5, 0.1, 0.2}};
+        river::RiverReach r =
+            mkReach(0, 1, {mkPt(0.5, 0.1), mkPt(0.7, 0.1)}, 1);
+        r.floodplainWidth = 0.2f;  // dist 0.1 -> ratio 0.5
+
+        // Single reach strength 0.7 -> w = 0.7 * 0.5 = 0.35.
+        erosion::SedimentationParams spSingle;
+        spSingle.influenceDistance = 0.05f;
+        spSingle.baseGradient = 0.0f;
+        spSingle.strength = 0.7f;
+        spSingle.distanceFalloff = 1.0f;
+        spSingle.useReachFloodplain = true;
+        auto trS = makeManualTinAt(pts);
+        REQUIRE(trS.ok());
+        tin_ns::Tin tSingle = trS.value();
+        river::RiverNetwork netSingle;
+        netSingle.reaches.push_back(r);
+        REQUIRE(erosion::sedimentation(tSingle, netSingle, spSingle).ok());
+        const double expectedSingle = 0.3 + (0.2 - 0.3) * 0.35;
+        CHECK(std::fabs(static_cast<double>(tSingle.vertices[0].baseElevation) -
+                        expectedSingle) < 1e-5);
+
+        // Two identical reaches with strength 0.35 each -> w = 0.175 each,
+        // sum = 0.35, identical target 0.2 => same result as the single call.
+        erosion::SedimentationParams spDouble = spSingle;
+        spDouble.strength = 0.35f;
+        auto trD = makeManualTinAt(pts);
+        REQUIRE(trD.ok());
+        tin_ns::Tin tDouble = trD.value();
+        river::RiverNetwork netDouble;
+        netDouble.reaches.push_back(r);
+        netDouble.reaches.push_back(r);
+        REQUIRE(erosion::sedimentation(tDouble, netDouble, spDouble).ok());
+        CHECK(std::fabs(static_cast<double>(tDouble.vertices[0].baseElevation) -
+                        static_cast<double>(tSingle.vertices[0].baseElevation)) < 1e-6);
+    }
+
+    // 4) Atomic failure: a malformed later reach aborts without changing the
+    // TIN even though the first reach is valid and would contribute.
+    {
+        const std::vector<ManualVert> pts{{0.5, 0.0, 0.3}, {0.5, 0.05, 0.2}};
+        auto tr = makeManualTinAt(pts);
+        REQUIRE(tr.ok());
+        tin_ns::Tin t = tr.value();
+        river::RiverNetwork net;
+        river::RiverReach good =
+            mkReach(0, 1, {mkPt(0.5, 0.05), mkPt(0.7, 0.05)}, 1);
+        good.floodplainWidth = 0.2f;
+        net.reaches.push_back(good);
+        net.reaches.push_back(mkReach(1, 2, {mkPt(0.5, 0.0)}, 1));
+        CHECK(!erosion::sedimentation(t, net, erosion::SedimentationParams{}).ok());
+        for (std::size_t i = 0; i < t.vertices.size(); ++i) {
+            CHECK(sameDoubleBits(static_cast<double>(t.vertices[i].baseElevation),
+                                 static_cast<double>(tr.value().vertices[i].baseElevation)));
+        }
     }
 }
 

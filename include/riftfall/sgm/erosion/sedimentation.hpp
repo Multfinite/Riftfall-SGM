@@ -42,13 +42,14 @@
 // 2. Influence distance d_effect [G]. Per reach:
 //      d_effect = (useReachFloodplain && reach.floodplainWidth > 0)
 //                   ? reach.floodplainWidth : influenceDistance.
-//    A vertex is affected only when its nearest-channel distance
-//    dist <= d_effect (strictly farther vertices are untouched and keep their
-//    original float value bit-for-bit).
+//    A reach contributes to a vertex only when that reach's nearest-channel
+//    distance dist <= d_effect (strictly farther reaches are skipped and do
+//    not modify the vertex).
 //
-// 3. Nearest point on the channel network [G]. For every TIN vertex (ascending
-//    vertex index == id, deterministic order) the cylindrical distance to
-//    every polyline segment of every reach is evaluated:
+// 3. Nearest point of each reach [G] (W25/F10 multi-reach). For every TIN
+//    vertex (ascending vertex index == id, deterministic order) and for EVERY
+//    reach independently the cylindrical distance to every polyline segment
+//    is evaluated:
 //      - each segment is projected in a seam-unwrapped local plane anchored
 //        at the vertex longitude: ax = wrapDiffSigned(a.lon - p.lon),
 //        bx = ax + wrapDiffSigned(b.lon - a.lon), x_v = 0; the closest point
@@ -56,12 +57,11 @@
 //        (t = 0 for a zero-length segment);
 //      - dist = sqrt(qx^2 + (qy - p.lat)^2) (same metric as
 //        CylCoord::distanceTo, radial longitude metric);
-//      - reach-major then segment-major scan with a STRICT `dist < bestDist`
-//        update: ties are broken deterministically by the earliest
-//        (reach index, segment index, then t is fixed by the segment)
-//        [G]. A vertex near a seam sees a channel at lon ~ 2*pi and a vertex
-//        at lon ~ 0 as close (wrap-aware projection), so the seam is
-//        transparent and symmetric.
+//      - within one reach the segment scan is ascending with a STRICT
+//        `dist < bestDist` update: ties are broken deterministically by the
+//        earliest segment index [G]. A vertex near a seam sees a channel at
+//        lon ~ 2*pi and a vertex at lon ~ 0 as close (wrap-aware projection),
+//        so the seam is transparent and symmetric.
 //
 // 4. River base elevation at the closest point [G]. The closest point is
 //    canonicalized (wrapLon lon, clampLat lat) and its height is sampled from
@@ -69,19 +69,33 @@
 //    of baseElevation, seam-aware). If the TIN has no faces or the closest
 //    point lies outside every face, the fallback is the baseElevation of the
 //    nearest TIN vertex (wrap-aware CylCoord::distanceTo, ascending id
-//    tie-break) [G].
+//    tie-break) [G]. Applied per contributing reach.
 //
-// 5. Target, blend and falloff [G] (spec line 437):
-//      target = base + baseGradient * dist
-//      ratio  = clamp(1 - dist / d_effect, 0, 1)
-//      weight = clamp(strength * ratio^distanceFalloff, 0, 1)
-//      newElevation = old + (target - old) * weight   (lerp)
+// 5. Target, blend and falloff [G] (spec line 437; W25/F10 multi-reach):
+//    For every contributing reach i:
+//      dist_i   = distance to this reach's closest point
+//      target_i = base_i + baseGradient * dist_i
+//      ratio_i  = clamp(1 - dist_i / d_effect_i, 0, 1)
+//      w_i      = clamp(strength * ratio_i^distanceFalloff, 0, 1)
+//    Contributions with w_i <= 0 are skipped. Then:
+//      0 contributions: vertex unchanged bit-for-bit;
+//      1 contribution : new = old + (target_i - old) * w_i  (legacy W15
+//                       single-reach behaviour, same arithmetic);
+//      >1 contributions [G]: targetAvg = sum(w_i * target_i) / sum(w_i),
+//                       alpha = clamp(sum(w_i), 0, 1),
+//                       new = old + (targetAvg - old) * alpha
+//                       (lerp to the weight-averaged target; overlapping
+//                       floodplains merge, total strength saturates at 1).
+//    Contributions are sorted by the canonical key (dist, lon, lat, weight)
+//    before summation, so the result is independent of the order of reaches
+//    in the network (up to bit-identical double summation) and of ties [G].
 //    At dist == 0 the weight is `strength`; at dist == d_effect the weight is
-//    0 (no change). The base level is the local channel height, so the
-//    floodplain hugs the river bed and rises gently away from it; the
-//    along-channel descent of the bed is inherited by the target, which keeps
-//    the floodplain monotonically descending downstream wherever the river
-//    bed does.
+//    0 (no contribution). Two overlapping reaches with the same target_i give
+//    targetAvg == target_i; weights add (sum clamped to 1). The base level is
+//    the local channel height, so the floodplain hugs the river bed and rises
+//    gently away from it; the along-channel descent of the bed is inherited
+//    by the target, keeping the floodplain monotonically descending
+//    downstream wherever the river bed does.
 //
 // 6. Lowland alluvium [G] (spec line 438). No separate mountain mask is
 //    invented: alluvial contrast comes from (a) the reach floodplain width
@@ -235,6 +249,15 @@ inline core::Result<void> sedimentation(tin::Tin& tin,
         newElev[i] = static_cast<double>(tin.vertices[i].baseElevation);
     }
 
+    struct Contribution {
+        double dist = 0.0;
+        double lon = 0.0;
+        double lat = 0.0;
+        double weight = 0.0;
+    };
+    std::vector<Contribution> contribs;
+    contribs.reserve(net.reaches.size());
+
     for (std::size_t vi = 0; vi < nVerts; ++vi) {
         const core::CylCoord& pv = tin.vertices[vi].pos;
         if (!std::isfinite(pv.lon) || !std::isfinite(pv.lat)) {
@@ -243,13 +266,16 @@ inline core::Result<void> sedimentation(tin::Tin& tin,
         const double pLon = pv.lon;
         const double pLat = pv.lat;
 
-        double bestDist = std::numeric_limits<double>::infinity();
-        std::size_t bestReach = std::numeric_limits<std::size_t>::max();
-        double bestLon = 0.0;
-        double bestLat = 0.0;
-
+        contribs.clear();
+        // Per reach: nearest segment (strict '<' => earliest segment wins
+        // ties within the reach) and its own d_effect [G] 3.
         for (std::size_t ri = 0; ri < net.reaches.size(); ++ri) {
-            const std::vector<core::CylCoord>& pl = net.reaches[ri].polyline;
+            const river::RiverReach& reach = net.reaches[ri];
+            const std::vector<core::CylCoord>& pl = reach.polyline;
+            double bestDist = std::numeric_limits<double>::infinity();
+            double bestLon = 0.0;
+            double bestLat = 0.0;
+            bool found = false;
             for (std::size_t k = 0; k + 1 < pl.size(); ++k) {
                 const core::CylCoord& a = pl[k];
                 const core::CylCoord& b = pl[k + 1];
@@ -274,87 +300,129 @@ inline core::Result<void> sedimentation(tin::Tin& tin,
                 if (!std::isfinite(dist)) continue;
                 if (dist < bestDist) {
                     bestDist = dist;
-                    bestReach = ri;
                     bestLon = core::wrapLon(pLon + qx);
                     bestLat = core::clampLat(qy);
+                    found = true;
                 }
             }
-        }
-        if (bestReach == std::numeric_limits<std::size_t>::max()) continue;
+            if (!found) continue;
 
-        const river::RiverReach& reach = net.reaches[bestReach];
-        double dEffect = defaultDist;
-        if (p.useReachFloodplain && reach.floodplainWidth > 0.0f) {
-            dEffect = static_cast<double>(reach.floodplainWidth);
-        }
-        if (!(dEffect > 0.0) || !std::isfinite(dEffect)) continue;
-        if (!(bestDist <= dEffect)) continue;
+            double dEffect = defaultDist;
+            if (p.useReachFloodplain && reach.floodplainWidth > 0.0f) {
+                dEffect = static_cast<double>(reach.floodplainWidth);
+            }
+            if (!(dEffect > 0.0) || !std::isfinite(dEffect)) continue;
+            if (!(bestDist <= dEffect)) continue;
 
-        double ratio = 1.0 - bestDist / dEffect;
-        if (ratio <= 0.0) continue;  // weight 0 at/beyond the boundary
-        if (ratio > 1.0) ratio = 1.0;
-        double weight = strength * std::pow(ratio, falloffExp);
-        if (!std::isfinite(weight)) {
-            return Res::failure("sedimentation: non-finite blend weight at vertex " +
-                                std::to_string(vi));
+            double ratio = 1.0 - bestDist / dEffect;
+            if (ratio <= 0.0) continue;  // weight 0 at/beyond the boundary
+            if (ratio > 1.0) ratio = 1.0;
+            double weight = strength * std::pow(ratio, falloffExp);
+            if (!std::isfinite(weight)) {
+                return Res::failure("sedimentation: non-finite blend weight at vertex " +
+                                    std::to_string(vi));
+            }
+            if (weight > 1.0) weight = 1.0;
+            if (weight < 0.0) weight = 0.0;
+            if (!(weight > 0.0)) continue;
+            contribs.push_back(Contribution{bestDist, bestLon, bestLat, weight});
         }
-        if (weight > 1.0) weight = 1.0;
-        if (weight < 0.0) weight = 0.0;
-        if (!(weight > 0.0)) continue;
+        if (contribs.empty()) continue;  // 0 contributions: unchanged
 
-        // Base river elevation at the closest point [G] 4.
-        bool haveBase = false;
-        double base = 0.0;
-        if (!tin.faces.empty()) {
-            core::CylCoord cp;
-            cp.lon = bestLon;
-            cp.lat = bestLat;
-            cp.z = 0.0;
-            const std::optional<std::uint32_t> face = tin.locateFace(cp);
-            if (face.has_value()) {
-                const float h = tin.interpolateHeight(*face, cp);
-                if (std::isfinite(h)) {
-                    base = static_cast<double>(h);
-                    haveBase = true;
+        // Canonical order independent of the reach order in the network [G] 5.
+        std::sort(contribs.begin(), contribs.end(),
+                  [](const Contribution& a, const Contribution& b) {
+                      if (a.dist != b.dist) return a.dist < b.dist;
+                      if (a.lon != b.lon) return a.lon < b.lon;
+                      if (a.lat != b.lat) return a.lat < b.lat;
+                      return a.weight < b.weight;
+                  });
+
+        double sumW = 0.0;
+        double sumWT = 0.0;
+        double singleTarget = 0.0;
+        double singleWeight = 0.0;
+        for (std::size_t ci = 0; ci < contribs.size(); ++ci) {
+            const Contribution& c = contribs[ci];
+            // Base river elevation at the closest point [G] 4.
+            bool haveBase = false;
+            double base = 0.0;
+            if (!tin.faces.empty()) {
+                core::CylCoord cp;
+                cp.lon = c.lon;
+                cp.lat = c.lat;
+                cp.z = 0.0;
+                const std::optional<std::uint32_t> face = tin.locateFace(cp);
+                if (face.has_value()) {
+                    const float h = tin.interpolateHeight(*face, cp);
+                    if (std::isfinite(h)) {
+                        base = static_cast<double>(h);
+                        haveBase = true;
+                    }
                 }
             }
-        }
-        if (!haveBase) {
-            // Fallback: nearest TIN vertex elevation (ascending id tie-break).
-            double nearestDist = std::numeric_limits<double>::infinity();
-            std::size_t nearestIdx = std::numeric_limits<std::size_t>::max();
-            core::CylCoord cp;
-            cp.lon = bestLon;
-            cp.lat = bestLat;
-            cp.z = 0.0;
-            for (std::size_t k = 0; k < nVerts; ++k) {
-                const double d = tin.vertices[k].pos.distanceTo(cp);
-                if (!std::isfinite(d)) continue;
-                if (d < nearestDist) {
-                    nearestDist = d;
-                    nearestIdx = k;
+            if (!haveBase) {
+                // Fallback: nearest TIN vertex elevation (ascending id tie-break).
+                double nearestDist = std::numeric_limits<double>::infinity();
+                std::size_t nearestIdx = std::numeric_limits<std::size_t>::max();
+                core::CylCoord cp;
+                cp.lon = c.lon;
+                cp.lat = c.lat;
+                cp.z = 0.0;
+                for (std::size_t k = 0; k < nVerts; ++k) {
+                    const double d = tin.vertices[k].pos.distanceTo(cp);
+                    if (!std::isfinite(d)) continue;
+                    if (d < nearestDist) {
+                        nearestDist = d;
+                        nearestIdx = k;
+                    }
                 }
+                if (nearestIdx == std::numeric_limits<std::size_t>::max()) {
+                    return Res::failure(
+                        "sedimentation: non-finite river base elevation at vertex " +
+                        std::to_string(vi));
+                }
+                base = static_cast<double>(tin.vertices[nearestIdx].baseElevation);
             }
-            if (nearestIdx == std::numeric_limits<std::size_t>::max()) continue;
-            base = static_cast<double>(tin.vertices[nearestIdx].baseElevation);
+            if (!std::isfinite(base)) {
+                return Res::failure("sedimentation: non-finite river base elevation at vertex " +
+                                    std::to_string(vi));
+            }
+
+            const double target = base + baseGradient * c.dist;
+            if (!std::isfinite(target)) {
+                return Res::failure("sedimentation: non-finite target elevation at vertex " +
+                                    std::to_string(vi));
+            }
+            sumW += c.weight;
+            sumWT += c.weight * target;
+            if (ci == 0) {
+                singleTarget = target;
+                singleWeight = c.weight;
+            }
         }
-        if (!std::isfinite(base)) {
-            return Res::failure("sedimentation: non-finite river base elevation at vertex " +
+        if (!(sumW > 0.0) || !std::isfinite(sumW) || !std::isfinite(sumWT)) {
+            return Res::failure("sedimentation: non-finite blended elevation at vertex " +
                                 std::to_string(vi));
         }
 
-        const double target = base + baseGradient * bestDist;
-        if (!std::isfinite(target)) {
-            return Res::failure("sedimentation: non-finite target elevation at vertex " +
-                                std::to_string(vi));
-        }
         const double old = static_cast<double>(tin.vertices[vi].baseElevation);
-        const double next = old + (target - old) * weight;
+        double next = old;
+        if (contribs.size() == 1) {
+            // Legacy single-reach arithmetic (bit-preserved).
+            next = old + (singleTarget - old) * singleWeight;
+        } else {
+            const double targetAvg = sumWT / sumW;
+            double alpha = sumW;
+            if (alpha > 1.0) alpha = 1.0;
+            if (alpha < 0.0) alpha = 0.0;
+            next = old + (targetAvg - old) * alpha;
+        }
         if (!std::isfinite(next)) {
             return Res::failure("sedimentation: non-finite blended elevation at vertex " +
                                 std::to_string(vi));
         }
-        if (weight > 0.0) newElev[vi] = next;
+        newElev[vi] = next;
     }
 
     // Commit only after all vertices succeeded [G] 7.

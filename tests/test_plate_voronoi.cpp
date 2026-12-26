@@ -553,6 +553,420 @@ TEST_CASE("sites: full N range 3..24 builds a connected graph") {
 }
 
 // ---------------------------------------------------------------------------
+// F7 (W25): plate site distribution - presets, validation, hierarchical layout
+// ---------------------------------------------------------------------------
+
+TEST_CASE("F7: PlateDistribution presets, config factories and validation") {
+    const PlateDistribution d;
+    CHECK(d.mode == PlateDistributionMode::Uniform);
+    CHECK(d.jitterStrength == doctest::Approx(0.35));
+    CHECK(d.majorFraction == doctest::Approx(0.35));
+    CHECK(d.majorMinSeparationFactor == doctest::Approx(0.45));
+    CHECK(d.minorSeparationFactor == doctest::Approx(0.10));
+    CHECK(d.microRegions == 6);
+    CHECK(d.microRegionRadius == doctest::Approx(0.35));
+    CHECK(d.majorAreaWeight == doctest::Approx(0.7));
+    CHECK(d.distributionSalt == 0);
+    CHECK(validatePlateDistribution(d).ok());
+
+    const PlateDistribution legacy = PlateDistribution::uniformLegacy();
+    CHECK(legacy.mode == PlateDistributionMode::Uniform);
+    CHECK(legacy.jitterStrength == d.jitterStrength);
+    CHECK(legacy.majorFraction == d.majorFraction);
+    CHECK(legacy.majorMinSeparationFactor == d.majorMinSeparationFactor);
+    CHECK(legacy.minorSeparationFactor == d.minorSeparationFactor);
+    CHECK(legacy.microRegions == d.microRegions);
+    CHECK(legacy.microRegionRadius == d.microRegionRadius);
+    CHECK(legacy.majorAreaWeight == d.majorAreaWeight);
+    CHECK(legacy.distributionSalt == 0);
+    CHECK(validatePlateDistribution(legacy).ok());
+
+    // Default config carries the legacy uniform distribution.
+    const PlateTectonicsConfig def;
+    CHECK(def.distribution.mode == PlateDistributionMode::Uniform);
+    CHECK(def.distribution.jitterStrength == doctest::Approx(0.35));
+    CHECK(def.distribution.distributionSalt == 0);
+    CHECK(validatePlateTectonicsConfig(def).ok());
+
+    // realistic() preset shape for N-dependent microRegions.
+    for (std::uint32_t n : {3u, 6u, 12u, 24u}) {
+        const PlateDistribution r = PlateDistribution::realistic(n);
+        CHECK(r.mode == PlateDistributionMode::Hierarchical);
+        CHECK(r.majorFraction == doctest::Approx(0.35));
+        CHECK(r.majorMinSeparationFactor == doctest::Approx(0.5));
+        CHECK(r.minorSeparationFactor == doctest::Approx(0.08));
+        CHECK(r.jitterStrength >= 0.4);
+        CHECK(r.jitterStrength <= 0.6);
+        CHECK(r.microRegionRadius >= 0.3);
+        CHECK(r.microRegionRadius <= 0.4);
+        CHECK(r.majorAreaWeight == doctest::Approx(0.7));
+        CHECK(r.distributionSalt == 0);
+        long long want = static_cast<long long>(std::lround(static_cast<double>(n) * 0.5));
+        if (want < 3) want = 3;
+        CHECK(r.microRegions == static_cast<std::uint32_t>(want));
+        CHECK(validatePlateDistribution(r).ok());
+    }
+
+    // Config factories: (structureSeed, plateCount).
+    {
+        const PlateTectonicsConfig u = PlateTectonicsConfig::uniform(987654321ULL, 12);
+        CHECK(u.structureSeed == 987654321ULL);
+        CHECK(u.plateCount == 12);
+        CHECK(u.distribution.mode == PlateDistributionMode::Uniform);
+        CHECK(validatePlateTectonicsConfig(u).ok());
+        auto ur = CylinderVoronoi::build(u);
+        REQUIRE(ur.ok());
+        CHECK(ur.value().sites().size() == 12);
+
+        const PlateTectonicsConfig r = PlateTectonicsConfig::realistic(1234567ULL, 12);
+        CHECK(r.structureSeed == 1234567ULL);
+        CHECK(r.plateCount == 12);
+        CHECK(r.distribution.mode == PlateDistributionMode::Hierarchical);
+        CHECK(r.distribution.microRegions == 6);
+        CHECK(validatePlateTectonicsConfig(r).ok());
+        auto rr = CylinderVoronoi::build(r);
+        REQUIRE(rr.ok());
+        CHECK(rr.value().sites().size() == 12);
+    }
+
+    SUBCASE("bad distribution parameters are rejected") {
+        auto bad = [](auto mutate) {
+            PlateDistribution x = PlateDistribution::uniformLegacy();
+            mutate(x);
+            auto r = validatePlateDistribution(x);
+            CHECK(!r.ok());
+            CHECK(!r.error().empty());
+            PlateTectonicsConfig c;
+            c.distribution = x;
+            CHECK(!validatePlateTectonicsConfig(c).ok());
+        };
+        bad([](PlateDistribution& x) {
+            x.mode = static_cast<PlateDistributionMode>(2);
+        });
+        bad([](PlateDistribution& x) { x.jitterStrength = -0.01; });
+        bad([](PlateDistribution& x) { x.jitterStrength = 1.01; });
+        bad([](PlateDistribution& x) {
+            x.jitterStrength = std::numeric_limits<double>::quiet_NaN();
+        });
+        bad([](PlateDistribution& x) { x.majorFraction = 0.0; });
+        bad([](PlateDistribution& x) { x.majorFraction = -0.1; });
+        bad([](PlateDistribution& x) { x.majorFraction = 1.01; });
+        bad([](PlateDistribution& x) {
+            x.majorFraction = std::numeric_limits<double>::quiet_NaN();
+        });
+        bad([](PlateDistribution& x) { x.majorMinSeparationFactor = 0.0; });
+        bad([](PlateDistribution& x) { x.majorMinSeparationFactor = 0.95; });
+        bad([](PlateDistribution& x) {
+            x.majorMinSeparationFactor =
+                std::numeric_limits<double>::infinity();
+        });
+        bad([](PlateDistribution& x) { x.minorSeparationFactor = 0.0; });
+        bad([](PlateDistribution& x) { x.minorSeparationFactor = 0.95; });
+        bad([](PlateDistribution& x) {
+            x.minorSeparationFactor = std::numeric_limits<double>::quiet_NaN();
+        });
+        bad([](PlateDistribution& x) { x.microRegions = 0; });
+        bad([](PlateDistribution& x) { x.microRegions = 65; });
+        bad([](PlateDistribution& x) { x.microRegionRadius = 0.0; });
+        bad([](PlateDistribution& x) { x.microRegionRadius = -0.1; });
+        bad([](PlateDistribution& x) { x.microRegionRadius = kPi + 0.01; });
+        bad([](PlateDistribution& x) {
+            x.microRegionRadius = std::numeric_limits<double>::quiet_NaN();
+        });
+        bad([](PlateDistribution& x) { x.majorAreaWeight = -0.01; });
+        bad([](PlateDistribution& x) { x.majorAreaWeight = 1.01; });
+        bad([](PlateDistribution& x) {
+            x.majorAreaWeight = std::numeric_limits<double>::quiet_NaN();
+        });
+    }
+
+    SUBCASE("boundary values of distribution ranges are valid") {
+        PlateDistribution x = PlateDistribution::uniformLegacy();
+        x.jitterStrength = 0.0;
+        CHECK(validatePlateDistribution(x).ok());
+        x.jitterStrength = 1.0;
+        CHECK(validatePlateDistribution(x).ok());
+        x = PlateDistribution::uniformLegacy();
+        x.majorFraction = 1.0;
+        CHECK(validatePlateDistribution(x).ok());
+        x = PlateDistribution::uniformLegacy();
+        x.majorMinSeparationFactor = 0.9;
+        x.minorSeparationFactor = 0.9;
+        CHECK(validatePlateDistribution(x).ok());
+        x = PlateDistribution::uniformLegacy();
+        x.microRegions = 1;
+        CHECK(validatePlateDistribution(x).ok());
+        x.microRegions = 64;
+        CHECK(validatePlateDistribution(x).ok());
+        x = PlateDistribution::uniformLegacy();
+        x.microRegionRadius = kPi;
+        CHECK(validatePlateDistribution(x).ok());
+        x = PlateDistribution::uniformLegacy();
+        x.majorAreaWeight = 0.0;
+        CHECK(validatePlateDistribution(x).ok());
+        x.majorAreaWeight = 1.0;
+        CHECK(validatePlateDistribution(x).ok());
+    }
+}
+
+TEST_CASE("F7: generateSites legacy/uniform overloads are bit-identical") {
+    auto sameSites = [](const std::vector<PlateSite>& a,
+                        const std::vector<PlateSite>& b) {
+        if (a.size() != b.size()) return false;
+        for (std::size_t i = 0; i < a.size(); ++i) {
+            if (a[i].id != b[i].id || a[i].lon != b[i].lon ||
+                a[i].lat != b[i].lat) {
+                return false;
+            }
+        }
+        return true;
+    };
+
+    for (std::uint32_t n : {3u, 6u, 12u, 24u}) {
+        for (std::uint64_t seed : {0ULL, 7ULL, 42ULL}) {
+            PlateTectonicsConfig cfg;
+            cfg.plateCount = n;
+            cfg.structureSeed = seed;
+
+            auto legacyRes = CylinderVoronoi::generateSites(n, seed, 0.25);
+            REQUIRE(legacyRes.ok());
+            const auto& legacy = legacyRes.value();
+
+            auto buildRes = CylinderVoronoi::build(cfg);
+            REQUIRE(buildRes.ok());
+            CHECK(sameSites(legacy, buildRes.value().sites()));
+
+            auto uniRes = CylinderVoronoi::generateSites(
+                n, seed, PlateDistribution::uniformLegacy());
+            REQUIRE(uniRes.ok());
+            CHECK(sameSites(legacy, uniRes.value()));
+
+            auto facRes = CylinderVoronoi::build(PlateTectonicsConfig::uniform(seed, n));
+            REQUIRE(facRes.ok());
+            CHECK(sameSites(legacy, facRes.value().sites()));
+        }
+    }
+
+    // Salt and jitter change the uniform layout deterministically.
+    {
+        const std::uint32_t n = 12;
+        const std::uint64_t seed = 99;
+        auto legacy = CylinderVoronoi::generateSites(
+            n, seed, PlateDistribution::uniformLegacy()).value();
+
+        PlateDistribution salted = PlateDistribution::uniformLegacy();
+        salted.distributionSalt = 1;
+        auto s1 = CylinderVoronoi::generateSites(n, seed, salted);
+        auto s2 = CylinderVoronoi::generateSites(n, seed, salted);
+        REQUIRE(s1.ok());
+        REQUIRE(s2.ok());
+        CHECK(s1.value()[0].lon == s2.value()[0].lon);
+        CHECK(s1.value()[0].lat == s2.value()[0].lat);
+        bool diff = false;
+        for (std::size_t i = 0; i < legacy.size(); ++i) {
+            if (legacy[i].lon != s1.value()[i].lon ||
+                legacy[i].lat != s1.value()[i].lat) {
+                diff = true;
+            }
+        }
+        CHECK(diff);
+
+        PlateDistribution zeroJit = PlateDistribution::uniformLegacy();
+        zeroJit.jitterStrength = 0.0;
+        auto z1 = CylinderVoronoi::generateSites(n, seed, zeroJit);
+        auto z2 = CylinderVoronoi::generateSites(n, seed, zeroJit);
+        REQUIRE(z1.ok());
+        REQUIRE(z2.ok());
+        CHECK(z1.value()[0].lon == z2.value()[0].lon);
+        CHECK(z1.value()[0].lat == z2.value()[0].lat);
+        bool diffJ = false;
+        for (std::size_t i = 0; i < legacy.size(); ++i) {
+            if (legacy[i].lon != z1.value()[i].lon ||
+                legacy[i].lat != z1.value()[i].lat) {
+                diffJ = true;
+            }
+        }
+        CHECK(diffJ);
+
+        PlateTectonicsConfig cfg;
+        cfg.plateCount = n;
+        cfg.structureSeed = seed;
+        cfg.distribution = salted;
+        auto bs = CylinderVoronoi::build(cfg);
+        REQUIRE(bs.ok());
+        CHECK(sameSites(s1.value(), bs.value().sites()));
+    }
+
+    // Direct generateSites validation failures.
+    {
+        auto r1 = CylinderVoronoi::generateSites(2, 0, 0.25);
+        CHECK(!r1.ok());
+        CHECK(!r1.error().empty());
+        auto r2 = CylinderVoronoi::generateSites(25, 0, 0.25);
+        CHECK(!r2.ok());
+        auto r3 = CylinderVoronoi::generateSites(12, 0, 0.0);
+        CHECK(!r3.ok());
+        PlateDistribution bad = PlateDistribution::uniformLegacy();
+        bad.jitterStrength = 2.0;
+        auto r4 = CylinderVoronoi::generateSites(12, 0, bad);
+        CHECK(!r4.ok());
+        bad = PlateDistribution::uniformLegacy();
+        bad.mode = static_cast<PlateDistributionMode>(9);
+        auto r5 = CylinderVoronoi::generateSites(12, 0, bad);
+        CHECK(!r5.ok());
+    }
+}
+
+TEST_CASE("F7: hierarchical realistic sites deterministic, finite, seed/salt sensitive") {
+    auto sameSites = [](const std::vector<PlateSite>& a,
+                        const std::vector<PlateSite>& b) {
+        if (a.size() != b.size()) return false;
+        for (std::size_t i = 0; i < a.size(); ++i) {
+            if (a[i].id != b[i].id || a[i].lon != b[i].lon ||
+                a[i].lat != b[i].lat) {
+                return false;
+            }
+        }
+        return true;
+    };
+
+    for (std::uint32_t n : {3u, 6u, 12u, 24u}) {
+        for (std::uint64_t seed : {0ULL, 1ULL, 42ULL}) {
+            const PlateTectonicsConfig cfg =
+                PlateTectonicsConfig::realistic(seed, n);
+            auto aRes = CylinderVoronoi::build(cfg);
+            auto bRes = CylinderVoronoi::build(cfg);
+            REQUIRE(aRes.ok());
+            REQUIRE(bRes.ok());
+            const auto& va = aRes.value();
+            const auto& vb = bRes.value();
+            REQUIRE(va.sites().size() == n);
+            CHECK(sameSites(va.sites(), vb.sites()));
+            CHECK(va.edges() == vb.edges());
+            REQUIRE(va.boundaries().size() == vb.boundaries().size());
+            for (std::size_t i = 0; i < va.boundaries().size(); ++i) {
+                CHECK(samePolyline(va.boundaries()[i].polyline,
+                                   vb.boundaries()[i].polyline));
+            }
+            for (std::size_t i = 0; i < va.sites().size(); ++i) {
+                const PlateSite& s = va.sites()[i];
+                CHECK(s.id == static_cast<std::uint32_t>(i));
+                CHECK(std::isfinite(s.lon));
+                CHECK(std::isfinite(s.lat));
+                CHECK(s.lon >= 0.0);
+                CHECK(s.lon < kTwoPi);
+                CHECK(std::abs(s.lat) <= kSiteLatBand + 1e-12);
+            }
+            // Connected Delaunay graph sanity (same contract as uniform).
+            CHECK(va.edges().size() >= static_cast<std::size_t>(n));
+
+            // Different structureSeed -> different layout.
+            const PlateTectonicsConfig cfgOther =
+                PlateTectonicsConfig::realistic(seed + 1000ULL, n);
+            auto oRes = CylinderVoronoi::build(cfgOther);
+            REQUIRE(oRes.ok());
+            CHECK(!sameSites(va.sites(), oRes.value().sites()));
+
+            // distributionSalt changes the layout deterministically.
+            PlateTectonicsConfig cfgSalt = cfg;
+            cfgSalt.distribution.distributionSalt = 7;
+            auto s1 = CylinderVoronoi::build(cfgSalt);
+            auto s2 = CylinderVoronoi::build(cfgSalt);
+            REQUIRE(s1.ok());
+            REQUIRE(s2.ok());
+            CHECK(sameSites(s1.value().sites(), s2.value().sites()));
+            CHECK(!sameSites(va.sites(), s1.value().sites()));
+
+            // Uniform and hierarchical layouts differ for the same seed/N.
+            const PlateTectonicsConfig cfgU =
+                PlateTectonicsConfig::uniform(seed, n);
+            auto uRes = CylinderVoronoi::build(cfgU);
+            REQUIRE(uRes.ok());
+            CHECK(!sameSites(va.sites(), uRes.value().sites()));
+        }
+    }
+
+    // Full N range 3..24 builds with the hierarchical preset.
+    for (std::uint32_t n = 3; n <= 24; ++n) {
+        const PlateTectonicsConfig cfg =
+            PlateTectonicsConfig::realistic(0xC0FFEEULL, n);
+        auto r = CylinderVoronoi::build(cfg);
+        REQUIRE(r.ok());
+        CHECK(r.value().sites().size() == n);
+        for (const PlateSite& s : r.value().sites()) {
+            CHECK(std::isfinite(s.lon));
+            CHECK(std::isfinite(s.lat));
+            CHECK(s.lon >= 0.0);
+            CHECK(s.lon < kTwoPi);
+            CHECK(std::abs(s.lat) <= kSiteLatBand + 1e-12);
+        }
+    }
+}
+
+TEST_CASE("F7: hierarchical majors sparser than minors (NN/CV)") {
+    auto nnDistances = [](const std::vector<PlateSite>& sites, std::size_t begin,
+                          std::size_t end) {
+        std::vector<double> out;
+        for (std::size_t i = begin; i < end; ++i) {
+            double best = std::numeric_limits<double>::infinity();
+            for (std::size_t j = begin; j < end; ++j) {
+                if (i == j) continue;
+                const CylCoord a{sites[i].lon, sites[i].lat, 0.0};
+                const CylCoord b{sites[j].lon, sites[j].lat, 0.0};
+                const double d = a.distanceTo(b);
+                if (d < best) best = d;
+            }
+            if (std::isfinite(best)) out.push_back(best);
+        }
+        return out;
+    };
+    auto meanOf = [](const std::vector<double>& v) {
+        double s = 0.0;
+        for (double x : v) s += x;
+        return v.empty() ? 0.0 : s / static_cast<double>(v.size());
+    };
+    auto cvOf = [&](const std::vector<double>& v) {
+        if (v.empty()) return 0.0;
+        const double m = meanOf(v);
+        if (!(m > 0.0)) return 0.0;
+        double var = 0.0;
+        for (double x : v) var += (x - m) * (x - m);
+        var /= static_cast<double>(v.size());
+        return std::sqrt(var) / m;
+    };
+
+    for (std::uint32_t n : {12u, 24u}) {
+        for (std::uint64_t seed : {0ULL, 1ULL, 42ULL, 1234567ULL}) {
+            const PlateTectonicsConfig cfg =
+                PlateTectonicsConfig::realistic(seed, n);
+            auto r = CylinderVoronoi::build(cfg);
+            auto u = CylinderVoronoi::build(
+                PlateTectonicsConfig::uniform(seed, n));
+            REQUIRE(r.ok());
+            REQUIRE(u.ok());
+            const std::uint32_t majorCount =
+                majorCountFor(n, cfg.distribution);
+            REQUIRE(majorCount >= 1);
+            REQUIRE(majorCount < n);  // realistic(): 0 < f < 1 for N >= 3
+            const auto& sites = r.value().sites();
+            const auto majorNN = nnDistances(sites, 0, majorCount);
+            const auto minorNN = nnDistances(sites, majorCount, n);
+            REQUIRE(!majorNN.empty());
+            REQUIRE(!minorNN.empty());
+            // Major plates are globally sparse; minor plates cluster in seeded
+            // microplate regions => their nearest-neighbour distance is
+            // smaller on average.
+            CHECK(meanOf(majorNN) > meanOf(minorNN));
+            // Clustered layout has a higher coefficient of variation of NN
+            // distances than the evenly stratified uniform layout.
+            const auto allNN = nnDistances(sites, 0, n);
+            const auto uNN = nnDistances(u.value().sites(), 0, n);
+            CHECK(cvOf(allNN) > cvOf(uNN));
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Cylindrical metric
 // ---------------------------------------------------------------------------
 

@@ -94,6 +94,22 @@
 //   The warp callback is explicit in PlateTectonicsConfig::warp [G] W23;
 //   PlateTectonics::setWarp()/clearWarp() remain as post-build mutators and
 //   recompute the warped boundaries/convergence.
+// - Plate site distribution [G] (W25, closes aud-dept-full F7, spec Stage 0
+//   line 244 "распределение с кластеризацией (крупные континентальные +
+//   мелкие)"): PlateTectonicsConfig::distribution defaults to the legacy
+//   Uniform layout (jitterStrength 0.35, distributionSalt 0), which stays
+//   BIT-IDENTICAL to W10/W22/W23. Mode::Hierarchical splits the N sites into
+//   majorCount = clamp(round(N * majorFraction), 1, N) globally sparse major
+//   sites (stratified coarse lattice + minSep = majorMinSeparationFactor *
+//   sqrt(band_area / majorCount), rejection from SplitMix64 streams keyed by
+//   (structureSeed + distributionSalt * golden, major tier)) and minorCount =
+//   N - majorCount sites clustered in seeded microplate regions (microRegions
+//   hash-placed centers, radius microRegionRadius; wrap-aware rejection with
+//   minorSep = minorSeparationFactor * sqrt(band_area / N)); sites are ordered
+//   [majors..., minors...]. If a tier exhausts kMaxSiteAttempts the best
+//   candidate of its deterministic attempt stream is used (fallback [G]).
+//   Presets: PlateDistribution::uniformLegacy() and ::realistic();
+//   PlateTectonicsConfig::uniform(seed, count) / ::realistic(seed, count).
 // - Seeding [G] (W22, explicit structure seed; spec §8 / §9.2):
 //   `structureSeed` is the ONLY seed for the plate structure: it drives the
 //   Voronoi site layout (CylinderVoronoi::generateSites), plate motions,
@@ -151,6 +167,12 @@ inline constexpr double kMinBoundaryLength = 1e-9;
 
 // Rejection attempts per site before site generation fails with Result [G].
 inline constexpr std::uint32_t kMaxSiteAttempts = 1024;
+
+// F7 [G] W25: microplate region count bounds and the legacy uniform minimum
+// separation factor (used by the 3-argument generateSites overload).
+inline constexpr std::uint32_t kMinMicroRegions = 1;
+inline constexpr std::uint32_t kMaxMicroRegions = 64;
+inline constexpr double kLegacyUniformMinSeparationFactor = 0.25;
 
 // ---------------------------------------------------------------------------
 // Hash helpers (local, std-only; does NOT include noise/**) [G]
@@ -266,6 +288,106 @@ struct PlateMap {
 };
 
 // ---------------------------------------------------------------------------
+// Plate site distribution [G] W25 (F7)
+// ---------------------------------------------------------------------------
+
+enum class PlateDistributionMode : std::uint8_t {
+    Uniform = 0,       // legacy stratified layout (bit-identical when salt=0,
+                       // jitterStrength=0.35, minSeparationFactor=0.25)
+    Hierarchical = 1   // sparse major plates + clustered minor microplates
+};
+
+struct PlateDistribution {
+    PlateDistributionMode mode = PlateDistributionMode::Uniform;
+    double jitterStrength = 0.35;          // fraction of a lattice cell, [0, 1]
+    double majorFraction = 0.35;           // majorCount = clamp(round(N*f),1,N)
+    double majorMinSeparationFactor = 0.45;  // * major mean spacing, (0, 0.9]
+    double minorSeparationFactor = 0.10;   // * global mean spacing, (0, 0.9]
+    std::uint32_t microRegions = 6;        // [1, 64]
+    double microRegionRadius = 0.35;       // rad, (0, pi]
+    double majorAreaWeight = 0.7;          // [0, 1] (reserved realism weight [G])
+    std::uint64_t distributionSalt = 0;    // mixed into structureSeed; 0 = legacy
+
+    // Legacy uniform preset: defaults above; bit-compatible with W10/W22/W23.
+    static PlateDistribution uniformLegacy() noexcept { return PlateDistribution{}; }
+
+    // Realism preset [G]: hierarchical majors + microplates; microRegions =
+    // max(3, round(plateCount * 0.5)) (clamped to kMaxMicroRegions).
+    static PlateDistribution realistic(std::uint32_t plateCount) noexcept {
+        PlateDistribution d;
+        d.mode = PlateDistributionMode::Hierarchical;
+        d.jitterStrength = 0.5;
+        d.majorFraction = 0.35;
+        d.majorMinSeparationFactor = 0.5;
+        d.minorSeparationFactor = 0.08;
+        long long regions =
+            static_cast<long long>(std::lround(static_cast<double>(plateCount) * 0.5));
+        if (regions < 3) regions = 3;
+        if (regions > static_cast<long long>(kMaxMicroRegions)) {
+            regions = static_cast<long long>(kMaxMicroRegions);
+        }
+        d.microRegions = static_cast<std::uint32_t>(regions);
+        d.microRegionRadius = 0.35;
+        d.majorAreaWeight = 0.7;
+        d.distributionSalt = 0;
+        return d;
+    }
+};
+
+inline std::uint32_t majorCountFor(std::uint32_t plateCount,
+                                   const PlateDistribution& dist) noexcept {
+    long long m =
+        static_cast<long long>(std::lround(static_cast<double>(plateCount) *
+                                           dist.majorFraction));
+    if (m < 1) m = 1;
+    if (m > static_cast<long long>(plateCount)) m = static_cast<long long>(plateCount);
+    return static_cast<std::uint32_t>(m);
+}
+
+inline core::Result<void> validatePlateDistribution(const PlateDistribution& d) {
+    if (d.mode != PlateDistributionMode::Uniform &&
+        d.mode != PlateDistributionMode::Hierarchical) {
+        return core::Result<void>::failure("distribution.mode is invalid");
+    }
+    if (!std::isfinite(d.jitterStrength) || d.jitterStrength < 0.0 ||
+        d.jitterStrength > 1.0) {
+        return core::Result<void>::failure(
+            "distribution.jitterStrength must be finite and in [0, 1]");
+    }
+    if (!std::isfinite(d.majorFraction) || !(d.majorFraction > 0.0) ||
+        d.majorFraction > 1.0) {
+        return core::Result<void>::failure(
+            "distribution.majorFraction must be finite and in (0, 1]");
+    }
+    if (!std::isfinite(d.majorMinSeparationFactor) ||
+        !(d.majorMinSeparationFactor > 0.0) || d.majorMinSeparationFactor > 0.9) {
+        return core::Result<void>::failure(
+            "distribution.majorMinSeparationFactor must be finite and in (0, 0.9]");
+    }
+    if (!std::isfinite(d.minorSeparationFactor) ||
+        !(d.minorSeparationFactor > 0.0) || d.minorSeparationFactor > 0.9) {
+        return core::Result<void>::failure(
+            "distribution.minorSeparationFactor must be finite and in (0, 0.9]");
+    }
+    if (d.microRegions < kMinMicroRegions || d.microRegions > kMaxMicroRegions) {
+        return core::Result<void>::failure(
+            "distribution.microRegions out of range: expected 1..64, got " +
+            std::to_string(d.microRegions));
+    }
+    if (!std::isfinite(d.microRegionRadius) || !(d.microRegionRadius > 0.0) ||
+        d.microRegionRadius > core::kPi) {
+        return core::Result<void>::failure(
+            "distribution.microRegionRadius must be finite and in (0, pi]");
+    }
+    if (!std::isfinite(d.majorAreaWeight) || d.majorAreaWeight < 0.0 ||
+        d.majorAreaWeight > 1.0) {
+        return core::Result<void>::failure(
+            "distribution.majorAreaWeight must be finite and in [0, 1]");
+    }
+    return core::Result<void>::success();
+}
+
+// ---------------------------------------------------------------------------
 // Config
 // ---------------------------------------------------------------------------
 
@@ -292,6 +414,28 @@ struct PlateTectonicsConfig {
     // When set, build() stores boundary polylines in p-space as the inverse
     // warp of the Voronoi edges (see the header comment).
     PlateWarpFn warp = {};
+
+    // Site distribution [G] W25 (F7). Default = legacy uniform preset.
+    PlateDistribution distribution = {};
+
+    // F7 presets [G]: uniform (legacy bit-compatible) and realistic
+    // (hierarchical). Argument order: (structureSeed, plateCount).
+    static PlateTectonicsConfig uniform(std::uint64_t seed = 0,
+                                        std::uint32_t count = kDefaultPlateCount) {
+        PlateTectonicsConfig c;
+        c.structureSeed = seed;
+        c.plateCount = count;
+        c.distribution = PlateDistribution::uniformLegacy();
+        return c;
+    }
+    static PlateTectonicsConfig realistic(std::uint64_t seed = 0,
+                                          std::uint32_t count = kDefaultPlateCount) {
+        PlateTectonicsConfig c;
+        c.structureSeed = seed;
+        c.plateCount = count;
+        c.distribution = PlateDistribution::realistic(count);
+        return c;
+    }
 };
 
 // Validate a PlateTectonicsConfig. Returns Result<void>::failure with a
@@ -330,6 +474,10 @@ inline core::Result<void> validatePlateTectonicsConfig(const PlateTectonicsConfi
         cfg.minSeparationFactor > 0.9) {
         return core::Result<void>::failure(
             "minSeparationFactor must be finite and in (0, 0.9]");
+    }
+    {
+        auto dr = validatePlateDistribution(cfg.distribution);
+        if (!dr.ok()) return dr;
     }
     return core::Result<void>::success();
 }

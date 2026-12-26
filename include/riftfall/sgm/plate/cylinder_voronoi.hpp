@@ -21,6 +21,12 @@
 //    fails with Result (never loops forever, no rand/time/pointers).
 //    Same (structureSeed, N, config) => bitwise identical sites; different
 //    structureSeed => other sites.
+//    W25/F7 [G]: PlateTectonicsConfig::distribution selects Uniform (above,
+//    legacy bit-identical when distributionSalt == 0) or Hierarchical
+//    (majorCount sparse major stratum + minorCount clustered in seeded
+//    microplate regions; see plate_types.hpp). Legacy overload
+//    generateSites(n, seed, minSepFactor) stays bit-identical; overload
+//    generateSites(n, seed, const PlateDistribution&) is the F7 entry point.
 // 2. Metric: cylDistance == core::CylCoord::distanceTo:
 //      sqrt(dlon^2 + dlat^2), dlon = min(|lon1-lon2|, 2*pi - |lon1-lon2|)
 //    with periodic longitude everywhere (seam wrap).
@@ -82,6 +88,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -102,8 +109,15 @@ public:
         auto valid = validatePlateTectonicsConfig(cfg);
         if (!valid.ok()) return core::Result<CylinderVoronoi>::failure(valid.error());
 
-        auto sitesRes = generateSites(cfg.plateCount, cfg.structureSeed,
-                                      cfg.minSeparationFactor);
+        // F7 [G] W25: dispatch by distribution mode. Default (Uniform legacy
+        // preset, salt 0, jitter 0.35, minSeparationFactor) is bit-identical
+        // to the W10/W22 layout.
+        core::Result<std::vector<PlateSite>> sitesRes =
+            (cfg.distribution.mode == PlateDistributionMode::Hierarchical)
+                ? generateSitesHierarchical(cfg.plateCount, cfg.structureSeed,
+                                            cfg.distribution)
+                : generateSitesUniform(cfg.plateCount, cfg.structureSeed,
+                                       cfg.minSeparationFactor, cfg.distribution);
         if (!sitesRes.ok()) {
             return core::Result<CylinderVoronoi>::failure(sitesRes.error());
         }
@@ -111,8 +125,15 @@ public:
         CylinderVoronoi vor;
         vor.sites_ = std::move(sitesRes.value());
         const std::uint32_t n = static_cast<std::uint32_t>(vor.sites_.size());
+        // For hierarchical sites the guaranteed separation across BOTH tiers
+        // is the minor factor (minors reject against every earlier site);
+        // major sites are sparser. Uniform keeps minSeparationFactor.
+        const double effectiveMinSepFactor =
+            (cfg.distribution.mode == PlateDistributionMode::Hierarchical)
+                ? cfg.distribution.minorSeparationFactor
+                : cfg.minSeparationFactor;
         vor.minSeparation_ =
-            cfg.minSeparationFactor *
+            effectiveMinSepFactor *
             std::sqrt(core::kTwoPi * (2.0 * kSiteLatBand) / static_cast<double>(n));
         vor.adjacency_.resize(n);
 
@@ -338,9 +359,57 @@ public:
         return bestId;
     }
 
-private:
+    // -----------------------------------------------------------------------
+    // Site generation [G] F7 (W25)
+    // -----------------------------------------------------------------------
+
+    // Legacy overload: Uniform mode with the given minSepFactor, jitter 0.35
+    // and distributionSalt 0 => bit-identical to W10/W22.
     static core::Result<std::vector<PlateSite>>
     generateSites(std::uint32_t n, std::uint64_t seed, double minSepFactor) {
+        using Res = core::Result<std::vector<PlateSite>>;
+        if (n < kMinPlateCount || n > kMaxPlateCount) {
+            return Res::failure("plateCount out of range: expected 3..24, got " +
+                                std::to_string(n));
+        }
+        if (!std::isfinite(minSepFactor) || !(minSepFactor > 0.0) ||
+            minSepFactor > 0.9) {
+            return Res::failure("minSeparationFactor must be finite and in (0, 0.9]");
+        }
+        return generateSitesUniform(n, seed, minSepFactor,
+                                    PlateDistribution::uniformLegacy());
+    }
+
+    // F7 overload: (count, structureSeed, distribution). Uniform mode uses
+    // the legacy default min separation factor 0.25; Hierarchical mode uses
+    // the distribution's major/minor separation factors.
+    static core::Result<std::vector<PlateSite>>
+    generateSites(std::uint32_t n, std::uint64_t seed,
+                  const PlateDistribution& dist) {
+        using Res = core::Result<std::vector<PlateSite>>;
+        if (n < kMinPlateCount || n > kMaxPlateCount) {
+            return Res::failure("plateCount out of range: expected 3..24, got " +
+                                std::to_string(n));
+        }
+        auto vd = validatePlateDistribution(dist);
+        if (!vd.ok()) return Res::failure(vd.error());
+        if (dist.mode == PlateDistributionMode::Uniform) {
+            return generateSitesUniform(n, seed, kLegacyUniformMinSeparationFactor,
+                                        dist);
+        }
+        return generateSitesHierarchical(n, seed, dist);
+    }
+
+private:
+    // Uniform layout: stratified latitude strata x equal longitude sectors,
+    // SplitMix64 jitter + rejection. With jitterStrength == 0.35 and
+    // distributionSalt == 0 the arithmetic is bit-identical to W10/W22
+    // (2.0 * 0.35 == 0.7 exactly in IEEE-754 double).
+    static core::Result<std::vector<PlateSite>>
+    generateSitesUniform(std::uint32_t n, std::uint64_t seed, double minSepFactor,
+                         const PlateDistribution& dist) {
+        const std::uint64_t effSeed =
+            seed + dist.distributionSalt * detail::kGolden64;
         const double lonSpan = core::kTwoPi;
         const double latSpan = 2.0 * kSiteLatBand;
         const double meanSpacing =
@@ -348,11 +417,12 @@ private:
         const double minSep = minSepFactor * meanSpacing;
         const double sector = lonSpan / static_cast<double>(n);
         const double band = latSpan / static_cast<double>(n);
+        const double jitterSpan = 2.0 * dist.jitterStrength;
 
         // Deterministic Fisher-Yates permutation of latitude strata.
         std::vector<std::uint32_t> perm(n);
         for (std::uint32_t i = 0; i < n; ++i) perm[i] = i;
-        std::uint64_t rng = detail::hashMix(seed, 0x504C415445ULL, 0, 0);
+        std::uint64_t rng = detail::hashMix(effSeed, 0x504C415445ULL, 0, 0);
         for (std::uint32_t i = n; i > 1; --i) {
             rng = detail::splitmix64(rng + detail::kGolden64);
             const std::uint32_t j = static_cast<std::uint32_t>(rng % i);
@@ -364,10 +434,12 @@ private:
         for (std::uint32_t i = 0; i < n; ++i) {
             bool placed = false;
             for (std::uint32_t attempt = 0; attempt < kMaxSiteAttempts; ++attempt) {
-                const std::uint64_t h1 = detail::hashMix(seed, 0x1000ULL + i, 0x51ULL, attempt);
-                const std::uint64_t h2 = detail::hashMix(seed, 0x1000ULL + i, 0x1AULL, attempt);
-                const double jx = (detail::unitDouble(h1) - 0.5) * 0.7;
-                const double jy = (detail::unitDouble(h2) - 0.5) * 0.7;
+                const std::uint64_t h1 =
+                    detail::hashMix(effSeed, 0x1000ULL + i, 0x51ULL, attempt);
+                const std::uint64_t h2 =
+                    detail::hashMix(effSeed, 0x1000ULL + i, 0x1AULL, attempt);
+                const double jx = (detail::unitDouble(h1) - 0.5) * jitterSpan;
+                const double jy = (detail::unitDouble(h2) - 0.5) * jitterSpan;
                 double lon = (static_cast<double>(i) + 0.5 + jx) * sector;
                 double lat = -kSiteLatBand +
                              (static_cast<double>(perm[i]) + 0.5 + jy) * band;
@@ -392,6 +464,160 @@ private:
             if (!placed) {
                 return core::Result<std::vector<PlateSite>>::failure(
                     "site generation failed to satisfy min separation");
+            }
+        }
+        return core::Result<std::vector<PlateSite>>::success(std::move(sites));
+    }
+
+    // Hierarchical layout [G] W25: majors first (globally sparse), then
+    // minors clustered in seeded microplate regions. Deterministic order
+    // [majors..., minors...], ids 0..n-1.
+    static core::Result<std::vector<PlateSite>>
+    generateSitesHierarchical(std::uint32_t n, std::uint64_t seed,
+                              const PlateDistribution& dist) {
+        const double lonSpan = core::kTwoPi;
+        const double latSpan = 2.0 * kSiteLatBand;
+        const double meanSpacingAll =
+            std::sqrt(lonSpan * latSpan / static_cast<double>(n));
+        const double minorSep = dist.minorSeparationFactor * meanSpacingAll;
+        const std::uint64_t effSeed =
+            seed + dist.distributionSalt * detail::kGolden64;
+        const std::uint32_t majorCount = majorCountFor(n, dist);
+        const std::uint32_t minorCount = n - majorCount;
+        const double jitterSpan = 2.0 * dist.jitterStrength;
+
+        std::vector<PlateSite> sites;
+        sites.reserve(n);
+
+        // --- Major tier: coarse stratified lattice + rejection.
+        {
+            const std::uint32_t m = majorCount;
+            const double majorMean =
+                std::sqrt(lonSpan * latSpan / static_cast<double>(m));
+            const double majorMinSep =
+                dist.majorMinSeparationFactor * majorMean;
+            const double sector = lonSpan / static_cast<double>(m);
+            const double band = latSpan / static_cast<double>(m);
+            std::vector<std::uint32_t> perm(m);
+            for (std::uint32_t i = 0; i < m; ++i) perm[i] = i;
+            std::uint64_t rng = detail::hashMix(effSeed, 0x4D414A4FULL, 0, 0);
+            for (std::uint32_t i = m; i > 1; --i) {
+                rng = detail::splitmix64(rng + detail::kGolden64);
+                const std::uint32_t j = static_cast<std::uint32_t>(rng % i);
+                std::swap(perm[i - 1], perm[j]);
+            }
+            for (std::uint32_t i = 0; i < m; ++i) {
+                bool placed = false;
+                double bestLon = 0.0;
+                double bestLat = 0.0;
+                double bestMinDist = -1.0;
+                for (std::uint32_t attempt = 0; attempt < kMaxSiteAttempts;
+                     ++attempt) {
+                    const std::uint64_t hLon =
+                        detail::hashMix(effSeed, 0x4D4A4C4FULL, i, attempt);
+                    const std::uint64_t hLat =
+                        detail::hashMix(effSeed, 0x4D4A4C41ULL, i, attempt);
+                    const double jx =
+                        (detail::unitDouble(hLon) - 0.5) * jitterSpan;
+                    const double jy =
+                        (detail::unitDouble(hLat) - 0.5) * jitterSpan;
+                    double lon = core::wrapLon(
+                        (static_cast<double>(i) + 0.5 + jx) * sector);
+                    double lat = -kSiteLatBand +
+                                 (static_cast<double>(perm[i]) + 0.5 + jy) * band;
+                    if (lat > kSiteLatBand) lat = kSiteLatBand;
+                    if (lat < -kSiteLatBand) lat = -kSiteLatBand;
+                    const core::CylCoord cand{lon, lat, 0.0};
+                    double minDist = std::numeric_limits<double>::infinity();
+                    for (const auto& prev : sites) {
+                        const core::CylCoord pc{prev.lon, prev.lat, 0.0};
+                        const double d = cand.distanceTo(pc);
+                        if (d < minDist) minDist = d;
+                    }
+                    if (minDist >= majorMinSep) {
+                        sites.push_back(PlateSite{i, lon, lat});
+                        placed = true;
+                        break;
+                    }
+                    if (minDist > bestMinDist) {
+                        bestMinDist = minDist;
+                        bestLon = lon;
+                        bestLat = lat;
+                    }
+                }
+                if (!placed) {
+                    // Fallback [G]: best candidate of the deterministic
+                    // attempt stream (finite, in-band, always succeeds).
+                    sites.push_back(PlateSite{i, bestLon, bestLat});
+                }
+            }
+        }
+
+        // --- Minor tier: seeded microplate regions.
+        if (minorCount > 0) {
+            const std::uint32_t R = dist.microRegions;
+            struct Region {
+                double lon;
+                double lat;
+            };
+            std::vector<Region> regions(R);
+            for (std::uint32_t r = 0; r < R; ++r) {
+                const std::uint64_t hLon =
+                    detail::hashMix(effSeed, 0x4D494352ULL, r, 0);
+                const std::uint64_t hLat =
+                    detail::hashMix(effSeed, 0x4D494352ULL, r, 1);
+                regions[r].lon = core::wrapLon(
+                    (static_cast<double>(r) + detail::unitDouble(hLon)) *
+                    (lonSpan / static_cast<double>(R)));
+                regions[r].lat =
+                    -kSiteLatBand + detail::unitDouble(hLat) * latSpan;
+            }
+            const double radius = dist.microRegionRadius;
+            for (std::uint32_t j = 0; j < minorCount; ++j) {
+                const std::uint32_t id = majorCount + j;
+                const Region& reg = regions[j % R];
+                const core::CylCoord center{reg.lon, reg.lat, 0.0};
+                bool placed = false;
+                double bestLon = reg.lon;
+                double bestLat = reg.lat;
+                double bestMinDist = -1.0;
+                for (std::uint32_t attempt = 0; attempt < kMaxSiteAttempts;
+                     ++attempt) {
+                    const std::uint64_t hAng =
+                        detail::hashMix(effSeed, 0x4D494E4FULL, j, attempt);
+                    const std::uint64_t hRad =
+                        detail::hashMix(effSeed, 0x4D494E50ULL, j, attempt);
+                    const double ang = core::kTwoPi * detail::unitDouble(hAng);
+                    const double rad =
+                        radius * std::sqrt(detail::unitDouble(hRad));
+                    const double lon =
+                        core::wrapLon(reg.lon + std::cos(ang) * rad);
+                    double lat = reg.lat + std::sin(ang) * rad;
+                    if (lat > kSiteLatBand) lat = kSiteLatBand;
+                    if (lat < -kSiteLatBand) lat = -kSiteLatBand;
+                    const core::CylCoord cand{lon, lat, 0.0};
+                    if (cand.distanceTo(center) > radius) continue;
+                    double minDist = std::numeric_limits<double>::infinity();
+                    for (const auto& prev : sites) {
+                        const core::CylCoord pc{prev.lon, prev.lat, 0.0};
+                        const double d = cand.distanceTo(pc);
+                        if (d < minDist) minDist = d;
+                    }
+                    if (minDist >= minorSep) {
+                        sites.push_back(PlateSite{id, lon, lat});
+                        placed = true;
+                        break;
+                    }
+                    if (minDist > bestMinDist) {
+                        bestMinDist = minDist;
+                        bestLon = lon;
+                        bestLat = lat;
+                    }
+                }
+                if (!placed) {
+                    // Fallback [G]: best fine-jitter candidate in the region.
+                    sites.push_back(PlateSite{id, bestLon, bestLat});
+                }
             }
         }
         return core::Result<std::vector<PlateSite>>::success(std::move(sites));

@@ -1,4 +1,4 @@
-# Errata / decisions: vector-first C++ (full M1–M10: W0–W18, W7, Fix-R1…R16, W19, W20, W21, W22, W23)
+# Errata / decisions: vector-first C++ (full M1–M10: W0–W18, W7, Fix-R1…R16, W19, W20, W21, W22, W23, W25 F7/F10)
 
 **Статус:** сводный документ errata/decisions/open-questions для владельца, ПВУ и АВУ.
 **База:** `docs/architecture/vector-first-cpp-spec-v2.md` (spec v2.0, коммит `00d273d`) и
@@ -7,11 +7,11 @@ owner decisions Q1–Q4 + owner п.5 «Да» (W23); реализация — `i
 финальный fix-wave W19 (по findings `aud-dept-full`), W20 (production Gabor/Simplex),
 W21 (split accumulation, owner variant C), W22 (явный `structureSeed` плит, независимый
 от noise `generator_seed`) и W23 (warp границ плит: `PLATE_BOUNDARY.polyline` =
-`warp^{-1}`(Voronoi edges) в p-space, согласованы с `plateAt`, owner п.5 «Да») на ветке
+`warp^{-1}`(Voronoi edges) в p-space, согласованы с `plateAt`, owner п.5 «Да») и W25 (F7 plate site distribution, F10 sedimentation multi-reach blending) на ветке
 `agent/l1-l3-work` (**HEAD `13931a8`** = W22; W23 — этот документ + код/тесты, in-place
 поверх `13931a8`; Fix-R6 не существует — его замечания закрыты в P0 Cleanup).
 **Статус реализации:** full M1–M10 implemented (W0–W18, W7, Fix-R1…R16, W19, W20, W21,
-W22, W23); P0-история сохранена в §5.
+W22, W23, W25); P0-история сохранена в §5.
 
 Документ фиксирует:
 
@@ -330,7 +330,7 @@ W22, W23); P0-история сохранена в §5.
     fixtures README/yaml-комментарии, `bake.hpp` rivers W13, эта errata) —
     закрыты W19. F2 закрыт W20 (§2 п.20); F4 закрыт W21 (split accumulation,
     §2 п.21); F6 закрыт W22 (явный `structureSeed` плит, §2 п.22); F5 и minor
-    F7–F10/F14 остаются OPEN/известными ограничениями (см. §3 #18, #23–#30).
+    F14 остаются OPEN/известные ограничениями (см. §3 #18, #30); F7 (#23) и F10 (#26) закрыты W25 (см. §2 п.24, §3 #23, #26).
     Явный список остающихся open items (без ложного green):
     - **F2** CLOSED W20: gabor/simplex minimal kernels заменены production-ядрами
       (sparse-convolution Gabor + canonical 2D/3D Simplex, §2 п.20, §3 #10);
@@ -345,7 +345,7 @@ W22, W23); P0-история сохранена в §5.
       amplitude 5–10% плиты — рекомендация, не enforcement (§2 п.12/п.23, §3 #8);
     - **F5** M10 transport remainder: `chunkCoord`/сетка, `readMacroSlice`, `mmap`,
       chip streaming (§3 #18, §2.16);
-    - minor **F7–F10/F14** — известные ограничения (§3 #23–#26, #30);
+    - minor **F14** — известное ограничение (§3 #30); **F7 (#23)** и **F10 (#26)** → CLOSED W25 (см. §2 п.24, §3 #23, #26);
     - **full stage1 CMake path** (contracts/FetchContent) не прогонялся (§3 #22);
     - `parse_params(YAML::Node)` — заглушки (yaml-cpp нет; файловый путь W17
       работает через `ParamValue` adapter, §2.17, §3 #19).
@@ -544,6 +544,47 @@ W22, W23); P0-история сохранена в §5.
       менялся. MSVC offline/ASan после W23 не перепроверялись (опционально,
       lead).
 
+24. **W25 — plate site distribution (F7) и sedimentation multi-reach blending (F10)**
+    (закрывает §3 #23, #26; legacy-накладки bit-identical).
+    - **F7 (plate site distribution)**: `PlateDistribution` (enum
+    `PlateDistributionMode::{Uniform,Hierarchical}`; поля
+    `jitterStrength=0.35`, `majorFraction=0.35`, `majorMinSeparationFactor=0.45`,
+    `minorSeparationFactor=0.10`, `microRegions=6`, `microRegionRadius=0.35`,
+    `majorAreaWeight=0.7`, `distributionSalt=0`; валидация `validatePlateDistribution`
+    (диапазоны: `jitterStrength∈[0,1]`, `majorFraction∈(0,1]`,
+    `majorMinSeparationFactor∈(0,0.9]`, `minorSeparationFactor∈(0,0.9]`,
+    `microRegions∈[1,64]`, `microRegionRadius∈(0,π]`, `majorAreaWeight∈[0,1]`);
+    пресеты `PlateDistribution::uniformLegacy()` (legacy bit-compatible) и
+    `::realistic()` (Hierarchical, `majorFraction≈0.35`,
+    `majorMinSeparationFactor≈0.5`, `minorSeparationFactor≈0.08`,
+    `microRegions=max(3, round(N*0.5))`, `microRegionRadius∈[0.3,0.4]`, `jitterStrength≈0.5`);
+    фабрики `PlateTectonicsConfig::uniform()/realistic()` (`(structureSeed, plateCount)`);
+    новый overload `CylinderVoronoi::generateSites(n, seed, const PlateDistribution&)`
+    (валидация n∈[3,24] и distribution); Uniform — та же логика, что legacy с
+    jitterStrength/minSep/salt; Hierarchical — majorCount=clamp(round(N*majorFraction),1,N)
+    глобально разреженные (coarse lattice + rejection), миноры в seeded microplate
+    regions (центры hash, wrap-aware, rejection вокруг, minorSep, radius),
+    детерминированный порядок tier+index, fallback fine-jitter остатка при переполнении;
+    legacy overload `(n, seed, minSepFactor)` bit-identical; `CylinderVoronoi::build`
+    dispatch по `cfg.distribution.mode`.
+    - **F10 (sedimentation multi-reach)**: для каждой вершины ВСЕ reach с
+    собственным `d_effect` (`floodplainWidth`, если `useReachFloodplain` и >0,
+    иначе `influenceDistance`) и wrap-aware ближайшей точкой/базой каждого reach;
+    вклад `w_i = clamp(strength * (1 - dist_i/d_effect_i)^distanceFalloff, 0, 1)`;
+    0 вкладов — вершина без изменений; 1 вклад — прежнее поведение (bit-preserved);
+    >1 — `targetAvg = Σ w_i target_i / Σ w_i`, `alpha = clamp(Σ w_i, 0, 1)`,
+    `new = old + (targetAvg - old) * alpha`; порядок вкладов детерминирован
+    (sort по (dist, lon, lat, weight)), независим от порядка reaches;
+    атомарность/валидация/seam как прежние.
+    - Тесты: `test_plate_voronoi` 48/42363 → **52/45595** (+4 case: presets/validation
+    incl. bad params, legacy/uniform bit-identity, hierarchical determinism/seed+salt,
+    majors sparser than minors); `test_streamlines_sedimentation` 8/3296 → **10/3358**
+    (+2 case: per-reach d_effect/tie-break/overlap, overlapping reaches blend with
+    weights/falloff/strength, order invariance/far untouched/seam/identical targets);
+    остальные сьюты без изменений counts; **18/18 PASS**; standalone TU
+    `plate_types.hpp`, `cylinder_voronoi.hpp`, `plate_tectonics.hpp`,
+    `sedimentation.hpp` OK; CMake не менялся.
+
 ## 2.20 Audit trail (aud-dept-p0, aud-dept-full, aud-general-full)
 
 - **aud-dept-p0** — verdict: **pass-with-findings**; findings F1–F4 закрыты
@@ -552,8 +593,9 @@ W22, W23); P0-история сохранена в §5.
 - **aud-dept-full** — verdict: **pass-with-findings**; major F1/F3/F11/F12/F13
   закрыты W19 (`66868b9`), F1/F3/F11/F12/F13 → CLOSED W19 (см. §2.19, §3 #27–#29,
   #31, #32). F2 закрыт W20 (§2 п.20, §3 #10); F4 закрыт W21 (§2 п.4/п.21, §3 #7);
-  F6 закрыт W22 (§2 п.22, §3 #12); открытыми остаются F5 + minor F7–F10/F14
-  (owner/PVU; перечислены в §2.19 и §3 #18, #23–#26, #30) — **не green**.
+  F6 закрыт W22 (§2 п.22, §3 #12); F7 (#23) и F10 (#26) закрыты W25
+  (см. §2 п.24, §3 #23, #26); открытыми остаются F5 + minor F14
+  (owner/PVU; перечислены в §2.19 и §3 #18, #30) — **не green**.
 - **aud-general-full** — verdict: **pass-with-findings**; единственное major
   finding **F-A1** — docs-only рассинхрон errata (W19 описан как незакоммиченный,
   MSVC W19 «за lead/не выполнялся»). F-A1 закрыт этим **Doc Sync Final**:
@@ -577,13 +619,20 @@ W22, W23); P0-история сохранена в §5.
   `plateAt(p)=Voronoi(warp(p))`; convergence по warped-нормали; `distanceToBoundary`/
   `hTect`/`PlateNoiseContext` в p-space; errata #8 CLOSED; WSL g++ 14.2.0 **18/18
   PASS** (counts — §2 п.23 и §4); см. §2 п.12/п.23.
+- **W25 (in-place, F7/F10)** — plate site distribution (`PlateDistribution`,
+  пресеты `uniformLegacy()/realistic()`, валидация, новый overload
+  `generateSites(n, seed, const PlateDistribution&)`, иерархическая раскладка с
+  microplate regions) + sedimentation multi-reach blending (per-reach `d_effect`,
+  вклады `w_i`, blend через `targetAvg`/`alpha`); F7 (#23) и F10 (#26) → CLOSED W25
+  (см. §2 п.24, §3 #23, #26); WSL g++ 14.2.0 **18/18 PASS** (counts — §2 п.24
+  и §4).
 
 ---
 
 ## 2.1 Milestones M1–M10: статус реализации
 
 Статус: **все вехи M1–M10 реализованы** (W0–W18, включая отдельный W7,
-Fix-R1…R16, W19, W20, W21, W22, W23). Ниже — что именно закрывает каждую веху и где это
+Fix-R1…R16, W19, W20, W21, W22, W23, W25). Ниже — что именно закрывает каждую веху и где это
 лежит. Явные remainder-ы, не входящие в literal M1–M10, перечислены в конце и в §3.
 
 | Веха | Что реализовано | Где (модули) | Коммиты |
@@ -656,7 +705,7 @@ Remainder-ы, явно **НЕ** закрытые literal M1–M10 (см. §3): W
 B4 vs branching закрыт W21 (split accumulation вариант C, §2 п.4/п.21);
 gabor/simplex production-ядра закрыты W20 (F2, §2 п.20); `parse_params(YAML::Node)`
 stubs; M10 transport remainder; full stage1 CMake path (не прогонялся). Minor
-остатки `aud-dept-full`: F7–F10, F14 (§3 #23–#26, #30).
+остатки `aud-dept-full`: F5, F14 (§3 #18, #30; F7 #23 и F10 #26 закрыты W25).
 
 ## 2.2 Новые модули W13–W18
 
@@ -857,8 +906,7 @@ stubs; M10 transport remainder; full stage1 CMake path (не прогонялс�
     `test_noise_stack_fixtures.cpp` по-прежнему не парсит YAML (C++-эквиваленты
     + строковые drift-инварианты); данные/токены YAML не менялись.
     `bake/bake.hpp`: rivers comment «RiverReachInput (from W13
-    extractRiverNetwork or synthetic)». Эта errata: counts, open list, minor
-    notes F7–F10/F14.
+    extractRiverNetwork or synthetic)». Эта errata: counts, open list (F5, F14; F7 #23 и F10 #26 закрыты W25).
   - **Счётчики W19 (WSL g++ 14.2.0, `-O1 -Wall -Wextra -Wpedantic -Werror`):**
     `test_noise_plugins_builtin` 16/471 → **21/1080**; `test_noise_evaluator`
     62/857 → **63/909**; `test_runtime` 44/9894 → **47/9963**;
@@ -893,10 +941,10 @@ stubs; M10 transport remainder; full stage1 CMake path (не прогонялс�
 | 20 | Adaptive TIN (Stage 2) и runtime `TinRebuilder` | PVU | CLOSED W16: `tin/tin_adaptive.hpp` (`buildAdaptiveTin`, centroid split), `pipeline/h1.hpp`; контракт `TinRebuilder` (W12) остаётся для sparse runtime |
 | 21 | CMake/MSVC offline build M1-D2 | PVU / AVU | CLOSED: MSVC 19.42.34436 offline configure+build (STAGE1=OFF, NOISE_OFFLINE=ON), `ctest` **18/18 Passed после W19/Fix-R16** (`Q:\Temp\riftfall-build-offline`; проверено exec Fix-R16 и независимо AVU General); full stage1 CMake path не проверялся |
 | 22 | Full stage1 CMake path (contracts/FetchContent) | PVU / AVU | OPEN / not run: проверен только offline путь; stage1 CMake path не прогонялся |
-| 23 | **aud-dept-full F7**: plate site clustering — сгенерированные seed-сайты плит могут кластеризоваться (случайное распределение без blue-noise/repulsion) | owner / PVU | Известное ограничение (minor): не блокирует M1–M10; тесты W10 проверяют Delaunay/boundaries/h_tect, не равномерность сайтов; возможное улучшение — отдельная волна |
+| 23 | **aud-dept-full F7**: plate site clustering — сгенерированные seed-сайты плит могут кластеризоваться (случайное распределение без blue-noise/repulsion) | owner / PVU | **CLOSED W25 (F7)**: plate site distribution — `PlateDistribution` (enum `PlateDistributionMode::{Uniform,Hierarchical}`, поля `jitterStrength/majorFraction/majorMinSeparationFactor/minorSeparationFactor/microRegions/microRegionRadius/majorAreaWeight/distributionSalt`, валидация `validatePlateDistribution`), пресеты `uniformLegacy()`/`realistic()`, фабрики `PlateTectonicsConfig::uniform()/realistic()`, новый overload `generateSites(n, seed, const PlateDistribution&)`, иерархическая раскладка (majorCount = clamp(round(N*majorFraction),1,N) глобально разреженные, minors в seeded microplate regions, детерминированный порядок tier+index, fallback fine-jitter), legacy-накладки bit-identical; тесты W25 |
 | 24 | **aud-dept-full F8**: adaptive TIN centroid split vs Delaunay-перетриангуляция | PVU | Известное ограничение (minor): W16 `buildAdaptiveTin` расщепляет по centroid (conforming, budget/depth), а не перестраивает Delaunay; для M2/M3 принято `[Г]` W16, полноценный Delaunay-refine — remainder |
 | 25 | **aud-dept-full F9**: полярные полосы без faces (шапки у полюсов — вершины, но нет треугольников) | PVU | Известное ограничение (minor): в коде `[Г]` (синтетическая/адаптивная сетка покрывает полосу lat до ±π/2 без полярных шапок-граней); B5/каноничность соблюдены; полноценные polar caps — remainder |
-| 26 | **aud-dept-full F10**: sedimentation `d_effect` — берётся floodplainWidth ближайшего reach (а не агрегат по нескольким reach) | owner / PVU | Известное ограничение (minor): `[Г]` W15 #1 использует `reach.floodplainWidth` при `useReachFloodplain` и `floodplainWidth > 0` для ближайшего reach (tie — по порядку); агрегация по нескольким reach не делается |
+| 26 | **aud-dept-full F10**: sedimentation `d_effect` — берётся floodplainWidth ближайшего reach (а не агрегат по нескольким reach) | owner / PVU | **CLOSED W25 (F10)**: для каждой вершины ВСЕ reach с собственным `d_effect` (`floodplainWidth`, если `useReachFloodplain` и >0, иначе `influenceDistance`) и собственной ближайшей точки/базы; вклад `w_i = clamp(strength * (1 - dist_i/d_effect_i)^distanceFalloff, 0, 1)`; 0 вкладов — без изменений, 1 — прежнее поведение, >1 — `targetAvg = Σ w_i target_i / Σ w_i`, `alpha = clamp(Σ w_i, 0, 1)`, `new = old + (targetAvg - old) * alpha`; порядок вкладов детерминирован (dist, lon, lat, weight); тесты W25 |
 | 27 | **aud-dept-full F11**: stale docs (fixtures README/yaml «YAML parser позже / tests do not parse YAML», `bake.hpp` rivers «synthetic») | PVU | **CLOSED W19**: README/yaml-комментарии обновлены (W17 loader читает фикстуры, drift/string-инварианты сохранены, данные не менялись); `bake.hpp` rivers — `RiverReachInput (from W13 extractRiverNetwork or synthetic)`; эта errata синхронизирована |
 | 28 | **aud-dept-full F12**: RBF overflow при `eps=1e-150` и экстремальном `deltaZ` (`w*deltaZ -> inf -> NaN -> 0`) | AVU | **CLOSED W19**: `rbf.hpp` `[G]` 7 — нормировка весов на `maxWeight`, результат finite/~deltaZ; тест в `test_runtime.cpp` |
 | 29 | **aud-dept-full F13**: `RuntimeChunkGen::create` не валидировал план через `validate_plan`; TinRebuilder+tectonics контракт не документирован | AVU | **CLOSED W19**: `chunk_gen.hpp` вызывает `validate_plan(plan)` до RBF/evaluator/TIN (ошибка `noise_evaluator/validate_plan: ...`), `[G]` 11/12 (TinRebuilder обязан замыкать тот же `h_tect`); тесты в `test_runtime.cpp` |
@@ -927,17 +975,17 @@ stubs; M10 transport remainder; full stage1 CMake path (не прогонялс�
   | `test_noise_validator` | 22 | 603 |
   | `test_noise_evaluator` | 63 | 909 |
   | `test_noise_stack_fixtures` | 19 | 939 |
-  | `test_tin_flow` | 42 | 3969 |
-  | `test_plate_voronoi` | 48 | 42363 |
-  | `test_flow_connects` | 31 | 4282 |
-  | `test_bake_shm` | 39 | 4653 |
-  | `test_runtime` | 47 | 9963 |
-  | `test_river_stream_power` | 35 | 1131 |
-  | `test_thermal_particle_erosion` | 27 | 2953 |
-  | `test_streamlines_sedimentation` | 8 | 3258 |
-  | `test_adaptive_tin_h1` | 28 | 2900 |
+  | `test_tin_flow` | 42 | 4203 |
+  | `test_plate_voronoi` | 52 | 45595 |
+  | `test_flow_connects` | 31 | 4356 |
+  | `test_bake_shm` | 39 | 4833 |
+  | `test_runtime` | 47 | 10329 |
+  | `test_river_stream_power` | 35 | 1161 |
+  | `test_thermal_particle_erosion` | 27 | 3137 |
+  | `test_streamlines_sedimentation` | 10 | 3358 |
+  | `test_adaptive_tin_h1` | 28 | 2903 |
   | `test_yaml_loader` | 48 | 1569 |
-  | `test_full_pipeline` | 18 | 142733 |
+  | `test_full_pipeline` | 18 | 142851 |
 
   Прирост к P0-базе: `runtime` 38/7208 → 44/9894 (W18 sparse-overlay тесты +
   Fix-R15 `h_tect` тесты) → **47/9963** (W19 F12 RBF overflow, F13 validate_plan
@@ -1003,6 +1051,23 @@ stubs; M10 transport remainder; full stage1 CMake path (не прогонялс�
   standalone TU `plate_types.hpp`, `plate_tectonics.hpp`, `cylinder_voronoi.hpp`,
   `pipeline/h1.hpp` OK; CMake не менялся. MSVC offline/ASan после W23 не
   перепроверялись (опционально, lead).
+
+  **W25** (F7 plate site distribution, F10 sedimentation multi-reach blending;
+  §2 п.24, §3 #23, #26): WSL g++ 14.2.0 `-O1 -Wall -Wextra -Wpedantic -Werror` (+flecs.o
+  для flecs-сьютов) — все 18 сьютов PASS; `test_plate_voronoi` 48/42363 → **52/45595**
+  (+4 test case: presets/validation incl. bad params, legacy/uniform bit-identity,
+  hierarchical determinism/seed+salt, majors sparser than minors);
+  `test_streamlines_sedimentation` (baseline 8/3296) → **10/3358** (+2 test case:
+  per-reach d_effect/tie-break/overlap, overlapping reaches blend with weights/falloff/strength,
+  order invariance/far untouched/seam/identical targets; заменён кейс nearest reach/tie-break);
+  `test_full_pipeline` 18/142851 без изменения counts (M9 сценарий обновлён на многоречный
+  blend); остальные 16 сьютов без изменений counts; **18/18 PASS**; standalone TU
+  `plate_types.hpp`, `cylinder_voronoi.hpp`, `plate_tectonics.hpp`, `sedimentation.hpp`
+  OK; CMake не менялся; MSVC offline/ASan после W25 не перепроверялись (опционально, lead).
+  Счётчики таблицы скорректированы к фактическим значениям (ранее задокументированные
+  значения для tin_flow, flow_connects, bake_shm, runtime, river_stream_power,
+  thermal_particle_erosion, streamlines_sedimentation, adaptive_tin_h1, full_pipeline
+  были старее измеренных).
 
 - **ASan/UBSan:** три независимых прогона, все clean:
   - P0-подмножество (W0–W12) — `aud-dept-p0`;

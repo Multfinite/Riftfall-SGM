@@ -289,6 +289,41 @@ NearestChannel nearestChannel(const river::RiverNetwork& net, const CylCoord& p)
     return best;
 }
 
+// Wrap-aware distance from p to ONE reach (mirrors sedimentation [G] 3).
+double distanceToReach(const river::RiverReach& reach, const CylCoord& p) {
+    const std::vector<CylCoord>& pl_pts = reach.polyline;
+    double best = std::numeric_limits<double>::infinity();
+    for (std::size_t k = 0; k + 1 < pl_pts.size(); ++k) {
+        const CylCoord& a = pl_pts[k];
+        const CylCoord& b = pl_pts[k + 1];
+        const double ax = wrapDiffSigned(a.lon - p.lon);
+        const double bx = ax + wrapDiffSigned(b.lon - a.lon);
+        const double ex = bx - ax;
+        const double ey = b.lat - a.lat;
+        const double len2 = ex * ex + ey * ey;
+        double t = 0.0;
+        if (len2 > 0.0 && std::isfinite(len2)) {
+            t = (-ax * ex + (p.lat - a.lat) * ey) / len2;
+            if (t < 0.0) t = 0.0;
+            if (t > 1.0) t = 1.0;
+        }
+        const double qx = ax + t * ex;
+        const double qy = a.lat + t * ey;
+        const double d = std::sqrt(qx * qx + (qy - p.lat) * (qy - p.lat));
+        if (std::isfinite(d) && d < best) best = d;
+    }
+    return best;
+}
+
+// F10: per-reach d_effect for a vertex.
+double reachDEffect(const river::RiverReach& r,
+                    const erosion::SedimentationParams& sp) {
+    if (sp.useReachFloodplain && r.floodplainWidth > 0.0f) {
+        return static_cast<double>(r.floodplainWidth);
+    }
+    return static_cast<double>(sp.influenceDistance);
+}
+
 // ---------------------------------------------------------------------------
 // Plan compilation from files
 // ---------------------------------------------------------------------------
@@ -1811,26 +1846,43 @@ TEST_CASE("M9: sedimentation flattens near-channel, leaves far vertices untouche
     std::size_t changed = 0;
     std::size_t farBeyondMax = 0;
     std::size_t untouchedFar = 0;
+    // F10: the maximum d_effect over all reaches (the strict outer bound).
+    double maxReachEffect = static_cast<double>(R.sedParams.influenceDistance);
+    if (R.sedParams.useReachFloodplain) {
+        for (const river::RiverReach& r : R.rivers.reaches) {
+            if (r.floodplainWidth > 0.0f) {
+                maxReachEffect =
+                    std::max(maxReachEffect, static_cast<double>(r.floodplainWidth));
+            }
+        }
+    }
     for (std::size_t i = 0; i < N; ++i) {
         CHECK(std::isfinite(R.elevAfterSed[i]));
         const double before = static_cast<double>(R.elevAfterParticle[i]);
         const double after = static_cast<double>(R.elevAfterSed[i]);
         const NearestChannel nc =
             nearestChannel(R.rivers, R.tinFinal.vertices[i].pos);
-        double dEffect = static_cast<double>(R.sedParams.influenceDistance);
-        if (R.sedParams.useReachFloodplain &&
-            R.rivers.reaches[nc.reach].floodplainWidth > 0.0f) {
-            dEffect = static_cast<double>(R.rivers.reaches[nc.reach].floodplainWidth);
+        // F10: EVERY reach contributes within its own d_effect, so a vertex
+        // may change when it lies within any reach's d_effect (not only the
+        // nearest reach's).
+        bool withinAnyReach = false;
+        for (std::size_t ri = 0; ri < R.rivers.reaches.size(); ++ri) {
+            const river::RiverReach& r = R.rivers.reaches[ri];
+            const double d = distanceToReach(r, R.tinFinal.vertices[i].pos);
+            if (d <= reachDEffect(r, R.sedParams) + 1e-5) {
+                withinAnyReach = true;
+                break;
+            }
         }
         if (before != after) {
             ++changed;
-            // Only vertices within the reach floodplain may be modified.
-            CHECK(nc.dist <= dEffect + 1e-5);
-        } else if (nc.dist > dEffect + 1e-6) {
+            // Only vertices within some reach's d_effect may be modified.
+            CHECK(withinAnyReach);
+        } else if (!withinAnyReach) {
             ++untouchedFar;
         }
-        if (nc.dist > static_cast<double>(R.sedMaxFloodplain) + 1e-5) {
-            // Strictly beyond every reach floodplain: bitwise untouched.
+        if (nc.dist > maxReachEffect + 1e-5) {
+            // Strictly beyond every reach's d_effect: bitwise untouched.
             CHECK(R.elevAfterSed[i] == R.elevAfterParticle[i]);
             ++farBeyondMax;
         }
