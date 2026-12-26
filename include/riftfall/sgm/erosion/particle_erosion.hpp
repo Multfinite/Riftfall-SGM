@@ -13,11 +13,13 @@
 // ---------------------------------------------------------------------------
 //
 // 1. Params and defaults [G]. ParticleErosionParams:
-//      particles          number of droplets spawned (spec 1e5-1e6 offline;
-//                         tests use small numbers)
-//      iterations         maximum STEPS PER PARTICLE (spec "50-100 iterations"
-//                         is read as the per-particle trajectory length; total
-//                         step budget is <= particles * iterations)
+//      particleCount      explicit number of droplets spawned (spec
+//                         1e5-1e6 offline; tests use small numbers; 0 =
+//                         no-op)
+//      iterations         maximum STEPS PER PARTICLE (spec "50-100
+//                         iterations" is read as the per-particle
+//                         trajectory length; total step budget is
+//                         <= particleCount * iterations)
 //      seed               PRNG seed (SplitMix64 streams, see [G] 4)
 //      K_e                erosion rate constant (>= 0)
 //      K_d                deposition rate constant (>= 0)
@@ -33,16 +35,21 @@
 //      maxDeltaPerStep    clamp for |height delta| applied per step
 //      minSlope           below this |grad h| the particle stops (flat terrain)
 //      sparseThreshold    |delta| threshold used for sparseIndices
-//    Defaults: particles = 0, iterations = 0, seed = 0, K_e = 0.01, K_d = 0.01,
-//    capacityFactor = 1.0, gravity = 1.0, evaporation = 0.01, maxStep = 0.01,
-//    maxSpeed = 10.0, maxDeltaPerStep = 0.05, minSlope = 1e-6,
-//    sparseThreshold = 1e-6.
-//    The spec-signature overload particleErosion(tin, particles, iters, seed)
-//    uses exactly those defaults (sets particles/iters/seed only).
-//    particles == 0 or iterations == 0 is a no-op success (zero deltas).
+//      threadCount        std::uint32_t; explicit worker count. 0 = use
+//                         std::thread::hardware_concurrency() (1 if
+//                         unavailable); 1 = sequential path (bitwise
+//                         compatible with the W14 sequential result).
+//    Defaults: particleCount = 0, iterations = 0, seed = 0, K_e = 0.01,
+//    K_d = 0.01, capacityFactor = 1.0, gravity = 1.0, evaporation = 0.01,
+//    maxStep = 0.01, maxSpeed = 10.0, maxDeltaPerStep = 0.05,
+//    minSlope = 1e-6, sparseThreshold = 1e-6, threadCount = 0.
+//    The spec-signature overload particleErosion(tin, particleCount,
+//    iters, seed) uses exactly those defaults (sets particleCount/iters/seed only).
+//    particleCount == 0 or iterations == 0 is a no-op success (zero deltas).
 //
 // 2. Validation [G]. Result::failure when:
-//      - particles < 0 or iterations < 0;
+//      - iterations < 0 (particleCount is uint32_t, so it is >= 0 by
+//        type; 0 is a no-op success, not a failure)
 //      - K_e, K_d, capacityFactor, gravity, minSlope or sparseThreshold is
 //        non-finite or < 0; evaporation is non-finite, < 0 or > 1;
 //      - maxStep, maxSpeed or maxDeltaPerStep is non-finite or <= 0;
@@ -166,6 +173,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -176,7 +184,7 @@
 namespace riftfall::sgm::erosion {
 
 struct ParticleErosionParams {
-    int particles = 0;
+    std::uint32_t particleCount = 0;
     int iterations = 0;
     std::uint64_t seed = 0;
     float K_e = 0.01f;
@@ -189,6 +197,7 @@ struct ParticleErosionParams {
     float maxDeltaPerStep = 0.05f;
     float minSlope = 1e-6f;
     float sparseThreshold = 1e-6f;
+    std::uint32_t threadCount = 0;  // 0 = hardware_concurrency; 1 = sequential
 };
 
 struct ParticleErosionResult {
@@ -464,9 +473,6 @@ private:
 inline core::Result<void> validateParticleInput(const tin::Tin& tin,
                                                  const ParticleErosionParams& p) {
     using Res = core::Result<void>;
-    if (p.particles < 0) {
-        return Res::failure("particle_erosion: particles must be >= 0");
-    }
     if (p.iterations < 0) {
         return Res::failure("particle_erosion: iterations must be >= 0");
     }
@@ -536,7 +542,273 @@ inline core::Result<void> validateParticleInput(const tin::Tin& tin,
 }  // namespace detail
 
 // Particle hydraulic erosion (Lagrangian droplets on the TIN).
-// See header [G] 1-8.
+// See header [G] 1-9.
+//
+// Execution model [G] (W26):
+//   * threadCount <= 1: sequential path. Particles run in ascending
+//     index; each particle simulates against the current live
+//     heights (base = initial, shared delta vector). W14 sequential
+//     semantics are preserved bitwise.
+//   * threadCount > 1: fixed batches over particle index. batchSize =
+//     max(1, particleCount / (threadCount * 4)). All particles of a
+//     batch simulate against the immutable batch snapshot of the
+//     live heights (read-only); per-particle edits are thread-local
+//     scratch deltas; after the batch, deltas are reduced in particle
+//     index order (then ascending vertex order). For fixed
+//     (particleCount, iterations, seed, threadCount) results are
+//     bit-identical across runs.
+
+// Read/write view of vertex heights for one particle simulation.
+// base: heights the particle starts from (initial for the sequential
+// path, the batch snapshot for the parallel path).
+// delta: this simulation's accumulated edits (starts zeroed; for
+// the sequential path it is the shared delta vector).
+struct PeHeightsView {
+    const std::vector<double>& base;
+    std::vector<double>& delta;
+    PeHeightsView(const std::vector<double>& b, std::vector<double>& d)
+        : base(b), delta(d) {}
+    double height(std::uint32_t v) const noexcept {
+        return base[v] + delta[v];
+    }
+    void addDelta(std::uint32_t v, double d) noexcept {
+        delta[v] += d;
+    }
+};
+
+// Value-only simulation parameters for one particle.
+struct PeSimInput {
+    std::uint64_t pi = 0;
+    int iterations = 0;
+    std::uint64_t seed = 0;
+    double kE = 0.0;
+    double kD = 0.0;
+    double capFactor = 0.0;
+    double gravity = 0.0;
+    double evaporation = 0.0;
+    double maxStep = 0.0;
+    double maxSpeed = 0.0;
+    double maxDelta = 0.0;
+    double minSlope = 0.0;
+};
+
+struct PeSimOutput {
+    std::uint64_t steps = 0;
+    bool stoppedEarly = false;
+};
+
+// Simulates a single particle (Lagrangian droplet) for particle index
+// `in.pi` against the immutable `base` heights plus this particle's
+// own scratch deltas (`delta`). All reads of the current height go
+// through view.height(v) = base[v] + delta[v]; all writes go
+// through view.addDelta(v, d) (delta[v] += d).
+inline PeSimOutput peSimulateOne(const PeSimInput& in,
+                                 const tin::Tin& tin,
+                                 const detail::PeFaceTopology& topo,
+                                 const std::vector<double>& base,
+                                 std::vector<double>& delta) {
+    PeSimOutput out;
+    const std::uint64_t pi = in.pi;
+    detail::PeRng rng(in.seed ^ detail::peSplitMix64(
+                                    pi * 0xD6E8FEB86659FD93ULL +
+                                    0x9E3779B97F4A7C15ULL));
+    const std::uint64_t faceCountU =
+        static_cast<std::uint64_t>(tin.faces.size());
+
+    // Spawn [G] 4.
+    const std::uint32_t face0 =
+        static_cast<std::uint32_t>(rng.next() % faceCountU);
+    const double r1 = rng.nextUnit();
+    const double r2 = rng.nextUnit();
+    const double s = std::sqrt(r1);
+    const double sw0 = 1.0 - s;
+    const double sw1 = s * (1.0 - r2);
+    const double sw2 = s * r2;
+    const detail::PeFaceFrame sf = detail::peFaceFrame(tin, tin.faces[face0]);
+    const double sx = sw0 * sf.ax + sw1 * sf.bx + sw2 * sf.cx;
+    const double sy = sw0 * sf.ay + sw1 * sf.by + sw2 * sf.cy;
+    if (!std::isfinite(sx) || !std::isfinite(sy)) {
+        out.stoppedEarly = true;
+        return out;
+    }
+    core::CylCoord pos;
+    pos.lon = core::wrapLon(sx);
+    pos.lat = std::min(core::kHalfPi, std::max(-core::kHalfPi, sy));
+    pos.z = 0.0;
+
+    std::uint32_t face = face0;
+    double speed = 1.0;
+    double sediment = 0.0;
+    double water = 1.0;
+    bool stoppedEarly = false;
+    PeHeightsView view(base, delta);
+
+    for (int stepIndex = 0; stepIndex < in.iterations; ++stepIndex) {
+        ++out.steps;
+
+        // (a) current face weights in the seam-unwrapped local frame.
+        detail::PeFaceFrame fr;
+        double px = 0.0;
+        double py = 0.0;
+        double w0 = 0.0;
+        double w1 = 0.0;
+        double w2 = 0.0;
+        bool inside = detail::peLocateInFace(tin, face, pos, fr, px, py, w0, w1,
+                                             w2) &&
+                      w0 >= -1e-6 && w1 >= -1e-6 && w2 >= -1e-6;
+        if (!inside) {
+            // Should be rare (relocate already ran after the last move).
+            if (!detail::peRelocate(tin, topo, pos, face)) {
+                stoppedEarly = true;
+                break;
+            }
+            inside = detail::peLocateInFace(tin, face, pos, fr, px, py, w0, w1,
+                                            w2) &&
+                     w0 >= -1e-6 && w1 >= -1e-6 && w2 >= -1e-6;
+            if (!inside) {
+                stoppedEarly = true;
+                break;
+            }
+        }
+        const tin::TinFace& f = tin.faces[face];
+
+        double cw0 = std::max(0.0, w0);
+        double cw1 = std::max(0.0, w1);
+        double cw2 = std::max(0.0, w2);
+        const double wsum = cw0 + cw1 + cw2;
+        if (!(wsum > 0.0) || !std::isfinite(wsum)) {
+            stoppedEarly = true;
+            break;
+        }
+        cw0 /= wsum;
+        cw1 /= wsum;
+        cw2 /= wsum;
+
+        // (b) face gradient, slope, downhill direction.
+        double gx = 0.0;
+        double gy = 0.0;
+        double slope = 0.0;
+        if (!detail::peFaceGradient(fr,
+                                     view.height(f.v0),
+                                     view.height(f.v1),
+                                     view.height(f.v2),
+                                     gx, gy, slope)) {
+            stoppedEarly = true;
+            break;
+        }
+        if (!(slope > 0.0) || !(slope >= in.minSlope)) {
+            stoppedEarly = true;  // flat terrain -> stop [G] 5b
+            break;
+        }
+
+        // (c) speed update.
+        double v2 = speed * speed + 2.0 * in.gravity * slope * in.maxStep;
+        if (!(v2 >= 0.0)) v2 = 0.0;
+        const double maxSpeed2 = in.maxSpeed * in.maxSpeed;
+        if (v2 > maxSpeed2) v2 = maxSpeed2;
+        speed = std::sqrt(v2);
+        if (!std::isfinite(speed)) {
+            stoppedEarly = true;
+            break;
+        }
+
+        // (d) capacity (water starts 1 and evaporates per completed step).
+        const double capacity = in.capFactor * water * speed * slope;
+        if (!std::isfinite(capacity)) {
+            stoppedEarly = true;
+            break;
+        }
+
+        // (e) sediment-aware erosion / deposition; only the current
+        // face's 3 vertices are touched, weights sum to 1.
+        const std::uint32_t fids[3] = {f.v0, f.v1, f.v2};
+        const double fws[3] = {cw0, cw1, cw2};
+        auto applySignedDelta = [&](double signedAmount) {
+            for (std::size_t j = 0; j < 3; ++j) {
+                const std::uint32_t vid = fids[j];
+                view.addDelta(vid, signedAmount * fws[j]);
+            }
+        };
+
+        if (capacity > sediment) {
+            double erode = in.kE * (capacity - sediment);
+            if (!std::isfinite(erode)) {
+                stoppedEarly = true;
+                break;
+            }
+            if (erode > in.maxDelta) erode = in.maxDelta;
+            if (erode > 0.0) {
+                const double nextSed = sediment + erode;
+                if (!std::isfinite(nextSed)) {
+                    stoppedEarly = true;
+                    break;
+                }
+                for (double w : fws) {
+                    if (!std::isfinite(w)) {
+                        stoppedEarly = true;
+                        break;
+                    }
+                }
+                if (stoppedEarly) break;
+                applySignedDelta(-erode);
+                sediment = nextSed;
+            }
+        } else if (sediment > capacity) {
+            double deposit = in.kD * (sediment - capacity);
+            if (!std::isfinite(deposit)) {
+                stoppedEarly = true;
+                break;
+            }
+            if (deposit > in.maxDelta) deposit = in.maxDelta;
+            if (deposit > sediment) deposit = sediment;
+            if (deposit > 0.0) {
+                const double nextSed = sediment - deposit;
+                if (!std::isfinite(nextSed)) {
+                    stoppedEarly = true;
+                    break;
+                }
+                applySignedDelta(deposit);
+                sediment = nextSed;
+            }
+        }
+
+        // (f) move downhill by maxStep in the local unwrapped plane.
+        const double dirX = -gx / slope;
+        const double dirY = -gy / slope;
+        const double npx = px + dirX * in.maxStep;
+        const double npy = py + dirY * in.maxStep;
+        if (!std::isfinite(npx) || !std::isfinite(npy)) {
+            stoppedEarly = true;
+            break;
+        }
+        if (npy < -core::kHalfPi || npy > core::kHalfPi) {
+            stoppedEarly = true;  // left the latitude range -> stop [G] 5f
+            break;
+        }
+        core::CylCoord nextPos;
+        nextPos.lon = core::wrapLon(npx);
+        nextPos.lat = npy;
+        nextPos.z = 0.0;
+        if (!detail::peRelocate(tin, topo, nextPos, face)) {
+            stoppedEarly = true;  // boundary edge / outside TIN -> stop
+            break;
+        }
+        pos = nextPos;
+
+        // (g2) evaporation of carried water after a completed step.
+        water *= (1.0 - in.evaporation);
+        if (!(water >= 0.0)) water = 0.0;  // guard tiny negatives / NaN
+        if (!std::isfinite(water)) {
+            stoppedEarly = true;
+            break;
+        }
+    }
+    out.stoppedEarly = stoppedEarly;
+    return out;
+}
+
+// Particle hydraulic erosion (Lagrangian droplets on the TIN).
+// See header [G] 1-9.
 inline core::Result<ParticleErosionResult> particleErosion(
     tin::Tin& tin, const ParticleErosionParams& p) {
     using Res = core::Result<ParticleErosionResult>;
@@ -550,18 +822,15 @@ inline core::Result<ParticleErosionResult> particleErosion(
     result.erosionDeltaByVertex.assign(nVerts, 0.0f);
 
     // [G] 1/2: no-op cases (zero deltas, no particles spawned).
-    if (p.particles == 0 || p.iterations == 0 || nVerts == 0 || tin.faces.empty()) {
+    if (p.particleCount == 0 || p.iterations == 0 || nVerts == 0 || tin.faces.empty()) {
         return Res::success(std::move(result));
     }
 
     const detail::PeFaceTopology topo = detail::peBuildTopology(tin);
 
     std::vector<double> initial(nVerts);
-    std::vector<double> live(nVerts);
-    std::vector<double> delta(nVerts, 0.0);
     for (std::size_t i = 0; i < nVerts; ++i) {
         initial[i] = static_cast<double>(tin.vertices[i].baseElevation);
-        live[i] = initial[i];
     }
 
     const double kE = static_cast<double>(p.K_e);
@@ -573,208 +842,110 @@ inline core::Result<ParticleErosionResult> particleErosion(
     const double maxSpeed = static_cast<double>(p.maxSpeed);
     const double maxDelta = static_cast<double>(p.maxDeltaPerStep);
     const double minSlope = static_cast<double>(p.minSlope);
-    const double maxSpeed2 = maxSpeed * maxSpeed;
 
-    const std::uint64_t faceCountU = static_cast<std::uint64_t>(tin.faces.size());
-    const std::uint64_t particlesU = static_cast<std::uint64_t>(p.particles);
-    const int iterations = p.iterations;
+    // Effective thread count: threadCount == 0 -> hardware_concurrency
+    // (1 if unavailable); never more than particleCount.
+    std::uint32_t threadCount = p.threadCount;
+    if (threadCount == 0) {
+        unsigned hw = std::thread::hardware_concurrency();
+        threadCount = (hw == 0) ? 1u : static_cast<std::uint32_t>(hw);
+    }
+    if (threadCount == 0) threadCount = 1;
+    if (threadCount > p.particleCount) threadCount = p.particleCount;
 
-    for (std::uint64_t pi = 0; pi < particlesU; ++pi) {
-        ++result.particlesSpawned;
-        detail::PeRng rng(p.seed ^ detail::peSplitMix64(
-                                        pi * 0xD6E8FEB86659FD93ULL +
-                                        0x9E3779B97F4A7C15ULL));
+    // Value-only simulation parameters for particle pi.
+    const auto makeSimInput = [&](std::uint64_t pi) {
+        PeSimInput in;
+        in.pi = pi;
+        in.iterations = p.iterations;
+        in.seed = p.seed;
+        in.kE = kE;
+        in.kD = kD;
+        in.capFactor = capFactor;
+        in.gravity = gravity;
+        in.evaporation = evaporation;
+        in.maxStep = maxStep;
+        in.maxSpeed = maxSpeed;
+        in.maxDelta = maxDelta;
+        in.minSlope = minSlope;
+        return in;
+    };
 
-        // Spawn [G] 4.
-        const std::uint32_t face0 =
-            static_cast<std::uint32_t>(rng.next() % faceCountU);
-        const double r1 = rng.nextUnit();
-        const double r2 = rng.nextUnit();
-        const double s = std::sqrt(r1);
-        const double sw0 = 1.0 - s;
-        const double sw1 = s * (1.0 - r2);
-        const double sw2 = s * r2;
-        const detail::PeFaceFrame sf = detail::peFaceFrame(tin, tin.faces[face0]);
-        const double sx = sw0 * sf.ax + sw1 * sf.bx + sw2 * sf.cx;
-        const double sy = sw0 * sf.ay + sw1 * sf.by + sw2 * sf.cy;
-        if (!std::isfinite(sx) || !std::isfinite(sy)) {
-            ++result.particlesStopped;
-            continue;
+    // delta accumulates the cumulative edits (relative to initial).
+    std::vector<double> delta(nVerts, 0.0);
+    std::uint64_t totalSteps = 0;
+    std::uint64_t particlesStopped = 0;
+
+    if (threadCount <= 1) {
+        // Sequential path (W14 semantics): base = initial, shared delta.
+        for (std::uint64_t pi = 0; pi < static_cast<std::uint64_t>(p.particleCount); ++pi) {
+            const PeSimOutput sim =
+                peSimulateOne(makeSimInput(pi), tin, topo, initial, delta);
+            totalSteps += sim.steps;
+            if (sim.stoppedEarly) ++particlesStopped;
         }
-        core::CylCoord pos;
-        pos.lon = core::wrapLon(sx);
-        pos.lat = std::min(core::kHalfPi, std::max(-core::kHalfPi, sy));
-        pos.z = 0.0;
-
-        std::uint32_t face = face0;
-        double speed = 1.0;
-        double sediment = 0.0;
-        double water = 1.0;
-        bool stoppedEarly = false;
-
-        for (int stepIndex = 0; stepIndex < iterations; ++stepIndex) {
-            ++result.totalSteps;
-
-            // (a) current face weights in the seam-unwrapped local frame.
-            detail::PeFaceFrame fr;
-            double px = 0.0;
-            double py = 0.0;
-            double w0 = 0.0;
-            double w1 = 0.0;
-            double w2 = 0.0;
-            bool inside = detail::peLocateInFace(tin, face, pos, fr, px, py, w0, w1,
-                                                 w2) &&
-                          w0 >= -1e-6 && w1 >= -1e-6 && w2 >= -1e-6;
-            if (!inside) {
-                // Should be rare (relocate already ran after the last move).
-                if (!detail::peRelocate(tin, topo, pos, face)) {
-                    stoppedEarly = true;
-                    break;
-                }
-                inside = detail::peLocateInFace(tin, face, pos, fr, px, py, w0, w1,
-                                                w2) &&
-                         w0 >= -1e-6 && w1 >= -1e-6 && w2 >= -1e-6;
-                if (!inside) {
-                    stoppedEarly = true;
-                    break;
-                }
-            }
-            const tin::TinFace& f = tin.faces[face];
-
-            double cw0 = std::max(0.0, w0);
-            double cw1 = std::max(0.0, w1);
-            double cw2 = std::max(0.0, w2);
-            const double wsum = cw0 + cw1 + cw2;
-            if (!(wsum > 0.0) || !std::isfinite(wsum)) {
-                stoppedEarly = true;
-                break;
-            }
-            cw0 /= wsum;
-            cw1 /= wsum;
-            cw2 /= wsum;
-
-            // (b) face gradient, slope, downhill direction.
-            double gx = 0.0;
-            double gy = 0.0;
-            double slope = 0.0;
-            if (!detail::peFaceGradient(fr, live[f.v0], live[f.v1], live[f.v2], gx,
-                                        gy, slope)) {
-                stoppedEarly = true;
-                break;
-            }
-            if (!(slope > 0.0) || !(slope >= minSlope)) {
-                stoppedEarly = true;  // flat terrain -> stop [G] 5b
-                break;
-            }
-
-            // (c) speed update.
-            double v2 = speed * speed + 2.0 * gravity * slope * maxStep;
-            if (!(v2 >= 0.0)) v2 = 0.0;
-            if (v2 > maxSpeed2) v2 = maxSpeed2;
-            speed = std::sqrt(v2);
-            if (!std::isfinite(speed)) {
-                stoppedEarly = true;
-                break;
-            }
-
-            // (d) capacity (water starts 1 and evaporates per completed step).
-            const double capacity = capFactor * water * speed * slope;
-            if (!std::isfinite(capacity)) {
-                stoppedEarly = true;
-                break;
-            }
-
-            // (e) sediment-aware erosion / deposition; only the current
-            // face's 3 vertices are touched, weights sum to 1.
-            const std::uint32_t fids[3] = {f.v0, f.v1, f.v2};
-            const double fws[3] = {cw0, cw1, cw2};
-            auto applySignedDelta = [&](double signedAmount) {
-                for (std::size_t j = 0; j < 3; ++j) {
-                    const std::uint32_t vid = fids[j];
-                    delta[vid] += signedAmount * fws[j];
-                    live[vid] = initial[vid] + delta[vid];
-                }
-            };
-
-            if (capacity > sediment) {
-                double erode = kE * (capacity - sediment);
-                if (!std::isfinite(erode)) {
-                    stoppedEarly = true;
-                    break;
-                }
-                if (erode > maxDelta) erode = maxDelta;
-                if (erode > 0.0) {
-                    const double nextSed = sediment + erode;
-                    if (!std::isfinite(nextSed)) {
-                        stoppedEarly = true;
-                        break;
+    } else {
+        // Parallel path: fixed batches over particle index.
+        const std::uint64_t particleCount = static_cast<std::uint64_t>(p.particleCount);
+        std::uint64_t batchSize = particleCount /
+            (static_cast<std::uint64_t>(threadCount) * 4u);
+        if (batchSize < 1) batchSize = 1;
+        for (std::uint64_t start = 0; start < particleCount; start += batchSize) {
+            std::uint64_t end = start + batchSize;
+            if (end > particleCount || end < start) end = particleCount;
+            const std::uint64_t count = end - start;
+            // Immutable batch snapshot of the current live heights.
+            std::vector<double> base(nVerts);
+            for (std::size_t i = 0; i < nVerts; ++i) base[i] = initial[i] + delta[i];
+            // Per-particle thread-local scratch deltas.
+            std::vector<std::vector<double>> scratch(
+                static_cast<std::size_t>(count),
+                std::vector<double>(nVerts, 0.0));
+            std::vector<PeSimOutput> sims(static_cast<std::size_t>(count));
+            // Deterministic chunking of the batch's particle indices.
+            const std::size_t nthreads = std::min<std::size_t>(
+                static_cast<std::size_t>(threadCount),
+                static_cast<std::size_t>(count));
+            std::vector<std::thread> pool;
+            for (std::size_t t = 0; t < nthreads; ++t) {
+                const std::size_t c0 = (static_cast<std::size_t>(count) * t) / nthreads;
+                const std::size_t c1 = (static_cast<std::size_t>(count) * (t + 1)) / nthreads;
+                pool.emplace_back([start, c0, c1,
+                                    &base, &scratch, &sims,
+                                    &tin, &topo, &makeSimInput] {
+                    for (std::size_t idx = c0; idx < c1; ++idx) {
+                        sims[idx] = peSimulateOne(
+                            makeSimInput(start + idx), tin, topo, base, scratch[idx]);
                     }
-                    for (double w : fws) {
-                        if (!std::isfinite(w)) {
-                            stoppedEarly = true;
-                            break;
-                        }
+                });
+            }
+            for (auto& th : pool) th.join();
+            // Reduce batch deltas in deterministic order:
+            // particle index ascending, then vertex ascending.
+            for (std::uint64_t i = 0; i < count; ++i) {
+                for (std::size_t v = 0; v < nVerts; ++v) {
+                    if (scratch[static_cast<std::size_t>(i)][v] != 0.0) {
+                        delta[v] += scratch[static_cast<std::size_t>(i)][v];
                     }
-                    if (stoppedEarly) break;
-                    applySignedDelta(-erode);
-                    sediment = nextSed;
-                }
-            } else if (sediment > capacity) {
-                double deposit = kD * (sediment - capacity);
-                if (!std::isfinite(deposit)) {
-                    stoppedEarly = true;
-                    break;
-                }
-                if (deposit > maxDelta) deposit = maxDelta;
-                if (deposit > sediment) deposit = sediment;
-                if (deposit > 0.0) {
-                    const double nextSed = sediment - deposit;
-                    if (!std::isfinite(nextSed)) {
-                        stoppedEarly = true;
-                        break;
-                    }
-                    applySignedDelta(deposit);
-                    sediment = nextSed;
                 }
             }
-
-            // (f) move downhill by maxStep in the local unwrapped plane.
-            const double dirX = -gx / slope;
-            const double dirY = -gy / slope;
-            const double npx = px + dirX * maxStep;
-            const double npy = py + dirY * maxStep;
-            if (!std::isfinite(npx) || !std::isfinite(npy)) {
-                stoppedEarly = true;
-                break;
-            }
-            if (npy < -core::kHalfPi || npy > core::kHalfPi) {
-                stoppedEarly = true;  // left the latitude range -> stop [G] 5f
-                break;
-            }
-            core::CylCoord nextPos;
-            nextPos.lon = core::wrapLon(npx);
-            nextPos.lat = npy;
-            nextPos.z = 0.0;
-            if (!detail::peRelocate(tin, topo, nextPos, face)) {
-                stoppedEarly = true;  // boundary edge / outside TIN -> stop
-                break;
-            }
-            pos = nextPos;
-
-            // (g2) evaporation of carried water after a completed step.
-            water *= (1.0 - evaporation);
-            if (!(water >= 0.0)) water = 0.0;  // guard tiny negatives / NaN
-            if (!std::isfinite(water)) {
-                stoppedEarly = true;
-                break;
+            for (std::uint64_t i = 0; i < count; ++i) {
+                totalSteps += sims[static_cast<std::size_t>(i)].steps;
+                if (sims[static_cast<std::size_t>(i)].stoppedEarly) {
+                    ++particlesStopped;
+                }
             }
         }
-
-        if (stoppedEarly) ++result.particlesStopped;
     }
 
+    result.particlesSpawned = static_cast<std::uint64_t>(p.particleCount);
+    result.totalSteps = totalSteps;
+    result.particlesStopped = particlesStopped;
+
     // [G] 6: finite check before any write, then commit heights + deltas.
+    std::vector<double> live(nVerts);
     for (std::size_t i = 0; i < nVerts; ++i) {
+        live[i] = initial[i] + delta[i];
         const double d = live[i] - initial[i];
         if (!std::isfinite(live[i]) || !std::isfinite(d)) {
             return Res::failure("particle_erosion: non-finite final elevation at vertex " +
@@ -796,10 +967,16 @@ inline core::Result<ParticleErosionResult> particleErosion(
 // Spec-signature overload (spec Stage 8 line 420 / Appendix A line 920).
 // Uses the ParticleErosionParams defaults [G] 1.
 inline core::Result<ParticleErosionResult> particleErosion(tin::Tin& tin,
-                                                          int particles, int iters,
-                                                          std::uint64_t seed) {
+                                                           int particleCount,
+                                                           int iters,
+                                                           std::uint64_t seed) {
+    if (particleCount < 0 || iters < 0) {
+        using Res = core::Result<ParticleErosionResult>;
+        return Res::failure(
+            "particle_erosion: particleCount and iterations must be >= 0");
+    }
     ParticleErosionParams p;
-    p.particles = particles;
+    p.particleCount = static_cast<std::uint32_t>(particleCount);
     p.iterations = iters;
     p.seed = seed;
     return particleErosion(tin, p);

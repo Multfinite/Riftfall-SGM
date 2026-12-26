@@ -652,9 +652,11 @@ RunResult runFullPipeline(std::uint64_t genSeed) {
 
     // --- Step 7: particle hydraulic erosion (M7) ---------------------------
     // [G6]
-    R.peParams.particles = 8;
+    R.peParams.particleCount = 8;
     R.peParams.iterations = 6;
     R.peParams.seed = genSeed ^ 0xABCDEFULL;
+    // W26: keep the sequential path for byte-identical SHM determinism.
+    R.peParams.threadCount = 1;
     auto peRes = erosion::particleErosion(tin, R.peParams);
     REQUIRE(peRes.ok());
     if (!peRes.ok()) {
@@ -1587,7 +1589,7 @@ TEST_CASE("M7: particle erosion (sparse density < 10%, delta parallel, determini
     const std::size_t N = R.tinFinal.vertices.size();
     REQUIRE(R.particleDelta.size() == N);
     CHECK(R.particleDeltaParallel);
-    CHECK(R.peParams.particles == 8);
+    CHECK(R.peParams.particleCount == 8);
     CHECK(R.peParams.iterations == 6);
     CHECK(R.peParams.seed == (kGenSeed ^ 0xABCDEFULL));
     CHECK(R.particleNonzero > 0);

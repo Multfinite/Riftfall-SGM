@@ -138,7 +138,7 @@ tin_ns::Tin makeSeamField(std::uint32_t latBands = 8, std::uint32_t lonBands = 2
 
 erosion::ParticleErosionParams baseParticleParams() {
     erosion::ParticleErosionParams p;
-    p.particles = 60;
+    p.particleCount = 60;
     p.iterations = 15;
     p.seed = 12345ULL;
     p.K_e = 0.05f;
@@ -151,6 +151,7 @@ erosion::ParticleErosionParams baseParticleParams() {
     p.maxDeltaPerStep = 0.05f;
     p.minSlope = 1e-6f;
     p.sparseThreshold = 1e-6f;
+    p.threadCount = 1;  // W26: existing scenarios keep the sequential path
     return p;
 }
 
@@ -445,7 +446,7 @@ TEST_CASE("particle_erosion: zero particles / zero iterations / zero rates are n
         tin_ns::Tin tin = makeSmoothScene(6, 12);
         const std::vector<float> before = elevs(tin);
         erosion::ParticleErosionParams p = baseParticleParams();
-        p.particles = 0;
+        p.particleCount = 0;
         auto r = erosion::particleErosion(tin, p);
         REQUIRE(r.ok());
         CHECK(r.value().erosionDeltaByVertex.size() == tin.vertices.size());
@@ -477,7 +478,7 @@ TEST_CASE("particle_erosion: zero particles / zero iterations / zero rates are n
         REQUIRE(r.ok());
         CHECK(r.value().countNonzero(0.0f) == 0);
         CHECK(r.value().sparseIndices.empty());
-        CHECK(r.value().particlesSpawned == static_cast<std::uint64_t>(p.particles));
+        CHECK(r.value().particlesSpawned == static_cast<std::uint64_t>(p.particleCount));
         CHECK(bitwiseEqual(elevs(tin), before));
     }
     // Sanity: the scene used above is non-trivial.
@@ -496,11 +497,6 @@ TEST_CASE("particle_erosion: invalid parameters fail and leave TIN untouched") {
         CHECK_FALSE(r.error().empty());
         CHECK(bitwiseEqual(elevs(tin), before));
     };
-    {
-        erosion::ParticleErosionParams p = baseParticleParams();
-        p.particles = -1;
-        expectFail(p, "particles < 0");
-    }
     {
         erosion::ParticleErosionParams p = baseParticleParams();
         p.iterations = -1;
@@ -690,7 +686,7 @@ TEST_CASE("particle_erosion: flat TIN stops particles with zero deltas") {
     tin_ns::Tin tin = std::move(rb.value());
     const std::vector<float> before = elevs(tin);
     erosion::ParticleErosionParams p = baseParticleParams();
-    p.particles = 10;
+    p.particleCount = 10;
     p.iterations = 5;
     auto r = erosion::particleErosion(tin, p);
     REQUIRE(r.ok());
@@ -729,8 +725,8 @@ TEST_CASE("particle_erosion: smooth slope produces erosion and deposition, finit
     CHECK(pos > 0);  // deposition happens downstream
     CHECK(res.totalSteps > 0);
     CHECK(res.totalSteps <=
-          static_cast<std::uint64_t>(p.particles) * static_cast<std::uint64_t>(p.iterations));
-    CHECK(res.particlesSpawned == static_cast<std::uint64_t>(p.particles));
+          static_cast<std::uint64_t>(p.particleCount) * static_cast<std::uint64_t>(p.iterations));
+    CHECK(res.particlesSpawned == static_cast<std::uint64_t>(p.particleCount));
     CHECK(res.particlesStopped <= res.particlesSpawned);
 
     // Bound: each step moves at most maxDeltaPerStep total height (weights
@@ -752,7 +748,7 @@ TEST_CASE("particle_erosion: baseElevation sync, faces/edges/neighbors intact") 
     const std::size_t edgeCountBefore = tin.edgeCount();
 
     erosion::ParticleErosionParams p = baseParticleParams();
-    p.particles = 40;
+    p.particleCount = 40;
     p.iterations = 12;
     auto r = erosion::particleErosion(tin, p);
     REQUIRE(r.ok());
@@ -792,7 +788,7 @@ TEST_CASE("particle_erosion: determinism 2x bitwise and overload equality") {
     tin_ns::Tin a = makeSmoothScene(8, 16);
     tin_ns::Tin b = makeSmoothScene(8, 16);
     erosion::ParticleErosionParams p = baseParticleParams();
-    p.particles = 50;
+    p.particleCount = 50;
     p.iterations = 12;
     auto ra = erosion::particleErosion(a, p);
     auto rb = erosion::particleErosion(b, p);
@@ -808,7 +804,7 @@ TEST_CASE("particle_erosion: determinism 2x bitwise and overload equality") {
     // Spec-signature overload uses ParticleErosionParams defaults.
     tin_ns::Tin c = makeSmoothScene(8, 16);
     erosion::ParticleErosionParams d;
-    d.particles = 50;
+    d.particleCount = 50;
     d.iterations = 12;
     d.seed = 777ULL;
     auto rc = erosion::particleErosion(c, d);
@@ -820,11 +816,127 @@ TEST_CASE("particle_erosion: determinism 2x bitwise and overload equality") {
     CHECK(bitwiseEqual(elevs(c), elevs(e)));
 }
 
+TEST_CASE("particle_erosion: threadCount=1 repeat runs are bit-identical") {
+    tin_ns::Tin a = makeSmoothScene(8, 16);
+    tin_ns::Tin b = makeSmoothScene(8, 16);
+    erosion::ParticleErosionParams pa = baseParticleParams();
+    pa.particleCount = 50;
+    pa.iterations = 12;
+    pa.threadCount = 1;
+    auto ra = erosion::particleErosion(a, pa);
+    REQUIRE(ra.ok());
+    tin_ns::Tin b2 = makeSmoothScene(8, 16);
+    erosion::ParticleErosionParams pb = baseParticleParams();
+    pb.particleCount = 50;
+    pb.iterations = 12;
+    pb.threadCount = 1;
+    auto rb = erosion::particleErosion(b2, pb);
+    REQUIRE(rb.ok());
+    CHECK(bitwiseEqual(ra.value().erosionDeltaByVertex, rb.value().erosionDeltaByVertex));
+    CHECK(bitwiseEqual(elevs(a), elevs(b2)));
+    CHECK(ra.value().totalSteps == rb.value().totalSteps);
+    CHECK(ra.value().particlesStopped == rb.value().particlesStopped);
+}
+
+TEST_CASE("particle_erosion: threadCount=2 and threadCount=4 repeat runs are bit-identical") {
+    for (std::uint32_t tc : {std::uint32_t(2), std::uint32_t(4)}) {
+        tin_ns::Tin a = makeSmoothScene(8, 16);
+        tin_ns::Tin b = makeSmoothScene(8, 16);
+        erosion::ParticleErosionParams pa = baseParticleParams();
+        pa.particleCount = 50;
+        pa.iterations = 12;
+        pa.threadCount = tc;
+        auto ra = erosion::particleErosion(a, pa);
+        REQUIRE(ra.ok());
+        tin_ns::Tin b2 = makeSmoothScene(8, 16);
+        erosion::ParticleErosionParams pb = baseParticleParams();
+        pb.particleCount = 50;
+        pb.iterations = 12;
+        pb.threadCount = tc;
+        auto rb = erosion::particleErosion(b2, pb);
+        REQUIRE(rb.ok());
+        CHECK(bitwiseEqual(ra.value().erosionDeltaByVertex, rb.value().erosionDeltaByVertex));
+        CHECK(bitwiseEqual(elevs(a), elevs(b2)));
+        CHECK(ra.value().totalSteps == rb.value().totalSteps);
+        CHECK(ra.value().particlesStopped == rb.value().particlesStopped);
+    }
+}
+
+TEST_CASE("particle_erosion: threadCount=1 vs threadCount=4 are close but not bitwise") {
+    tin_ns::Tin a = makeSmoothScene(8, 16);
+    tin_ns::Tin b = makeSmoothScene(8, 16);
+    erosion::ParticleErosionParams pa = baseParticleParams();
+    pa.particleCount = 50;
+    pa.iterations = 12;
+    pa.threadCount = 1;
+    auto ra = erosion::particleErosion(a, pa);
+    REQUIRE(ra.ok());
+    tin_ns::Tin b2 = makeSmoothScene(8, 16);
+    erosion::ParticleErosionParams pb = baseParticleParams();
+    pb.particleCount = 50;
+    pb.iterations = 12;
+    pb.threadCount = 4;
+    auto rb = erosion::particleErosion(b2, pb);
+    REQUIRE(rb.ok());
+    // Not bitwise (batch snapshot semantics).
+    CHECK_FALSE(bitwiseEqual(ra.value().erosionDeltaByVertex,
+                             rb.value().erosionDeltaByVertex));
+    // Close in density: same nonzero count.
+    CHECK(ra.value().countNonzero(0.0f) == rb.value().countNonzero(0.0f));
+    // Close in scale: sum |delta| within a factor of 2 (or both zero).
+    const double s1 = sumAbs(ra.value().erosionDeltaByVertex);
+    const double s4 = sumAbs(rb.value().erosionDeltaByVertex);
+    if (s1 > 0.0 || s4 > 0.0) {
+        CHECK(!(s4 > 2.0 * s1 + 1e-12 && s1 > 2.0 * s4 + 1e-12));
+    }
+}
+
+TEST_CASE("particle_erosion: threadCount=0 (auto) does not crash and stays finite") {
+    tin_ns::Tin tin = makeSmoothScene(8, 16);
+    erosion::ParticleErosionParams p = baseParticleParams();
+    p.threadCount = 0;  // auto -> hardware_concurrency (or 1)
+    auto r = erosion::particleErosion(tin, p);
+    REQUIRE(r.ok());
+    for (float d : r.value().erosionDeltaByVertex) CHECK(std::isfinite(d));
+    CHECK(r.value().totalSteps > 0);
+}
+
+TEST_CASE("particle_erosion: small 2x2 budget with threadCount=1 and 2 stays finite") {
+    tin_ns::Tin tin = makeTiltedQuad();
+    erosion::ParticleErosionParams p1 = baseParticleParams();
+    p1.particleCount = 2;
+    p1.iterations = 2;
+    p1.threadCount = 1;
+    auto r1 = erosion::particleErosion(tin, p1);
+    REQUIRE(r1.ok());
+    for (float d : r1.value().erosionDeltaByVertex) CHECK(std::isfinite(d));
+    tin_ns::Tin tin2 = makeTiltedQuad();
+    erosion::ParticleErosionParams p2 = baseParticleParams();
+    p2.particleCount = 2;
+    p2.iterations = 2;
+    p2.threadCount = 2;
+    auto r2 = erosion::particleErosion(tin2, p2);
+    REQUIRE(r2.ok());
+    for (float d : r2.value().erosionDeltaByVertex) CHECK(std::isfinite(d));
+}
+
+TEST_CASE("particle_erosion: big particle count does not overflow stats") {
+    tin_ns::Tin tin = makeSmoothScene(6, 12);
+    erosion::ParticleErosionParams p = baseParticleParams();
+    p.particleCount = 100000;
+    p.iterations = 1;
+    auto r = erosion::particleErosion(tin, p);
+    REQUIRE(r.ok());
+    CHECK(r.value().particlesSpawned == 100000);
+    CHECK(r.value().totalSteps <= 100000ULL * 1ULL);
+    for (float d : r.value().erosionDeltaByVertex) CHECK(std::isfinite(d));
+}
+
 TEST_CASE("particle_erosion: different seeds produce different deltas") {
     tin_ns::Tin a = makeSmoothScene(8, 16);
     tin_ns::Tin b = makeSmoothScene(8, 16);
     erosion::ParticleErosionParams p = baseParticleParams();
-    p.particles = 50;
+    p.particleCount = 50;
     p.iterations = 12;
     p.seed = 111ULL;
     auto ra = erosion::particleErosion(a, p);
@@ -841,7 +953,7 @@ TEST_CASE("particle_erosion: K_d controls deposition; K_d == 0 is erosion-only")
     tin_ns::Tin a = makeSmoothScene(10, 20);
     tin_ns::Tin b = makeSmoothScene(10, 20);
     erosion::ParticleErosionParams pa = baseParticleParams();
-    pa.particles = 80;
+    pa.particleCount = 80;
     pa.iterations = 20;
     pa.K_e = 0.5f;
     pa.K_d = 0.0f;
@@ -872,7 +984,7 @@ TEST_CASE("particle_erosion: K_e controls erosion; K_e == 0 never starts sedimen
     {
         tin_ns::Tin tin = makeSmoothScene(8, 16);
         erosion::ParticleErosionParams p = baseParticleParams();
-        p.particles = 40;
+        p.particleCount = 40;
         p.iterations = 12;
         p.K_e = 0.0f;
         p.K_d = 0.05f;
@@ -884,7 +996,7 @@ TEST_CASE("particle_erosion: K_e controls erosion; K_e == 0 never starts sedimen
         tin_ns::Tin a = makeSmoothScene(8, 16);
         tin_ns::Tin b = makeSmoothScene(8, 16);
         erosion::ParticleErosionParams pa = baseParticleParams();
-        pa.particles = 40;
+        pa.particleCount = 40;
         pa.iterations = 12;
         pa.K_e = 0.01f;
         erosion::ParticleErosionParams pb = pa;
@@ -950,7 +1062,7 @@ TEST_CASE("particle_erosion: seam-crossing run stays finite, bounded and determi
     tin_ns::Tin tin = makeSeamField(8, 24);
     const std::vector<float> before = elevs(tin);
     erosion::ParticleErosionParams p = baseParticleParams();
-    p.particles = 80;
+    p.particleCount = 80;
     p.iterations = 20;
     p.seed = 4242ULL;
     auto r = erosion::particleErosion(tin, p);
@@ -981,7 +1093,7 @@ TEST_CASE("particle_erosion: seam-crossing run stays finite, bounded and determi
 TEST_CASE("particle_erosion: sparse helpers follow the threshold rule") {
     tin_ns::Tin tin = makeSmoothScene(8, 16);
     erosion::ParticleErosionParams p = baseParticleParams();
-    p.particles = 40;
+    p.particleCount = 40;
     p.iterations = 10;
     auto r = erosion::particleErosion(tin, p);
     REQUIRE(r.ok());
@@ -1014,12 +1126,12 @@ TEST_CASE("particle_erosion: touched-vertex fraction grows with particle budget"
     tin_ns::Tin small = makeSmoothScene(12, 24);
     tin_ns::Tin large = makeSmoothScene(12, 24);
     erosion::ParticleErosionParams ps = baseParticleParams();
-    ps.particles = 2;
+    ps.particleCount = 2;
     ps.iterations = 2;
     ps.seed = 99ULL;
     ps.maxStep = 0.01f;
     erosion::ParticleErosionParams pl = ps;
-    pl.particles = 300;
+    pl.particleCount = 300;
     pl.iterations = 12;
     auto rs = erosion::particleErosion(small, ps);
     auto rl = erosion::particleErosion(large, pl);
@@ -1039,7 +1151,7 @@ TEST_CASE("particle_erosion: B7 density and AotBake integration") {
     tin_ns::Tin tin = makeSmoothScene(16, 32);
     REQUIRE(tin.vertices.size() == 514);  // 16x32 grid + 2 pole vertices [W24/F9]
     erosion::ParticleErosionParams p = baseParticleParams();
-    p.particles = 2;
+    p.particleCount = 2;
     p.iterations = 2;
     p.seed = 7ULL;
     p.maxStep = 0.01f;

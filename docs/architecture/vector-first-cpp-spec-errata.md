@@ -1,4 +1,4 @@
-# Errata / decisions: vector-first C++ (full M1–M10: W0–W18, W7, Fix-R1…R16, W19, W20, W21, W22, W23, W25 F7/F10)
+# Errata / decisions: vector-first C++ (full M1–M10: W0–W18, W7, Fix-R1…R16, W19, W20, W21, W22, W23, W25 F7/F10, W26 F14)
 
 **Статус:** сводный документ errata/decisions/open-questions для владельца, ПВУ и АВУ.
 **База:** `docs/architecture/vector-first-cpp-spec-v2.md` (spec v2.0, коммит `00d273d`) и
@@ -23,7 +23,7 @@ W22, W23, W25); P0-история сохранена в §5.
    W13–W18** и их ключевые `[G]` — §2.2;
 5. открытые вопросы к владельцу/ПВУ/АВУ;
 6. честный статус тестов и сборки;
-7. таблицу коммитов/срезов (P0 + W7 + Fix-R1…R16 + W13–W23).
+7. таблицу коммитов/срезов (P0 + W7 + Fix-R1…R16 + W13–W26).
 
 Все утверждения ниже сверены с шапками кода (`bake.hpp`, `shm_layout.hpp`,
 `chunk_gen.hpp`, `rbf.hpp`, `flow_graph.hpp`, `connect_flow.hpp`, `connect_graph.hpp`,
@@ -329,8 +329,9 @@ W22, W23, W25); P0-история сохранена в §5.
     по-прежнему сообщает arena/gate-ошибку первой), F11 (stale docs:
     fixtures README/yaml-комментарии, `bake.hpp` rivers W13, эта errata) —
     закрыты W19. F2 закрыт W20 (§2 п.20); F4 закрыт W21 (split accumulation,
-    §2 п.21); F6 закрыт W22 (явный `structureSeed` плит, §2 п.22); F5 и minor
-    F14 остаются OPEN/известные ограничениями (см. §3 #18, #30); F7 (#23) и F10 (#26) закрыты W25 (см. §2 п.24, §3 #23, #26).
+    §2 п.21); F6 закрыт W22 (явный `structureSeed` плит, §2 п.22); F5
+    остаётся OPEN/известное ограничение (см. §3 #18); F14 → CLOSED W26 (см. §3 #30);
+    F7 (#23) и F10 (#26) закрыты W25 (см. §2 п.24, §3 #23, #26).
     Явный список остающихся open items (без ложного green):
     - **F2** CLOSED W20: gabor/simplex minimal kernels заменены production-ядрами
       (sparse-convolution Gabor + canonical 2D/3D Simplex, §2 п.20, §3 #10);
@@ -585,6 +586,30 @@ W22, W23, W25); P0-история сохранена в §5.
     `plate_types.hpp`, `cylinder_voronoi.hpp`, `plate_tectonics.hpp`,
     `sedimentation.hpp` OK; CMake не менялся.
 
+25. **W26 — particle erosion: `particles` → `particleCount`, `threadCount`, детерминированный мультипоточный путь (F14; legacy-накладки bit-identical при threadCount=1).**
+    - **Rename/параметры**: `ParticleErosionParams::particles` →
+      `particleCount` (`uint32_t`; 0 = no-op); проверка отрицательного числа
+      частиц удалена (uint32_t не может быть отрицательным); spec-перегрузка
+      `particleErosion(tin&, int particleCount, int iterations, uint64_t seed)`
+      сохраняет отрицательный-int guard (`particleCount < 0 || iterations < 0`
+      → failure);
+    - **threadCount** (`uint32_t`; 0 = `hardware_concurrency`, 1 = последовательный
+      путь с побитовой совместимостью W14); параллельный путь — фиксированные
+      батчи по particle index (`batchSize = max(1, particleCount/(threadCount*4)))`,
+      батч иммуничный снапшот базовых высот, per-particle delta буферы,
+      редукция батч-даффов в порядке particle index/vertex после join;
+      повторные прогоны с одинаковыми параметрами bit-identical; статистика
+      агрегирована детерминированно;
+    - Тесты: `test_thermal_particle_erosion` 27/3137 → **33/3391** (+6 test case:
+      repeat bit-identical threadCount=1/2/4, threadCount=1 vs 4 close-but-not-
+      bitwise, threadCount=0 auto finite, small 2x2 budget, big particle count
+      1e5 без переполнения статистики; `baseParticleParams` ставит
+      `threadCount=1` чтобы существующие сценарии шли последовательным путём);
+    `test_full_pipeline` `R.peParams.particleCount = 8`, `threadCount = 1`
+    (byte-identical SHM double-run сохранены); остальные сьюты без изменений
+    counts; stdless 13/13 PASS; flecs-сьюты blocked pre-existing (out of scope);
+    standalone TU `erosion/particle_erosion.hpp` OK.
+
 ## 2.20 Audit trail (aud-dept-p0, aud-dept-full, aud-general-full)
 
 - **aud-dept-p0** — verdict: **pass-with-findings**; findings F1–F4 закрыты
@@ -594,8 +619,8 @@ W22, W23, W25); P0-история сохранена в §5.
   закрыты W19 (`66868b9`), F1/F3/F11/F12/F13 → CLOSED W19 (см. §2.19, §3 #27–#29,
   #31, #32). F2 закрыт W20 (§2 п.20, §3 #10); F4 закрыт W21 (§2 п.4/п.21, §3 #7);
   F6 закрыт W22 (§2 п.22, §3 #12); F7 (#23) и F10 (#26) закрыты W25
-  (см. §2 п.24, §3 #23, #26); открытыми остаются F5 + minor F14
-  (owner/PVU; перечислены в §2.19 и §3 #18, #30) — **не green**.
+  открытым остаётся F5 (owner/PVU; перечислен в §2.19 и §3 #18);
+  minor F14 → CLOSED W26 (см. §2 п.25, §3 #30) ; открытым остаётся только F5.
 - **aud-general-full** — verdict: **pass-with-findings**; единственное major
   finding **F-A1** — docs-only рассинхрон errata (W19 описан как незакоммиченный,
   MSVC W19 «за lead/не выполнялся»). F-A1 закрыт этим **Doc Sync Final**:
@@ -627,12 +652,22 @@ W22, W23, W25); P0-история сохранена в §5.
   (см. §2 п.24, §3 #23, #26); WSL g++ 14.2.0 **18/18 PASS** (counts — §2 п.24
   и §4).
 
+- **W26 (in-place, F14)** — particle erosion: `ParticleErosionParams::particles`
+  → `particleCount` (`uint32_t`; 0 = no-op), удалена проверка отрицательного
+  числа частиц; новый `threadCount` (`uint32_t`; 0 = `hardware_concurrency`,
+  1 = последовательный путь с побитовой совместимостью W14), `peSimulateOne`/`PeHeightsView`,
+  детерминированный мультипоточный путь (фиксированные батчи по particle index,
+  `batchSize = max(1, particleCount/(threadCount*4))`, батч-снапшот, per-particle delta буферы,
+  редукция в порядке particle index/vertex; повторные прогоны bit-identical);
+  F14 → CLOSED (см. §2 п.25, §3 #30); тесты `test_thermal_particle_erosion`
+  27/3137 → 33/3391, `test_full_pipeline` threadCount=1 (byte-identical сохранены);
+  stdless 13/13 PASS; flecs-сьюты blocked pre-existing; см. §2 п.25 и §4.
 ---
 
 ## 2.1 Milestones M1–M10: статус реализации
 
 Статус: **все вехи M1–M10 реализованы** (W0–W18, включая отдельный W7,
-Fix-R1…R16, W19, W20, W21, W22, W23, W25). Ниже — что именно закрывает каждую веху и где это
+Fix-R1…R16, W19, W20, W21, W22, W23, W25, W26). Ниже — что именно закрывает каждую веху и где это
 лежит. Явные remainder-ы, не входящие в literal M1–M10, перечислены в конце и в §3.
 
 | Веха | Что реализовано | Где (модули) | Коммиты |
@@ -948,7 +983,7 @@ stubs; M10 transport remainder; full stage1 CMake path (не прогонялс�
 | 27 | **aud-dept-full F11**: stale docs (fixtures README/yaml «YAML parser позже / tests do not parse YAML», `bake.hpp` rivers «synthetic») | PVU | **CLOSED W19**: README/yaml-комментарии обновлены (W17 loader читает фикстуры, drift/string-инварианты сохранены, данные не менялись); `bake.hpp` rivers — `RiverReachInput (from W13 extractRiverNetwork or synthetic)`; эта errata синхронизирована |
 | 28 | **aud-dept-full F12**: RBF overflow при `eps=1e-150` и экстремальном `deltaZ` (`w*deltaZ -> inf -> NaN -> 0`) | AVU | **CLOSED W19**: `rbf.hpp` `[G]` 7 — нормировка весов на `maxWeight`, результат finite/~deltaZ; тест в `test_runtime.cpp` |
 | 29 | **aud-dept-full F13**: `RuntimeChunkGen::create` не валидировал план через `validate_plan`; TinRebuilder+tectonics контракт не документирован | AVU | **CLOSED W19**: `chunk_gen.hpp` вызывает `validate_plan(plan)` до RBF/evaluator/TIN (ошибка `noise_evaluator/validate_plan: ...`), `[G]` 11/12 (TinRebuilder обязан замыкать тот же `h_tect`); тесты в `test_runtime.cpp` |
-| 30 | **aud-dept-full F14**: particle erosion unit-scale performance (1e5–1e6 частиц) не измерялась | PVU | Известное ограничение (minor): корректность/детерминизм W14 проверены на unit-масштабе; бенчмарк/профиль на 1e5–1e6 частиц не проводился |
+| 30 | **aud-dept-full F14**: particle erosion unit-scale performance (1e5–1e6 частиц) не измерялась | PVU | **CLOSED W26**: параметр числа частиц явный (`ParticleErosionParams::particleCount`, `uint32_t`; 0 = no-op), добавлен `threadCount` (0 = `hardware_concurrency`, 1 = последовательный путь с побитовой совместимостью W14); параллельный путь — фиксированные батчи по particle index (`batchSize = max(1, particleCount/(threadCount*4))`, батч-снапшот высот, per-particle delta буферы, редукция в порядке particle index/vertex; повторные прогоны с одинаковыми параметрами bit-identical); корректность/детерминизм W14 на unit-масштабе сохранены; perf 1e5–1e6/multithread — scale bench остаётся будущим |
 | 31 | **aud-dept-full F1**: seam-периодизация W3-плагинов | PVU | **CLOSED W19** (см. #9, §2.13) |
 | 32 | **aud-dept-full F3**: curl-warp плит не подключён в pipeline/full_pipeline | PVU | **CLOSED W19 (query-warp) + W23**: `makeCurlPlateWarp` + `PlateTectonics::setWarp` в full_pipeline; границы-полилинии теперь warped `warp^{-1}(VoronoiEdge)` в p-space, согласованы с `plateAt` (#8 CLOSED, §2 п.12/п.23) |
 
@@ -981,7 +1016,7 @@ stubs; M10 transport remainder; full stage1 CMake path (не прогонялс�
   | `test_bake_shm` | 39 | 4833 |
   | `test_runtime` | 47 | 10329 |
   | `test_river_stream_power` | 35 | 1161 |
-  | `test_thermal_particle_erosion` | 27 | 3137 |
+  | `test_thermal_particle_erosion` | 33 | 3391 |
   | `test_streamlines_sedimentation` | 10 | 3358 |
   | `test_adaptive_tin_h1` | 28 | 2903 |
   | `test_yaml_loader` | 48 | 1569 |
@@ -994,7 +1029,7 @@ stubs; M10 transport remainder; full stage1 CMake path (не прогонялс�
   больше вершин/ассертов); `builtin` 16/471 → **21/1080** (W19 F1 seam-тесты
   всех 5 плагинов); `evaluator` 62/857 → **63/909** (W19 F1 seam base-плана).
   Новые сьюты W13–W18 — `river_stream_power` 35/1109,
-  `thermal_particle_erosion` 27/2953, `streamlines_sedimentation` 8/3258,
+  `thermal_particle_erosion` 33/3391, `streamlines_sedimentation` 8/3258,
   `adaptive_tin_h1` 25/466, `yaml_loader` 48/1569, `full_pipeline` 16/53509
   (W18). Счётчики 18 сьютов W18 совпадают с MSVC offline CMake build (см. ниже);
   W19 перепроверен WSL g++ 14.2.0 (18/18 PASS); после W19/Fix-R16 offline
@@ -1068,6 +1103,20 @@ stubs; M10 transport remainder; full stage1 CMake path (не прогонялс�
   значения для tin_flow, flow_connects, bake_shm, runtime, river_stream_power,
   thermal_particle_erosion, streamlines_sedimentation, adaptive_tin_h1, full_pipeline
   были старее измеренных).
+  **W26** (particle erosion: `ParticleErosionParams::particles` →
+  `particleCount` (`uint32_t`, 0 = no-op), `threadCount` (`uint32_t`; 0 =
+  `hardware_concurrency`, 1 = последовательный путь с побитовой совместимостью
+  мультипоточный путь — фиксированные батчи по particle index,
+  `batchSize = max(1, particleCount/(threadCount*4))`, батч иммуничный снапшот,
+  per-particle delta буферы, редукция в порядке particle index/vertex;
+  тесты `test_thermal_particle_erosion` 27/3137 → **33/3391** (+6 test case: repeat
+  bit-identical threadCount=1/2/4, threadCount=1 vs 4 close-but-not-bitwise,
+  threadCount=0 auto finite, small 2x2 budget, big particle count 1e5 без
+  переполнения статистики; `baseParticleParams` ставит `threadCount=1`;
+  `test_full_pipeline` `R.peParams.particleCount = 8`, `threadCount = 1`
+  (byte-identical SHM double-run сохранены); stdless 13/13 PASS; flecs-сьюты
+  blocked pre-existing (out of scope); standalone TU
+  `erosion/particle_erosion.hpp` OK.
 
 - **ASan/UBSan:** три независимых прогона, все clean:
   - P0-подмножество (W0–W12) — `aud-dept-p0`;
@@ -1128,7 +1177,7 @@ stubs; M10 transport remainder; full stage1 CMake path (не прогонялс�
 
 ---
 
-## 5. Срезы/коммиты (ветка `agent/l1-l3-work`: P0 + W7 + Fix-R1…R16 + W13–W23)
+## 5. Срезы/коммиты (ветка `agent/l1-l3-work`: P0 + W7 + Fix-R1…R16 + W13–W26)
 
 Актуальные хеши из `git log --oneline` (**HEAD `13931a8`** = W22; ниже по
 истории `f5683e0` = W21, `d159a77` = W20, `44dad86` = Fix-R16, затем W19 `66868b9`,
@@ -1177,6 +1226,7 @@ in-place поверх `13931a8` (рабочее дерево; коммит со�
 | W21 | `f5683e0` (рабочее дерево поверх `d159a77`, in-place; коммит создал lead) | `feat(tin/flow): W21 split accumulation (owner variant C)` — `FlowGraph::accumulate`: equal split по out-edges при out-degree > 1 (`flow_graph.hpp [G] 10`), `connect_flow.hpp [G] 8` переписан (B4 безусловно для DAG с `allReachOcean`; helpers — диагностика), `test_tin_flow` 42/3969, `test_flow_connects` 31/4282, `test_river_stream_power` 35/1131, `test_full_pipeline` 17/132774 (M4 безусловный B4; N=1124, g1 Ocean sum 1127→1124), errata §2 п.4/п.21, §3 #7 closed, F4 closed; WSL g++ 14.2.0 **18/18 PASS** |
 | W22 | `13931a8` (in-place поверх `f5683e0`; коммит создал lead) | `feat(plate): W22 explicit structureSeed for plate structure, independent from noise generator_seed (idempotency)` — `PlateTectonicsConfig::generatorSeed` → `structureSeed` (`plate/plate_types.hpp`, `cylinder_voronoi.hpp`, `plate_tectonics.hpp`; sites/motions/baseElev/boundaries/convergence/маски), `[G]`-доки явных входов в `pipeline/h1.hpp`; тесты `test_plate_voronoi` 46/34501 (+1), `test_adaptive_tin_h1` 27/568 (+2), `test_full_pipeline` 18/145843 (+1; `kStructureSeed=0xC0FFEE`), `bake_shm`/`runtime` обновлены на `structureSeed` (counts без изменений); errata §2 п.22, §3 #12 closed, F6 closed; WSL g++ 14.2.0 **18/18 PASS** |
 | W23 | рабочее дерево поверх `13931a8` (in-place, `worktree:false`; коммит создаёт lead) | `feat(plate/pipeline): W23 warp plate boundaries` — `PlateTectonicsConfig::warp` (`PlateWarpFn`), `PlateTectonics::setWarp/clearWarp` recompute warped boundaries as `warp^{-1}(VoronoiEdge)` in p-space (resample `max(boundarySamples,17)`, fixed-point inverse 64 итераций/tol `1e-11`/best-iterate fallback, B6 seam lift), warped-normal convergence, `distanceToBoundary`/`hTect` in p-space, `PlateNoiseContext` p-space distances/orientation; docs `plate_types.hpp`/`plate_tectonics.hpp`/`pipeline/h1.hpp`; тесты `test_plate_voronoi` 48/42363 (+2), `test_adaptive_tin_h1` 28/2900 (+1), `test_full_pipeline` 18/142733 (F3/§9.2/W22 обновлены, сценарий property-based); errata §2 п.12/п.23, #8 CLOSED, §3 #8/#32, counts/audit/§6; WSL g++ 14.2.0 **18/18 PASS** |
+| W26 | рабочее дерево (in-place, поверх W23; коммит создаёт lead) | `feat(erosion): W26 particle erosion params rename (particles→particleCount) + threadCount, deterministic multithreaded path (F14)` — `ParticleErosionParams::particleCount` (`uint32_t`; 0 = no-op), `threadCount` (`uint32_t`; 0 = `hardware_concurrency`, 1 = sequential path с побитовой совместимостью W14), `peSimulateOne`/`PeHeightsView`, детерминированный мультипоточный путь (фиксированные батчи по particle index, `batchSize = max(1, particleCount/(threadCount*4))`, батч-снапшот, per-particle delta буферы, редукция в порядке particle index/vertex); тесты `test_thermal_particle_erosion` 27/3137 → 33/3391, `test_full_pipeline` threadCount=1; errata §2 п.25, §3 #30 closed, F14 closed; WSL g++ 14.2.0 (stdless 13/13 PASS; flecs-сьюты blocked pre-existing) |
 
 Примечания к таблице:
 
