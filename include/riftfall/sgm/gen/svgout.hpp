@@ -127,6 +127,16 @@ inline std::tuple<int,int,int> _rgb(const std::string& hex_color) {
     return {r,g,b};
 }
 
+inline int _py_round(double x) {
+    // Python 3 round(): round half to even (banker's), for non-negative values here.
+    const double f = std::floor(x);
+    const double frac = x - f;
+    if (frac < 0.5) return static_cast<int>(f);
+    if (frac > 0.5) return static_cast<int>(f) + 1;
+    const int fi = static_cast<int>(f);
+    return (fi % 2 == 0) ? fi : (fi + 1);
+}
+
 inline std::string _color_at(double height) {
     const auto& P = PALETTE();
     if (height <= P.front().height) return P.front().color;
@@ -140,9 +150,9 @@ inline std::string _color_at(double height) {
             double t = (high > low) ? (height - low) / (high - low) : 0.0;
             auto a = _rgb(low_color);
             auto b = _rgb(high_color);
-            int r = (int)std::round(std::get<0>(a) + (std::get<0>(b) - std::get<0>(a)) * t);
-            int g = (int)std::round(std::get<1>(a) + (std::get<1>(b) - std::get<1>(a)) * t);
-            int bl = (int)std::round(std::get<2>(a) + (std::get<2>(b) - std::get<2>(a)) * t);
+            int r = _py_round(std::get<0>(a) + (std::get<0>(b) - std::get<0>(a)) * t);
+            int g = _py_round(std::get<1>(a) + (std::get<1>(b) - std::get<1>(a)) * t);
+            int bl = _py_round(std::get<2>(a) + (std::get<2>(b) - std::get<2>(a)) * t);
             char buf[16];
             std::snprintf(buf, sizeof(buf), "#%02x%02x%02x", r, g, bl);
             return buf;
@@ -225,33 +235,23 @@ inline std::string band_polygons_group(double low, double high, const std::vecto
 inline std::string river_path(const std::vector<std::pair<double,double>>& nodes, double width_m, double depth_m, double scale_x, double scale_y, const std::string& indent = "  ") {
     if (nodes.size() < 2) return "";
     std::vector<std::pair<double,double>> coords;
-    for (const auto& nd : nodes) coords.push_back({nd.first*scale_x, nd.second*scale_y});
-    for (int iter=0; iter<2; ++iter) {
-        if (coords.size() < 3) break;
-        std::vector<std::pair<double,double>> smoothed;
-        smoothed.push_back(coords.front());
-        for (size_t i=0;i+1<coords.size();++i) {
-            const auto& a = coords[i];
-            const auto& b = coords[i+1];
-            smoothed.push_back({a.first + (b.first-a.first)*0.25, a.second + (b.second-a.second)*0.25});
-            smoothed.push_back({a.first + (b.first-a.first)*0.75, a.second + (b.second-a.second)*0.75});
-        }
-        smoothed.push_back(coords.back());
-        coords = smoothed;
-    }
+    coords.reserve(nodes.size());
+    for (const auto& nd : nodes) coords.push_back({nd.first * scale_x, nd.second * scale_y});
     std::string d = "M ";
-    for (size_t i=0;i<coords.size();++i) {
+    for (std::size_t i = 0; i < coords.size(); ++i) {
         if (i) d += " L ";
         d += num(coords[i].first) + "," + num(coords[i].second);
     }
-    std::vector<std::string> widths, depths;
-    for (size_t i=0;i<coords.size();++i) { widths.push_back(num(width_m)); depths.push_back(num(depth_m)); }
-    std::string wstr, dstr;
-    for (size_t i=0;i<widths.size();++i){ if(i){wstr+=",";dstr+=",";} wstr+=widths[i]; dstr+=depths[i]; }
+    std::string wstr;
+    std::string dstr;
+    for (std::size_t i = 0; i < coords.size(); ++i) {
+        if (i) { wstr += ","; dstr += ","; }
+        wstr += num(width_m);
+        dstr += num(depth_m);
+    }
     return indent + "<path data-class=\"river\" data-flow=\"to-end\" " +
         "data-width-m=\"" + wstr + "\" data-depth-m=\"" + dstr + "\" " +
-        "stroke=\"#3f8fc4\" stroke-width=\"1.1\" fill=\"none\" " +
-        "stroke-linecap=\"round\" d=\"" + d + "\"/>";
+        "stroke=\"#3f8fc4\" stroke-width=\"1.1\" fill=\"none\" stroke-linecap=\"round\" d=\"" + d + "\"/>";
 }
 
 inline std::string water_body(const std::string& kind, double cx, double cy, double height_above_ground_m, const std::string& indent = "  ") {
