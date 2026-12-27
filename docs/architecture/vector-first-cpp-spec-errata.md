@@ -1362,6 +1362,7 @@ std-only, offline; namespace `riftfall::sgm::{climate,vector_regions,exporters,w
 | Волна | Модули | Тесты (WSL g++ 14.2, cases/assertions) |
 |---|---|---|
 | W28 shared climate | `climate/{common,ice,albedo,insolation,moisture,ebalance,solver,sampling,classify,terrain_flow,wind,ocean}.hpp` | `test_climate_ice_albedo_insolation` 21/3364, `test_climate_moisture_ebalance` 15/1755, `test_climate_solver_sampling` 7/1003, `test_climate_classify` 18/48, `test_climate_wind` 6/62, `test_climate_ocean` 7/199 |
+| W28 (второй проход: mesh/regions/point/weather/surface/orbit) | `climate/{surface,mesh,regions,point,weather,orbit,insolation_orbit}.hpp` | `test_climate_surface` 26/163, `test_climate_mesh` 11/43, `test_climate_regions` 17/342, `test_climate_point` 7/57, `test_climate_weather` 18/134, `test_climate_insolation_orbit` 11/320, `test_climate_headers_tu` 1/6 |
 | W29 vector_regions | `vector_regions/{domain_graph,policy,spherical_ops,dissolve,coverage,mesh_adapter,hydro,relief_builder,transport,domain_aggregation,domain_energy,domain_wind,domain_ocean,domain_moisture,domain_transport,domain_climate,vector_export}.hpp`, `climate/polygons.hpp` | `test_vector_domain_graph_geometry` 12/366, `test_vector_relief_aggregation` 18/1220, `test_vector_transport_energy` 22/1040, `test_vector_wind_transport` 9/113, `test_vector_ocean_transport` 18/386, `test_vector_transport_moisture` 16/116, `test_vector_climate_export` 24/143 |
 | W30 export | `export/{sha256,vector_regions_schema,vector_cli,state_export,field_export,overlays,vector_writers}.hpp` | `test_export_vector_cli` 11/159, `test_export_state_field` 13/237, `test_export_vector_writers` 8/57 |
 | W31 world-sim | `worldsim/{json_lite,map_import,plan_export}.hpp` | `test_worldsim_map_import_plan_export` 12/83 |
@@ -1369,11 +1370,24 @@ std-only, offline; namespace `riftfall::sgm::{climate,vector_regions,exporters,w
 
 ### 7.2 Решения/упрощения [G]
 
-1. `climate/mesh.py` (icosahedral mesh) и legacy grid/mesh writers не портируются:
-   vector-first C++ использует DomainGraph/TIN; mesh — superseded. `mesh_adapter.hpp`
-   адаптирует готовый `CellGraph` → DomainGraph.
-2. `weather.py` — не отдельная C++-модель; `vector_cli` даёт минимальный placeholder
-   `weather_model` ([G]); целевой контракт — runtime.
+1. `climate/mesh.py` (icosahedral mesh, 2054 строки) портирован в `climate/mesh.hpp`
+   (W28m): `Cell`/`Edge`/`Mesh`, `buildMesh` (40962 cells / 122880 edges; golden первой
+   ячейки `center_lon=-180`, `area_m2=12344404362.02668` совпадает с Python), `validate()`,
+   `cellIndex`/`nearestCenterIndex`, `pointInRingXyz`, JSON `saveMesh/loadMesh/
+   saveFields/loadFields`, `Mesh::toCellGraph()` для `vector_regions/mesh_adapter.hpp`.
+   Legacy grid/mesh writers — вне объёма.
+2. `climate/weather.py` портирован в `climate/weather.hpp` (W28w; усилен W28w2): `WeatherModel`
+   (`from_stages`/`sample`/`sample_mesh`), `build_weather_model[_mesh]`, `weather_fields_mesh`,
+   `classify_monsoon[_cells]`, `mesh_cache_grid`/`mesh_artifacts_grid`,
+   `project_mesh_field_to_grid`, `cache_climate_fields_mesh`/`weather_model_from_cache`,
+   RNG из `planetgen/rng.py` (splitmix64/streamSeed/Pcg32), cache — `worldsim::JsonValue`
+   вместо pickle. Численно сверено с Python — расхождений нет. `vector_cli` по-прежнему
+   отдаёт минимальный placeholder `weather_model` ([G], CLI-адаптер; цель — runtime).
+   `climate/surface.hpp` (W28s) — coast distance/seasonality/monthly temps/corrections
+   (grid/cells/mesh/monthly); `climate/regions.hpp` (W28r) — `buildRegions`/`mergeRegions`/
+   `regionLabels`/toJson; `climate/point.hpp` (W28p) — `loadPoints`/`climateAt` (grid+mesh
+   lookup, banker's rounding); `climate/orbit.hpp` + `climate/insolation_orbit.hpp` (W28o)
+   — `OrbitConfig`/kepler/month weights + orbit-варианты insolation.
 3. `state_export.build_geology_scaffold` (plates/faults/basins/resources) не портируется
    (climate-only срез `planet.state/1`); ice semantics (real `ice_source` vs temperature
    proxy, `proxy=true`) сохранены буквально, включая shape/NaN ошибки.
@@ -1415,12 +1429,29 @@ std-only, offline; namespace `riftfall::sgm::{climate,vector_regions,exporters,w
     (libm ulp GCC vs MSVC).
 12. Lead inline (HYAI-DEL-01): `include/riftfall/sgm/climate/common.hpp` (typed seam:
     `CellGraph`, `Vec3`, константы, `lonLatToXyz`/`haversineM`/`wrapLonDeg`), литеральные
-    правки тестов из п.11 и документация.
+    правки тестов из п.11, ODR-переименования констант второго прохода
+    (`surface.hpp`: `SURFACE_MONTH_COUNT`/`SURFACE_MONTH0_NORTH`/`SURFACE_MONTH0_SOUTH`;
+    `weather.hpp`: `WEATHER_YEAR_S`/`WEATHER_EARTH_RADIUS_M`/`WEATHER_RHO_AIR`/
+    `WEATHER_MESH_MONTHS`), кэширование default-mesh в `test_climate_mesh.cpp`
+    (MSVC 370s → 82s), `test_climate_headers_tu.cpp` (single-TU ODR guard) и документация.
+13. Второй проход W28 выполнялся на ротации бесплатных моделей (`beam-contributor:free`
+    — mesh/weather/surface; `iceman-free` — regions/orbit; `iceman-contributor-free` —
+    point/weather-verify; `synthetic/hf:openai/gpt-oss-120b` отказался от задачи,
+    `synthetic/hf:zai-org/GLM-4.7-Flash` дал брак по surface, переписан на beam).
 
 ### 7.3 Не портировано / отложено
 
-- `climate/regions.py`, `climate/point.py`, полная `climate/weather.py`, `cache_store.py`
-  (pkl, SKIP), viewer/PNG/веб, legacy grid writers.
+- `cache_store.py` (pkl, SKIP), viewer/PNG/веб.
+- `polygons.py`: `mesh_regions_collection`, `mesh_points_doc`, `write_climate_points_mesh`,
+  `_mesh_points_grid_doc` (legacy mesh-export путь без Python-тестов) и grid-writers
+  `write_climate_polygons`/`write_climate_points` (legacy-compat; заменены
+  `export/vector_writers` + `overlays`).
+- `ocean.py`: grid/FFT-ветка `ocean_circulation` (+ `stress_vorticity`,
+  `thermohaline_current`, `advect_temperature`) — C++ `ocean.hpp` реализует mesh-путь
+  (`oceanCirculationCells/Mesh`) и чистые формулы ([G] в шапке).
+- `solver.clear_cache` (внутренний кэш), `terrain_flow.default_registry` (свёрнут в
+  `defaultTerrainFlowPlugins`), `planetgen/cli.py` (CLI-plumbing заменён runtime-контрактами),
+  `temperature.py` писатели (в weather встроены только нужные константы [G]).
 - Real vector sea-ice wiring (domain_ocean hooks) — deferred; до wiring proxy обязателен.
 - T14 streamlines для vector currents — не реализуется (seed-step metadata хранится).
 - Вне объёма: остальные world-sim модули (`delta*`, plugins, runtime, world_store,
@@ -1428,10 +1459,10 @@ std-only, offline; namespace `riftfall::sgm::{climate,vector_regions,exporters,w
 
 ### 7.4 Верификация
 
-- WSL Debian, g++ 14.2.0: `verify_wsl.sh` — **36/36 PASS** (18 старых + 18 новых сьютов),
+- WSL Debian, g++ 14.2.0: `verify_wsl.sh` — **43/43 PASS** (18 старых + 25 новых сьютов),
   флаги `-std=c++20 -O1 -Wall -Wextra -Wpedantic -Werror`.
 - MSVC 2022 (14.42.34433), offline CMake/NMake (`Q:/Temp/riftfall-build-offline`):
-  сборка всех целей успешна, `ctest` — **36/36 Passed**.
+  сборка всех целей успешна, `ctest` — **43/43 Passed**.
 - Старые сьюты (WSL): adaptive 28/2903, bake 39/4833, cyl 8/188, flow_connects 31/4356,
   full_pipeline 18/142851, noise_evaluator 63/909, noise_plugins_builtin 27/2406,
   noise_stack_compiler 24/594, noise_stack_fixtures 19/939, noise_validator 22/603,
