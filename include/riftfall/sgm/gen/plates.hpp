@@ -106,16 +106,16 @@ inline std::vector<std::vector<int>> _label_grid(const std::vector<std::tuple<do
             const auto centre = _unit_of((static_cast<double>(bi) + 0.5) * 360.0 / static_cast<double>(bucket_cols),
                                          (static_cast<double>(bj) + 0.5) * 180.0 / static_cast<double>(bucket_rows),
                                          360.0, 180.0);
-            std::vector<int> near;
+            std::vector<int> nearby;
             for (std::size_t index = 0; index < seeds.size(); ++index) {
                 const double reach = (std::numbers::pi_v<double> / 180.0) * (std::max(rdeg[index], bucket_size) * 1.6);
                 if (_angle(centre, seeds[index]) <= reach) {
-                    near.push_back(static_cast<int>(index));
+                    nearby.push_back(static_cast<int>(index));
                 }
             }
             const std::size_t slot = static_cast<std::size_t>(bj * bucket_cols + bi);
-            if (!near.empty()) {
-                candidates[slot] = near;
+            if (!nearby.empty()) {
+                candidates[slot] = nearby;
                 has_candidates[slot] = true;
             }
         }
@@ -141,8 +141,8 @@ inline std::vector<std::vector<int>> _label_grid(const std::vector<std::tuple<do
             int best = 0;
             double best_value = 1e9;
             if (has_candidates[slot]) {
-                const auto& near = candidates[slot];
-                for (int index : near) {
+                const auto& nearby = candidates[slot];
+                for (int index : nearby) {
                     const auto& s = seeds[static_cast<std::size_t>(index)];
                     const double value = 1.0 - (px * std::get<0>(s) + py * std::get<1>(s) + sin_lat * std::get<2>(s)) - weights[static_cast<std::size_t>(index)];
                     if (value < best_value) {

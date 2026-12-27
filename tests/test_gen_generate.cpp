@@ -25,11 +25,26 @@ static worldsim::JsonValue readJson(const fs::path& p) {
     return worldsim::parse(readFile(p));
 }
 
-static std::string normalizeOutDir(std::string s, const std::string& outDir) {
+static void replaceAll(std::string& s, const std::string& from, const std::string& to) {
+    if (from.empty()) return;
     for (;;) {
-        auto pos = s.find(outDir);
+        auto pos = s.find(from);
         if (pos == std::string::npos) break;
-        s.replace(pos, outDir.size(), "<OUT>");
+        s.replace(pos, from.size(), to);
+    }
+}
+
+static std::string normalizeOutDir(std::string s, const fs::path& outDir) {
+    // JSON on Windows stores backslash separators escaped as "\\"; normalize
+    // both the native path string and its JSON-escaped form, plus generic form.
+    for (const std::string& raw : {outDir.string(), outDir.generic_string()}) {
+        std::string escaped;
+        for (char c : raw) {
+            if (c == '\\') escaped += "\\\\";
+            else escaped += c;
+        }
+        replaceAll(s, escaped, "<OUT>");
+        replaceAll(s, raw, "<OUT>");
     }
     return s;
 }
@@ -224,13 +239,11 @@ TEST_CASE("generate determinism (export none) byte-identical artifacts") {
     }
 
     // report/run-manifest normalized by out_dir
-    const std::string out1s = out1.generic_string();
-    const std::string out2s = out2.generic_string();
-    const std::string r1 = normalizeOutDir(readFile(out1 / "report.json"), out1s);
-    const std::string r2 = normalizeOutDir(readFile(out2 / "report.json"), out2s);
+    const std::string r1 = normalizeOutDir(readFile(out1 / "report.json"), out1);
+    const std::string r2 = normalizeOutDir(readFile(out2 / "report.json"), out2);
     CHECK(r1 == r2);
-    const std::string m1 = normalizeOutDir(readFile(out1 / "run-manifest.json"), out1s);
-    const std::string m2 = normalizeOutDir(readFile(out2 / "run-manifest.json"), out2s);
+    const std::string m1 = normalizeOutDir(readFile(out1 / "run-manifest.json"), out1);
+    const std::string m2 = normalizeOutDir(readFile(out2 / "run-manifest.json"), out2);
     CHECK(m1 == m2);
 
     fs::remove_all(out1, ec);

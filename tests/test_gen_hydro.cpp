@@ -22,7 +22,7 @@ namespace {
 
 constexpr double kTol = 1e-9;
 
-bool near(double a, double b, double eps = kTol) {
+bool nearEq(double a, double b, double eps = kTol) {
     return std::fabs(a - b) <= eps;
 }
 
@@ -37,7 +37,7 @@ void checkGridNear(const Grid& got, const Grid& want, double eps = kTol) {
         REQUIRE(got[j].size() == want[j].size());
         for (std::size_t i = 0; i < want[j].size(); ++i) {
             INFO("cell (" << i << "," << j << ")");
-            CHECK(near(got[j][i], want[j][i], eps));
+            CHECK(nearEq(got[j][i], want[j][i], eps));
         }
     }
 }
@@ -220,8 +220,8 @@ TEST_CASE("hydro priority_flood bowl and synthetic grids") {
     CHECK(all_ge);
 
     // fill of the pit is the spill level 40; ocean row sits at sea_level 0.
-    CHECK(near(fill[2][2], 40.0, 1e-6));
-    CHECK(near(fill[0][0], 0.0, 1e-6));
+    CHECK(nearEq(fill[2][2], 40.0, 1e-6));
+    CHECK(nearEq(fill[0][0], 0.0, 1e-6));
 
     const Grid fillWant = {
         {0.0, 0.0, 0.0, 0.0, 0.0},
@@ -264,13 +264,13 @@ TEST_CASE("hydro priority_flood explicit seeds and sea level") {
     };
     checkGridNear(fillSeeded, want);
     // South-east seed sits at sea_level 0; its neighbours 100.
-    CHECK(near(fillSeeded[4][4], 0.0));
+    CHECK(nearEq(fillSeeded[4][4], 0.0));
 
     // sea_level = 5: ocean row still seeded at 5 -> fill row 0 == 5.
     const Grid fillSl = priority_flood(field, 5, 5, 5.0);
-    CHECK(near(fillSl[0][0], 5.0));
-    CHECK(near(fillSl[1][2], 40.0));
-    CHECK(near(fillSl[2][2], 40.0));
+    CHECK(nearEq(fillSl[0][0], 5.0));
+    CHECK(nearEq(fillSl[1][2], 40.0));
+    CHECK(nearEq(fillSl[2][2], 40.0));
 }
 
 TEST_CASE("hydro find_lakes bowl (test_hydro.py port)") {
@@ -279,17 +279,17 @@ TEST_CASE("hydro find_lakes bowl (test_hydro.py port)") {
 
     const std::vector<Lake> lakes = find_lakes(field, fill, 5, 5);
     REQUIRE(lakes.size() == 1u);
-    CHECK(near(lakes[0].level, 40.0, 1e-6));
+    CHECK(nearEq(lakes[0].level, 40.0, 1e-6));
     const double natural = lakes[0].level;
 
     // depth_max_m caps the level at bottom + depth_max_m.
     const std::vector<Lake> capped = find_lakes(field, fill, 5, 5, 0.0, std::nullopt, 20.0);
     REQUIRE(capped.size() == 1u);
-    CHECK(near(capped[0].level, capped[0].bottom + 20.0, 1e-6));
+    CHECK(nearEq(capped[0].level, capped[0].bottom + 20.0, 1e-6));
 
     // depth_min_m filters by natural depth.
     const double depth = lakes[0].level - lakes[0].bottom;
-    CHECK(near(depth, 140.0));
+    CHECK(nearEq(depth, 140.0));
     const std::vector<Lake> deepOnly =
         find_lakes(field, fill, 5, 5, 0.0, depth + 1.0, std::nullopt);
     CHECK(deepOnly.empty());
@@ -299,7 +299,7 @@ TEST_CASE("hydro find_lakes bowl (test_hydro.py port)") {
     const std::vector<Lake> unlimited =
         find_lakes(field, fill, 5, 5, 0.0, std::nullopt, std::nullopt);
     REQUIRE(unlimited.size() == 1u);
-    CHECK(near(unlimited[0].level, natural, 1e-9));
+    CHECK(nearEq(unlimited[0].level, natural, 1e-9));
 
     // Bowl lake: single cell (2,2), bottom -100, spill 40.
     CHECK(lakes[0].spill == 40.0);
@@ -308,8 +308,8 @@ TEST_CASE("hydro find_lakes bowl (test_hydro.py port)") {
     CHECK(lakes[0].area() == 1);
     REQUIRE(lakes[0].cells.size() == 1u);
     CHECK(lakes[0].cells[0] == Cell(2, 2));
-    CHECK(near(lakes[0].center.first, 2.0));
-    CHECK(near(lakes[0].center.second, 2.0));
+    CHECK(nearEq(lakes[0].center.first, 2.0));
+    CHECK(nearEq(lakes[0].center.second, 2.0));
     CHECK(lakes[0].toJson() ==
           "{\"level\":40.0,\"spill\":40.0,\"bottom\":-100.0,\"depth\":140.0,"
           "\"cells\":[[2,2]],\"area_cells\":1,\"center\":[2.0,2.0]}");
@@ -353,13 +353,13 @@ TEST_CASE("hydro find_lakes field4 golden") {
 
     const std::vector<Lake> lakes = find_lakes(field, fill, 8, 6);
     REQUIRE(lakes.size() == 1u);
-    CHECK(near(lakes[0].level, 226.0));
-    CHECK(near(lakes[0].spill, 226.0));
-    CHECK(near(lakes[0].bottom, -48.0));
-    CHECK(near(lakes[0].depth, 274.0));
+    CHECK(nearEq(lakes[0].level, 226.0));
+    CHECK(nearEq(lakes[0].spill, 226.0));
+    CHECK(nearEq(lakes[0].bottom, -48.0));
+    CHECK(nearEq(lakes[0].depth, 274.0));
     CHECK(lakes[0].area_cells == 24);
-    CHECK(near(lakes[0].center.first, 4.25));
-    CHECK(near(lakes[0].center.second, 3.7916666666666665));
+    CHECK(nearEq(lakes[0].center.first, 4.25));
+    CHECK(nearEq(lakes[0].center.second, 3.7916666666666665));
     const std::vector<Cell> wantCells = {
         {3, 2}, {3, 3}, {3, 4}, {3, 5}, {4, 5}, {5, 5}, {5, 4}, {5, 3},
         {5, 2}, {6, 2}, {7, 2}, {7, 3}, {7, 4}, {7, 5}, {0, 5}, {1, 5},
@@ -376,16 +376,16 @@ TEST_CASE("hydro find_lakes field4 golden") {
     // depth_max_m = 25: only the two deepest bottom cells remain.
     const std::vector<Lake> capped = find_lakes(field, fill, 8, 6, 0.0, std::nullopt, 25.0);
     REQUIRE(capped.size() == 1u);
-    CHECK(near(capped[0].level, -23.0));
-    CHECK(near(capped[0].spill, 226.0));
-    CHECK(near(capped[0].bottom, -48.0));
-    CHECK(near(capped[0].depth, 25.0));
+    CHECK(nearEq(capped[0].level, -23.0));
+    CHECK(nearEq(capped[0].spill, 226.0));
+    CHECK(nearEq(capped[0].bottom, -48.0));
+    CHECK(nearEq(capped[0].depth, 25.0));
     CHECK(capped[0].area_cells == 2);
     REQUIRE(capped[0].cells.size() == 2u);
     CHECK(capped[0].cells[0] == Cell(7, 5));
     CHECK(capped[0].cells[1] == Cell(6, 5));
-    CHECK(near(capped[0].center.first, 6.5));
-    CHECK(near(capped[0].center.second, 5.0));
+    CHECK(nearEq(capped[0].center.first, 6.5));
+    CHECK(nearEq(capped[0].center.second, 5.0));
     CHECK(capped[0].toJson() ==
           "{\"level\":-23.0,\"spill\":226.0,\"bottom\":-48.0,\"depth\":25.0,"
           "\"cells\":[[7,5],[6,5]],\"area_cells\":2,\"center\":[6.5,5.0]}");
@@ -393,7 +393,7 @@ TEST_CASE("hydro find_lakes field4 golden") {
     // depth_min_m = 30: natural depth 274 passes, uncapped.
     const std::vector<Lake> minLakes = find_lakes(field, fill, 8, 6, 0.0, 30.0, std::nullopt);
     REQUIRE(minLakes.size() == 1u);
-    CHECK(near(minLakes[0].level, 226.0));
+    CHECK(nearEq(minLakes[0].level, 226.0));
     CHECK(minLakes[0].area_cells == 24);
 }
 
@@ -443,10 +443,10 @@ TEST_CASE("hydro flow_directions bowl, steep, flat golden") {
     // cli.py cos_lat (j/(ny)) variant golden.
     const auto [receiverCli, areaCli] = flow_directions(field, fill, 5, 5, cosLatCli(5));
     checkIntGrid(receiverCli, receiverWant);
-    CHECK(near(areaCli[0][0], 0.58778625229247317));
-    CHECK(near(areaCli[1][0], 0.58778525229247314));
-    CHECK(near(areaCli[2][2], 3.8042260651806141));
-    CHECK(near(areaCli[4][0], 0.58778525229247314));
+    CHECK(nearEq(areaCli[0][0], 0.58778625229247317));
+    CHECK(nearEq(areaCli[1][0], 0.58778525229247314));
+    CHECK(nearEq(areaCli[2][2], 3.8042260651806141));
+    CHECK(nearEq(areaCli[4][0], 0.58778525229247314));
 
     // Steep: each row drains into the row above; accumulation above 2.0 at bottom.
     const Grid steep = Grid{
@@ -466,10 +466,10 @@ TEST_CASE("hydro flow_directions bowl, steep, flat golden") {
         {15, 16, 17, 18, 19},
     };
     checkIntGrid(sRecv, sRecvWant);
-    CHECK(near(sArea[0][2], 3.0776845371752533));
-    CHECK(near(sArea[4][2], 0.58778525229247314));
+    CHECK(nearEq(sArea[0][2], 3.0776845371752533));
+    CHECK(nearEq(sArea[4][2], 0.58778525229247314));
     CHECK(sArea[0][2] > 2.0);
-    CHECK(near(sArea[1][0], 3.0776835371752531));
+    CHECK(nearEq(sArea[1][0], 3.0776835371752531));
 }
 
 TEST_CASE("hydro flow_directions field4 and field8 golden") {
@@ -486,10 +486,10 @@ TEST_CASE("hydro flow_directions field4 and field8 golden") {
         {-1, -1, -1, -1, -1, -1, -1, -1},
     };
     checkIntGrid(rec4, rec4Want);
-    CHECK(near(area4[2][3], 2.598076211353316));
-    CHECK(near(area4[3][1], 1.8660254037844388));
-    CHECK(near(area4[4][1], 2.7320508075688776));
-    CHECK(near(area4[0][0], 0.50000100000000014));
+    CHECK(nearEq(area4[2][3], 2.598076211353316));
+    CHECK(nearEq(area4[3][1], 1.8660254037844388));
+    CHECK(nearEq(area4[4][1], 2.7320508075688776));
+    CHECK(nearEq(area4[0][0], 0.50000100000000014));
 
     bool downhill4 = true;
     for (int j = 0; j < 6; ++j) {
@@ -518,10 +518,10 @@ TEST_CASE("hydro flow_directions field4 and field8 golden") {
     checkGridNear(fill8, fill8Want);
 
     const std::vector<double> cl8 = cosLatCli(5);
-    CHECK(near(cl8[0], 1e-6));
-    CHECK(near(cl8[1], 0.58778525229247314));
-    CHECK(near(cl8[2], 0.95105651629515353));
-    CHECK(near(cl8[4], 0.58778525229247314));
+    CHECK(nearEq(cl8[0], 1e-6));
+    CHECK(nearEq(cl8[1], 0.58778525229247314));
+    CHECK(nearEq(cl8[2], 0.95105651629515353));
+    CHECK(nearEq(cl8[4], 0.58778525229247314));
 
     const auto [rec8, area8] = flow_directions(f8, fill8, 7, 5, cl8);
     const IntGrid rec8Want = {
@@ -646,9 +646,9 @@ TEST_CASE("hydro trace_rivers max_nodes, max_rivers, metrics golden") {
     };
     for (std::size_t k = 0; k < 5u; ++k) {
         INFO("river " << k);
-        CHECK(near(rivers[k].total_area_km2, wantTotal[k], 1e-6));
-        CHECK(near(rivers[k].width_m, wantWidth[k], 1e-6));
-        CHECK(near(rivers[k].depth_m, wantDepth[k], 1e-6));
+        CHECK(nearEq(rivers[k].total_area_km2, wantTotal[k], 1e-6));
+        CHECK(nearEq(rivers[k].width_m, wantWidth[k], 1e-6));
+        CHECK(nearEq(rivers[k].depth_m, wantDepth[k], 1e-6));
         CHECK(rivers[k].nodes == riv100[k]);
     }
 
@@ -671,15 +671,15 @@ TEST_CASE("hydro trace_rivers max_nodes, max_rivers, metrics golden") {
 
 TEST_CASE("hydro river_width_m and river_depth_m clamps") {
     // Below 1 km2 the area is clamped to 1.0: width = max(min, 2.0).
-    CHECK(near(river_width_m(0.001, 8.0, 2.0), 8.0));
-    CHECK(near(river_width_m(0.001, 0.0, 2.0), 2.0));
-    CHECK(near(river_width_m(4.0, 0.0, 2.0), 4.0));
-    CHECK(near(river_width_m(923.30536115257598, 8.0, 2.0), 60.771880377443516, 1e-9));
+    CHECK(nearEq(river_width_m(0.001, 8.0, 2.0), 8.0));
+    CHECK(nearEq(river_width_m(0.001, 0.0, 2.0), 2.0));
+    CHECK(nearEq(river_width_m(4.0, 0.0, 2.0), 4.0));
+    CHECK(nearEq(river_width_m(923.30536115257598, 8.0, 2.0), 60.771880377443516, 1e-9));
 
     // Depth = max(min_depth, depth_coeff * width^exponent).
-    CHECK(near(river_depth_m(8.0, 0.4, 0.05, 0.6), 0.4));
-    CHECK(near(river_depth_m(92.830580651478797, 0.4, 0.05, 0.6), 0.75785242480917503, 1e-9));
-    CHECK(near(river_depth_m(10.0, 0.0, 0.05, 1.0), 0.5));
+    CHECK(nearEq(river_depth_m(8.0, 0.4, 0.05, 0.6), 0.4));
+    CHECK(nearEq(river_depth_m(92.830580651478797, 0.4, 0.05, 0.6), 0.75785242480917503, 1e-9));
+    CHECK(nearEq(river_depth_m(10.0, 0.0, 0.05, 1.0), 0.5));
 
     // build_rivers with tiny cell area hits both minimum clamps (8 m, 0.4 m).
     const Grid f8 = field8();
@@ -758,9 +758,9 @@ TEST_CASE("hydro 1-column and 1-row grids edge cases") {
     const std::vector<double> clCol = {1.0, 1.0, 0.5};
     const auto [recCol, areaCol] = flow_directions(col, colFill, 1, 3, clCol);
     checkIntGrid(recCol, IntGrid{{-1}, {0}, {1}});
-    CHECK(near(areaCol[0][0], 2.5));
-    CHECK(near(areaCol[1][0], 1.5));
-    CHECK(near(areaCol[2][0], 0.5));
+    CHECK(nearEq(areaCol[0][0], 2.5));
+    CHECK(nearEq(areaCol[1][0], 1.5));
+    CHECK(nearEq(areaCol[2][0], 0.5));
 
     // ny = 1: no vertical neighbours; horizontal wrap only.
     const Grid row = {{-5.0, 10.0, 20.0, 30.0}};
@@ -776,8 +776,8 @@ TEST_CASE("hydro 1-column and 1-row grids edge cases") {
     const std::vector<double> clRow = {1.0};
     const auto [recRow, areaRow] = flow_directions(row, rowFill, 4, 1, clRow);
     checkIntGrid(recRow, IntGrid{{-1, 0, 1, 0}});
-    CHECK(near(areaRow[0][0], 4.0));
-    CHECK(near(areaRow[0][1], 2.0));
-    CHECK(near(areaRow[0][2], 1.0));
-    CHECK(near(areaRow[0][3], 1.0));
+    CHECK(nearEq(areaRow[0][0], 4.0));
+    CHECK(nearEq(areaRow[0][1], 2.0));
+    CHECK(nearEq(areaRow[0][2], 1.0));
+    CHECK(nearEq(areaRow[0][3], 1.0));
 }

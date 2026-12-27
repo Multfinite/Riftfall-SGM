@@ -20,7 +20,7 @@ TEST_CASE("svgout num/path_d/header golden") {
     CHECK(num(0.0) == "0");
     CHECK(num(-0.0001) == "0");
 
-    Polygon poly = {{1.0, 2.0}, {3.0, 4.0}, {5.0, 6.0}};
+    riftfall::sgm::gen::Polygon poly = {{1.0, 2.0}, {3.0, 4.0}, {5.0, 6.0}};
     CHECK(path_d(poly) == "M 1,2 L 3,4 L 5,6 Z");
 
     const std::string h = header(10, 20, "T", 0x5EED, "pcg32");

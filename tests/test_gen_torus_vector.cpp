@@ -15,19 +15,20 @@
 #include <vector>
 
 using riftfall::sgm::gen::Point;
-using riftfall::sgm::gen::Polygon;
 using riftfall::sgm::gen::Rect;
 using riftfall::sgm::gen::LonLat;
 using riftfall::sgm::gen::Segment;
 
 namespace {
 
-bool near(double a, double b, double eps = 1e-9) {
+using Poly = riftfall::sgm::gen::Polygon;
+
+bool nearEq(double a, double b, double eps = 1e-9) {
     return std::fabs(a - b) <= eps;
 }
 
 bool pointNear(const Point& a, const Point& b, double eps = 1e-9) {
-    return near(a.first, b.first, eps) && near(a.second, b.second, eps);
+    return nearEq(a.first, b.first, eps) && nearEq(a.second, b.second, eps);
 }
 
 double ringMaxEdge(const std::vector<LonLat>& ring) {
@@ -59,39 +60,39 @@ double polygonAreaAbs(const std::vector<std::vector<LonLat>>& poly) {
 } // namespace
 
 TEST_CASE("torus: clip_halfplane/clip_rect/area") {
-    const Polygon poly = {{0,0},{4,0},{4,3},{0,3}};
-    const Polygon ch = riftfall::sgm::gen::clip_halfplane(poly, 1.0, 0.0, 2.0);
+    const Poly poly = {{0,0},{4,0},{4,3},{0,3}};
+    const Poly ch = riftfall::sgm::gen::clip_halfplane(poly, 1.0, 0.0, 2.0);
     REQUIRE(ch.size() == 4);
     CHECK(pointNear(ch[0], {0,0}));
     CHECK(pointNear(ch[1], {2.0,0.0}));
     CHECK(pointNear(ch[2], {2.0,3.0}));
     CHECK(pointNear(ch[3], {0,3}));
 
-    const Polygon cr = riftfall::sgm::gen::clip_rect({{-1,-1},{5,-1},{5,5},{-1,5}}, 0,0,4,3);
+    const Poly cr = riftfall::sgm::gen::clip_rect({{-1,-1},{5,-1},{5,5},{-1,5}}, 0,0,4,3);
     REQUIRE(cr.size() == 4);
     CHECK(pointNear(cr[0], {4.0,0.0}));
     CHECK(pointNear(cr[1], {4.0,3.0}));
     CHECK(pointNear(cr[2], {0.0,3.0}));
     CHECK(pointNear(cr[3], {0.0,0.0}));
 
-    CHECK(near(riftfall::sgm::gen::area(poly), 12.0));
-    CHECK(near(riftfall::sgm::gen::area(Polygon{{0,3},{4,3},{4,0},{0,0}}), -12.0));
+    CHECK(nearEq(riftfall::sgm::gen::area(poly), 12.0));
+    CHECK(nearEq(riftfall::sgm::gen::area(Poly{{0,3},{4,3},{4,0},{0,0}}), -12.0));
 }
 
 TEST_CASE("torus: signed_volume_ok / simplify_collinear / point_in_polygon") {
-    const Polygon rev = {{0,3},{4,3},{4,0},{0,0}};
-    const Polygon sv = riftfall::sgm::gen::signed_volume_ok(rev);
+    const Poly rev = {{0,3},{4,3},{4,0},{0,0}};
+    const Poly sv = riftfall::sgm::gen::signed_volume_ok(rev);
     REQUIRE(sv.size() == 4);
-    CHECK(near(riftfall::sgm::gen::area(sv), 12.0));
+    CHECK(nearEq(riftfall::sgm::gen::area(sv), 12.0));
 
-    const Polygon sc = riftfall::sgm::gen::simplify_collinear({{0,0},{2,0},{4,0},{4,3},{0,3}});
+    const Poly sc = riftfall::sgm::gen::simplify_collinear({{0,0},{2,0},{4,0},{4,3},{0,3}});
     REQUIRE(sc.size() == 4);
     CHECK(pointNear(sc[0], {0,0}));
     CHECK(pointNear(sc[1], {4,0}));
     CHECK(pointNear(sc[2], {4,3}));
     CHECK(pointNear(sc[3], {0,3}));
 
-    const Polygon poly = {{0,0},{4,0},{4,3},{0,3}};
+    const Poly poly = {{0,0},{4,0},{4,3},{0,3}};
     CHECK(riftfall::sgm::gen::point_in_polygon(1.0, 1.0, poly) == true);
     CHECK(riftfall::sgm::gen::point_in_polygon(5.0, 5.0, poly) == false);
     // edge/corner: match Python golden (True for (0,0) with this ray rule)
@@ -106,10 +107,10 @@ TEST_CASE("torus: voronoi_cells golden (4 seeds, 360x180)") {
     double total = 0.0;
     for (std::size_t i = 0; i < cells.size(); ++i) {
         const double a = riftfall::sgm::gen::pieces_area(cells[i]);
-        CHECK(near(a, 16200.0, 1e-6));
+        CHECK(nearEq(a, 16200.0, 1e-6));
         total += a;
     }
-    CHECK(near(total, 64800.0, 1e-6));
+    CHECK(nearEq(total, 64800.0, 1e-6));
 
     // golden structure (from Python)
     REQUIRE(cells[0].size() == 1);
@@ -125,7 +126,7 @@ TEST_CASE("torus: voronoi_cells golden (4 seeds, 360x180)") {
     const auto cells2 = riftfall::sgm::gen::voronoi_cells(seeds, 360.0, 180.0);
     REQUIRE(cells2.size() == cells.size());
     for (std::size_t i = 0; i < cells.size(); ++i) {
-        CHECK(near(riftfall::sgm::gen::pieces_area(cells2[i]), riftfall::sgm::gen::pieces_area(cells[i]), 1e-9));
+        CHECK(nearEq(riftfall::sgm::gen::pieces_area(cells2[i]), riftfall::sgm::gen::pieces_area(cells[i]), 1e-9));
     }
 }
 
@@ -134,14 +135,14 @@ TEST_CASE("torus: voronoi_cells weighted golden") {
     const std::vector<double> w = {100.0, 0.0, 0.0, 0.0};
     const auto cells = riftfall::sgm::gen::voronoi_cells(seeds, 360.0, 180.0, &w);
     REQUIRE(cells.size() == 4);
-    CHECK(near(riftfall::sgm::gen::pieces_area(cells[0]), 187.8086419753099, 1e-6));
-    CHECK(near(riftfall::sgm::gen::pieces_area(cells[1]), 16150.0, 1e-6));
-    CHECK(near(riftfall::sgm::gen::pieces_area(cells[2]), 16000.000000000002, 1e-6));
-    CHECK(near(riftfall::sgm::gen::pieces_area(cells[3]), 16199.691358024695, 1e-6));
+    CHECK(nearEq(riftfall::sgm::gen::pieces_area(cells[0]), 187.8086419753099, 1e-6));
+    CHECK(nearEq(riftfall::sgm::gen::pieces_area(cells[1]), 16150.0, 1e-6));
+    CHECK(nearEq(riftfall::sgm::gen::pieces_area(cells[2]), 16000.000000000002, 1e-6));
+    CHECK(nearEq(riftfall::sgm::gen::pieces_area(cells[3]), 16199.691358024695, 1e-6));
     double total = 0.0;
     for (const auto& c : cells) total += riftfall::sgm::gen::pieces_area(c);
     // Golden total from Python (weighted power diagram; these weights shrink one cell a lot).
-    CHECK(near(total, 48537.5, 1e-4));
+    CHECK(nearEq(total, 48537.5, 1e-4));
 }
 
 TEST_CASE("torus: raster_cells golden") {
@@ -149,32 +150,32 @@ TEST_CASE("torus: raster_cells golden") {
     const auto rc = riftfall::sgm::gen::raster_cells(seeds, 360.0, 180.0, 8, 4);
     REQUIRE(rc.size() == 4);
     REQUIRE(rc[0].size() == 2);
-    CHECK(near(rc[0][0].x0, 0.0));
-    CHECK(near(rc[0][0].y0, 0.0));
-    CHECK(near(rc[0][0].x1, 180.0));
-    CHECK(near(rc[0][0].y1, 45.0));
-    CHECK(near(rc[0][1].x0, 0.0));
-    CHECK(near(rc[0][1].y0, 45.0));
-    CHECK(near(rc[0][1].x1, 180.0));
-    CHECK(near(rc[0][1].y1, 90.0));
+    CHECK(nearEq(rc[0][0].x0, 0.0));
+    CHECK(nearEq(rc[0][0].y0, 0.0));
+    CHECK(nearEq(rc[0][0].x1, 180.0));
+    CHECK(nearEq(rc[0][0].y1, 45.0));
+    CHECK(nearEq(rc[0][1].x0, 0.0));
+    CHECK(nearEq(rc[0][1].y0, 45.0));
+    CHECK(nearEq(rc[0][1].x1, 180.0));
+    CHECK(nearEq(rc[0][1].y1, 90.0));
 
     REQUIRE(rc[3].size() == 2);
-    CHECK(near(rc[3][0].x0, 180.0));
-    CHECK(near(rc[3][0].y0, 90.0));
-    CHECK(near(rc[3][0].x1, 360.0));
-    CHECK(near(rc[3][0].y1, 135.0));
-    CHECK(near(rc[3][1].x0, 180.0));
-    CHECK(near(rc[3][1].y0, 135.0));
-    CHECK(near(rc[3][1].x1, 360.0));
-    CHECK(near(rc[3][1].y1, 180.0));
+    CHECK(nearEq(rc[3][0].x0, 180.0));
+    CHECK(nearEq(rc[3][0].y0, 90.0));
+    CHECK(nearEq(rc[3][0].x1, 360.0));
+    CHECK(nearEq(rc[3][0].y1, 135.0));
+    CHECK(nearEq(rc[3][1].x0, 180.0));
+    CHECK(nearEq(rc[3][1].y0, 135.0));
+    CHECK(nearEq(rc[3][1].x1, 360.0));
+    CHECK(nearEq(rc[3][1].y1, 180.0));
 }
 
 TEST_CASE("torus: pieces_area") {
-    const std::vector<Polygon> pieces = {
+    const std::vector<Poly> pieces = {
         {{0,0},{1,0},{1,1},{0,1}},
         {{2,2},{4,2},{4,5},{2,5}}
     };
-    CHECK(near(riftfall::sgm::gen::pieces_area(pieces), 7.0));
+    CHECK(nearEq(riftfall::sgm::gen::pieces_area(pieces), 7.0));
 }
 
 TEST_CASE("vector: contour_segments / chain golden") {
@@ -212,8 +213,8 @@ TEST_CASE("vector: simplify / point_line_distance") {
     const auto sp2 = riftfall::sgm::gen::simplify(pts, 0.001);
     REQUIRE(sp2.size() == 5);
 
-    CHECK(near(riftfall::sgm::gen::pointLineDistance({1,1},{0,0},{2,0}), 1.0));
-    CHECK(near(riftfall::sgm::gen::pointLineDistance({0,0},{0,0},{0,0}), 0.0));
+    CHECK(nearEq(riftfall::sgm::gen::pointLineDistance({1,1},{0,0},{2,0}), 1.0));
+    CHECK(nearEq(riftfall::sgm::gen::pointLineDistance({0,0},{0,0},{0,0}), 0.0));
 }
 
 TEST_CASE("vector: river_lines golden") {
@@ -296,18 +297,18 @@ TEST_CASE("vector: coast_statistics golden") {
     const auto ss = riftfall::sgm::gen::coast_statistics(straight);
     CHECK(ss.chains == 1);
     CHECK(ss.segments == 19);
-    CHECK(near(ss.over3Deg, 100.0, 1e-6));
-    CHECK(near(ss.maxChordDeg, 5.0, 1e-6));
-    CHECK(near(ss.medianChordDeg, 5.0, 1e-6));
-    CHECK(near(ss.medianTurnDeg, 0.0, 1e-6));
+    CHECK(nearEq(ss.over3Deg, 100.0, 1e-6));
+    CHECK(nearEq(ss.maxChordDeg, 5.0, 1e-6));
+    CHECK(nearEq(ss.medianChordDeg, 5.0, 1e-6));
+    CHECK(nearEq(ss.medianTurnDeg, 0.0, 1e-6));
 
     const auto sz = riftfall::sgm::gen::coast_statistics(zigzag);
     CHECK(sz.chains == 1);
     CHECK(sz.segments == 19);
-    CHECK(near(sz.over3Deg, 0.0, 1e-6));
-    CHECK(near(sz.maxChordDeg, 2.24, 0.01));
-    CHECK(near(sz.medianChordDeg, 2.24, 0.01));
-    CHECK(near(sz.medianTurnDeg, 53.1, 0.2));
+    CHECK(nearEq(sz.over3Deg, 0.0, 1e-6));
+    CHECK(nearEq(sz.maxChordDeg, 2.24, 0.01));
+    CHECK(nearEq(sz.medianChordDeg, 2.24, 0.01));
+    CHECK(nearEq(sz.medianTurnDeg, 53.1, 0.2));
 
     const auto se = riftfall::sgm::gen::coast_statistics({});
     CHECK(se.chains == 0);
@@ -344,7 +345,7 @@ TEST_CASE("vector: level_polygons golden bump") {
     CHECK(polys[0][0].size() == 73);
     // area ~18225
     const double a = std::fabs(riftfall::sgm::gen::ringAreaDeg(polys[0][0]));
-    CHECK(near(a, 18225.0, 1.0));
+    CHECK(nearEq(a, 18225.0, 1.0));
 
     const auto polys2 = riftfall::sgm::gen::level_polygons(field2, nx2, ny2, 0.25, 360.0, 180.0, 1.0);
     REQUIRE(polys2.size() == 1);

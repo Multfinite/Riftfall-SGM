@@ -97,7 +97,7 @@ public:
         state = (old * MULT + inc) & MASK64;
         std::uint32_t xorshifted = static_cast<std::uint32_t>(((old >> 18) ^ old) >> 27) & MASK32;
         std::uint64_t rot = old >> 59;
-        return static_cast<std::uint32_t>(((xorshifted >> rot) | (xorshifted << ((-rot) & 31))) & MASK32);
+        return static_cast<std::uint32_t>(((xorshifted >> rot) | (xorshifted << ((0u - rot) & 31))) & MASK32);
     }
 };
 
