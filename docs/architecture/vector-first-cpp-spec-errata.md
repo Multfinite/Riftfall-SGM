@@ -1362,20 +1362,22 @@ std-only, offline; namespace `riftfall::sgm::{climate,vector_regions,exporters,w
 | Волна | Модули | Тесты (WSL g++ 14.2, cases/assertions) |
 |---|---|---|
 | W28 shared climate | `climate/{common,ice,albedo,insolation,moisture,ebalance,solver,sampling,classify,terrain_flow,wind,ocean}.hpp` | `test_climate_ice_albedo_insolation` 21/3364, `test_climate_moisture_ebalance` 15/1755, `test_climate_solver_sampling` 7/1003, `test_climate_classify` 18/48, `test_climate_wind` 6/62, `test_climate_ocean` 7/199 |
-| W28 (второй проход: mesh/regions/point/weather/surface/orbit) | `climate/{surface,mesh,regions,point,weather,orbit,insolation_orbit}.hpp` | `test_climate_surface` 26/163, `test_climate_mesh` 11/43, `test_climate_regions` 17/342, `test_climate_point` 7/57, `test_climate_weather` 18/134, `test_climate_insolation_orbit` 11/320, `test_climate_headers_tu` 1/6 |
+| W28 (второй проход: mesh/regions/point/weather/surface/orbit) | `climate/{surface,mesh,regions,point,weather,orbit,insolation_orbit}.hpp` | `test_climate_surface` 26/163, `test_climate_mesh` 11/31835, `test_climate_regions` 17/342, `test_climate_point` 7/57, `test_climate_weather` 18/134, `test_climate_insolation_orbit` 11/320, `test_climate_headers_tu` 1/6 |
 | W29 vector_regions | `vector_regions/{domain_graph,policy,spherical_ops,dissolve,coverage,mesh_adapter,hydro,relief_builder,transport,domain_aggregation,domain_energy,domain_wind,domain_ocean,domain_moisture,domain_transport,domain_climate,vector_export}.hpp`, `climate/polygons.hpp` | `test_vector_domain_graph_geometry` 12/366, `test_vector_relief_aggregation` 18/1220, `test_vector_transport_energy` 22/1040, `test_vector_wind_transport` 9/113, `test_vector_ocean_transport` 18/386, `test_vector_transport_moisture` 16/116, `test_vector_climate_export` 24/143 |
-| W30 export | `export/{sha256,vector_regions_schema,vector_cli,state_export,field_export,overlays,vector_writers}.hpp` | `test_export_vector_cli` 11/159, `test_export_state_field` 13/237, `test_export_vector_writers` 8/57 |
+| W30 export | `export/{sha256,vector_regions_schema,vector_cli,state_export,field_export,overlays,vector_writers}.hpp` | `test_export_vector_cli` 11/159, `test_export_state_field` 21/457, `test_export_vector_writers` 8/57 |
 | W31 world-sim | `worldsim/{json_lite,map_import,plan_export}.hpp` | `test_worldsim_map_import_plan_export` 12/83 |
 | W32 e2e | `vector_regions/vector_pipeline.hpp` (`runPipelineVector`) | `test_vector_pipeline` 5/117 |
 
 ### 7.2 Решения/упрощения [G]
 
 1. `climate/mesh.py` (icosahedral mesh, 2054 строки) портирован в `climate/mesh.hpp`
-   (W28m): `Cell`/`Edge`/`Mesh`, `buildMesh` (40962 cells / 122880 edges; golden первой
-   ячейки `center_lon=-180`, `area_m2=12344404362.02668` совпадает с Python), `validate()`,
-   `cellIndex`/`nearestCenterIndex`, `pointInRingXyz`, JSON `saveMesh/loadMesh/
-   saveFields/loadFields`, `Mesh::toCellGraph()` для `vector_regions/mesh_adapter.hpp`.
-   Legacy grid/mesh writers — вне объёма.
+   (W28m/W28m2): `Cell`/`Edge`/`Mesh`, `buildMesh` (40962 cells / 122880 edges; golden первой
+   ячейки `center_lon=-180`, `area_m2=12344404362.02668` совпадает с Python), red-green
+   adaptive refinement (`refine_scores`/`refine_field`), antimeridian/polar clipping, `validate()`,
+   `cellIndex`/`nearestCenterIndex`, `pointInRingXyz`, `toDict`/`fromDict`, JSON
+   `saveMesh/loadMesh/saveFields/loadFields`, `Mesh::toCellGraph()` для
+   `vector_regions/mesh_adapter.hpp`; 11/31835 assertions (Python goldens). Legacy grid/mesh
+   writers — вне объёма.
 2. `climate/weather.py` портирован в `climate/weather.hpp` (W28w; усилен W28w2): `WeatherModel`
    (`from_stages`/`sample`/`sample_mesh`), `build_weather_model[_mesh]`, `weather_fields_mesh`,
    `classify_monsoon[_cells]`, `mesh_cache_grid`/`mesh_artifacts_grid`,

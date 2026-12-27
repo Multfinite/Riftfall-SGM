@@ -287,7 +287,7 @@ header-only C++20, std-only, offline; namespace `riftfall::sgm::{climate,vector_
 | `test_climate_wind` | 6 | 62 |
 | `test_climate_ocean` | 7 | 199 |
 | `test_climate_surface` | 26 | 163 |
-| `test_climate_mesh` | 11 | 43 |
+| `test_climate_mesh` | 11 | 31835 |
 | `test_climate_regions` | 17 | 342 |
 | `test_climate_point` | 7 | 57 |
 | `test_climate_weather` | 18 | 134 |
@@ -301,7 +301,7 @@ header-only C++20, std-only, offline; namespace `riftfall::sgm::{climate,vector_
 | `test_vector_transport_moisture` | 16 | 116 |
 | `test_vector_climate_export` | 24 | 143 |
 | `test_export_vector_cli` | 11 | 159 |
-| `test_export_state_field` | 13 | 237 |
+| `test_export_state_field` | 21 | 457 |
 | `test_export_vector_writers` | 8 | 57 |
 | `test_worldsim_map_import_plan_export` | 12 | 83 |
 | `test_vector_pipeline` | 5 | 117 |
