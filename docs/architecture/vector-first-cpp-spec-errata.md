@@ -1470,3 +1470,56 @@ std-only, offline; namespace `riftfall::sgm::{climate,vector_regions,exporters,w
   noise_stack_compiler 24/594, noise_stack_fixtures 19/939, noise_validator 22/603,
   plate_voronoi 52/45595, river_stream_power 35/1161, runtime 47/10329, sgm_noise_core
   17/272, streamlines 10/3358, thermal 33/3391, tin_flow 42/4203, yaml 48/1569.
+
+### 7.5 W33 — картографический слой planetgen (`gen/`) и C++-генератор
+
+Волна W33 добавила `include/riftfall/sgm/gen/` (24 заголовка: `rng`, `params`,
+`torus`, `vector`, `landforms_schema/core/forms` + umbrella `landforms`,
+`geojson`, `palette`, `bands`, `isobands`, `hydro`, `plates`, `svgout`, `spin`,
+`hillshade`, `velocity`, `capvector`, `maps`, `field`, `report`, `artifacts`,
+`generate`), 14 offline-сьютов `test_gen_*` и CLI `tools/gen_main.cpp` (цель
+`riftfall_sgm_gen`, offline-блок CMake).
+
+| Сьют | cases/assertions |
+|---|---|
+| `test_gen_torus_vector` | 17/142 |
+| `test_gen_params_rng` | 12/43 |
+| `test_gen_landforms` | 8/268 |
+| `test_gen_geojson_relief` | 8/173 |
+| `test_gen_hydro` | 13/1090 |
+| `test_gen_plates_svg` | 9/3654 |
+| `test_gen_hillshade` | 10/181 |
+| `test_gen_velocity` | 6/128 |
+| `test_gen_capvector` | 8/36 |
+| `test_gen_maps` | 10/49 |
+| `test_gen_field` | 10/669 |
+| `test_gen_report` | 13/104 |
+| `test_gen_artifacts` | 3/75 |
+| `test_gen_generate` | 3/576 |
+
+[G]-упрощения W33:
+
+- PNG-стадии (`write_png`/`plate_png`/hillshade PNG/pole caps PNG/`write_cap_relief`/
+  preview) не портированы — владелец: только SVG/GeoJSON/JSON; PNG-блоки отчёта
+  (`hillshade`/`poleHillshade`/`poleCoast`) отсутствуют, векторные
+  (`hillshadeVector`, `poleRelief.vectors`) есть.
+- `progress`/`checkpoint`/`cache_store.pkl` — no-op; отчёт детерминирован (без
+  wall-clock `seconds`).
+- `phenomenon_plugins` (python-импорт) отключены (`phenomenonPlugins=[]`,
+  `phenomenonResults=[]`).
+- `field_export` недоступные поля пишет в `fieldsSkipped`/`fieldsSkippedReasons`
+  (не фабрикует нули); доступные векторные поля — 28 при `annual`, с sha256.
+- `geojson.hpp`: Python-совместимое округление (`py_round_dec`) и shortest
+  round-trip числа (`std::to_chars`); plates/plate-poles/relief/coast/water
+  совпадают с Python golden байт-в-байт, hillshade-вектор — 3 байта (tie ulp).
+- `climatePipeline.diagnostics` упрощена (`engine`/`projection`/`nDomains`/
+  `nEdges`); `inputsDigest` — по C++ `canonical_json` (может отличаться от Python
+  побайтово, но стабилен в C++).
+- MSVC-фиксы: `near` → `nearby`/`landNear`, `Polygon` disambiguation, `0u - rot`
+  (C4146), нормализация Windows-путей в тесте.
+
+Верификация: WSL g++ 14.2 — **57/57 PASS** (включая 14 W33); MSVC 2022 offline
+CMake/NMake — сборка всех целей (в т.ч. `riftfall_sgm_gen.exe`) и `ctest`
+**57/57 Passed**. E2E: `riftfall_sgm_gen --grid 144 72 --plates 12 --export-fields
+annual` — 21.7 с, полный набор SVG/GeoJSON/JSON-артефактов, детерминизм проверен
+тестом `test_gen_generate`.

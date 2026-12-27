@@ -386,3 +386,93 @@ header-only C++20, std-only, offline; namespace `riftfall::sgm::{climate,vector_
       runtime-контрактами), `climate/weather.py` cache-pkl (заменён JsonValue).
     - real vector sea-ice wiring (deferred), T14 streamlines, `cache_store.py` (pkl, SKIP),
       просмотрщики/PNG/веб.
+
+## 17. Статус W33: картографический слой planetgen (`gen/`) и C++-генератор
+
+Волна W33 закрывает перенос самого генератора V4c (эталон
+`repos/Riftfall-SGM-clone/tools/planet-gen/planetgen`, ревизия 2026-12-25) в
+header-only C++20, std-only, offline; namespace `riftfall::sgm::gen`, каталог
+`include/riftfall/sgm/gen/`. Растр (PNG) не портировался по решению владельца:
+генератор пишет SVG/GeoJSON/JSON. Прежняя запись в §16.3 п.13 про
+`planetgen/cli.py` («заменён runtime-контрактами») снята: `generate()` портирован
+(`W33run`).
+
+### 17.1 Модули `include/riftfall/sgm/gen/`
+
+| Группа | Файлы |
+|---|---|
+| Базис | `rng.hpp`, `params.hpp`, `torus.hpp`, `vector.hpp` |
+| Плиты/рельеф | `plates.hpp`, `landforms.hpp`, `landforms_schema.hpp`, `landforms_core.hpp`, `landforms_forms.hpp`, `hydro.hpp`, `isobands.hpp`, `bands.hpp` |
+| Пайплайн/поле | `field.hpp`, `artifacts.hpp`, `generate.hpp` |
+| Карты/экспорт | `svgout.hpp`, `geojson.hpp`, `palette.hpp`, `hillshade.hpp`, `capvector.hpp`, `velocity.hpp`, `spin.hpp`, `maps.hpp` |
+| Отчёт | `report.hpp` |
+
+Исполняемый файл: `tools/gen_main.cpp` → цель CMake `riftfall_sgm_gen`
+(offline-блок `RIFTFALL_BUILD_NOISE_OFFLINE`). CLI:
+`--seed --out --grid NX NY --rng --export-fields --field-format --plates
+--land-fraction --band-step --set NAME=VALUE --dump-params`.
+
+### 17.2 Offline-сьюты W33 (WSL g++ 14.2)
+
+| Сьют | cases | assertions |
+|---|---|---|
+| `test_gen_torus_vector` | 17 | 142 |
+| `test_gen_params_rng` | 12 | 43 |
+| `test_gen_landforms` | 8 | 268 |
+| `test_gen_geojson_relief` | 8 | 173 |
+| `test_gen_hydro` | 13 | 1090 |
+| `test_gen_plates_svg` | 9 | 3654 |
+| `test_gen_hillshade` | 10 | 181 |
+| `test_gen_velocity` | 6 | 128 |
+| `test_gen_capvector` | 8 | 36 |
+| `test_gen_maps` | 10 | 49 |
+| `test_gen_field` | 10 | 669 |
+| `test_gen_report` | 13 | 104 |
+| `test_gen_artifacts` | 3 | 75 |
+| `test_gen_generate` | 3 | 576 |
+
+### 17.3 Решения и упрощения [G] (W33)
+
+1. **PNG/растр** (`write_png`, `plate_png`, hillshade PNG, pole caps PNG,
+   `write_cap_relief`, preview) — не портированы (решение владельца: только
+   SVG/GeoJSON/JSON). PNG-блоки отчёта (`hillshade`/`poleHillshade`/`poleCoast`)
+   отсутствуют; `hillshadeVector`, `poleRelief.vectors` (GeoJSON-векторы) есть.
+2. **`progress`/`checkpoint`/`cache_store.pkl`** — no-op; `report.json` без
+   wall-clock `seconds`, детерминизм байт-в-байт между прогонами.
+3. **`phenomenon_plugins`** (python-импорт) — отключены:
+   `provenance.phenomenonPlugins=[]`, `phenomenonResults=[]`,
+   `report.phenomenonPlugins=[]`.
+4. **`field_export`**: поля, недоступные в vector-контексте (декомпозиция осадков,
+   `moisture.rh/qsat/wsat/es`, `wind.psi/geopotential/tAnomaly`,`currents.psi/zetaTau`,
+   часть ice/surface), честно попадают в `fieldsSkipped`/`fieldsSkippedReasons`
+   (`unavailable in current context`), а не фабрикуются нулями. Векторные поля
+   (28 при `annual`) пишутся в `maps/fields/*.json` с sha256.
+5. **`geojson.hpp`**: числа форматируются как Python (`py_round_dec` —
+   `snprintf`+`strtod`, `_json_number` — `std::to_chars` shortest round-trip);
+   plates/plate-poles/relief/coast/water GeoJSON совпадают с Python golden
+   байт-в-байт; hillshade-вектор отличается на 3 байта в одном tie-значении
+   координат (ulp-libm).
+6. **`climatePipeline`**: диагностика упрощена (`engine`, `projection`,
+   `nDomains`, `nEdges`); структура Python `diagnostics` не дублируется [G].
+7. **`inputsDigest`** считается по C++ `canonical_json` (int/float в `JsonValue`
+   не различаются) — стабилен в C++, может побайтово отличаться от Python.
+8. **MSVC-совместимость** (lead-регрессия): идентификаторы `near`/`nearby`
+   переименованы (legacy-ключевое слово MSVC), `Polygon` квалифицирован /
+   алиасирован (конфликт с `wingdi.h`), `-rot` заменён на `0u - rot` (C4146),
+   `normalizeOutDir` в тесте учитывает JSON-экранированные Windows-пути.
+
+### 17.4 Верификация
+
+- WSL Debian g++ 14.2.0: все **57/57** offline-сьютов PASS (18 старых + 25 W28–W32
+  + 14 W33).
+- MSVC 2022 14.42.34433, offline CMake/NMake (`Q:/Temp/riftfall-build-offline`):
+  сборка всех целей, включая `riftfall_sgm_gen.exe`, успешна; `ctest` — **57/57
+  Passed**.
+- E2E прогон `riftfall_sgm_gen --seed 0x5eed --out ... --grid 144 72 --plates 12
+  --land-fraction 0.3 --band-step 1000 --export-fields annual`: 21.7 с, записаны
+  `maps/*.svg` (tectonics/relief/water), `maps/*.geojson` (plates, plate-poles,
+  relief, coast, water, relief-hillshade, pole-*, velocity-arrows, currents-lines,
+  climate/*), `maps/spin.json`, `velocity-field.json`, `wind-field.json`,
+  `overlays.json`, `layers.json`, `graticule/*`, `state.t000000.json`,
+  `state.latest.json`, `budget-report.json`, `maps/fields/*.json` (28 полей),
+  `run-manifest.json`, `report.json`.
