@@ -262,4 +262,13 @@ if(RIFTFALL_BUILD_NOISE_OFFLINE)
 
         add_test(NAME ${_suite_target} COMMAND ${_suite_target})
     endforeach()
+
+    # C++ planet generator CLI (vector-first: SVG/GeoJSON/JSON, no raster).
+    add_executable(riftfall_sgm_gen tools/gen_main.cpp)
+    target_link_libraries(riftfall_sgm_gen PRIVATE riftfall_sgm_offline_headers)
+    if(MSVC)
+        target_compile_options(riftfall_sgm_gen PRIVATE /W4)
+    else()
+        target_compile_options(riftfall_sgm_gen PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    endif()
 endif()
