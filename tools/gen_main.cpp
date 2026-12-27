@@ -4,6 +4,7 @@
 
 #include "riftfall/sgm/gen/generate.hpp"
 #include "riftfall/sgm/gen/maps.hpp"
+#include "riftfall/sgm/gen/preset.hpp"
 #include "riftfall/sgm/worldsim/json_lite.hpp"
 
 #include <cstdlib>
@@ -21,7 +22,9 @@ void printHelp() {
         << "  riftfall_sgm_gen --seed 0x5eed --out <dir> [--grid NX NY] [--rng pcg32]\n"
         << "                   [--export-fields annual|all|full|none] [--field-format json]\n"
         << "                   [--plates N] [--land-fraction F] [--band-step M]\n"
-        << "                   [--set NAME=VALUE]... [--dump-params]\n";
+        << "                   [--preset FILE.json] [--set NAME=VALUE]... [--dump-params]\n"
+        << "  --preset загружает тестовый пресет (schema planet.preset/1);\n"
+        << "  последующие флаги CLI переопределяют значения пресета.\n";
 }
 
 [[noreturn]] void fail(const std::string& msg) {
@@ -38,6 +41,25 @@ int main(int argc, char** argv) {
     gen::PlanetParams params;
     std::string out_dir = "out";
     bool dump_params = false;
+
+    // Pre-scan: --preset is applied first so explicit CLI flags always override it.
+    std::string preset_path;
+    for (int i = 1; i < argc; ++i) {
+        const std::string a = argv[i];
+        if (a == "--preset") {
+            if (i + 1 >= argc) fail("missing value for --preset");
+            preset_path = argv[++i];
+        }
+    }
+    if (!preset_path.empty()) {
+        try {
+            const auto lp = gen::load_preset(preset_path);
+            opt = lp.options;
+            params = lp.params;
+        } catch (const std::exception& e) {
+            fail(std::string("--preset: ") + e.what());
+        }
+    }
 
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
@@ -76,6 +98,8 @@ int main(int argc, char** argv) {
             params.band_step_m = std::stod(next("--band-step"));
         } else if (arg == "--dump-params") {
             dump_params = true;
+        } else if (arg == "--preset") {
+            (void)next("--preset"); // already applied in pre-scan
         } else if (arg == "--set") {
             const std::string kv = next("--set");
             const std::size_t eq = kv.find('=');

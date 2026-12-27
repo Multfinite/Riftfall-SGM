@@ -1,0 +1,114 @@
+{
+  "areaFraction": 1.000003,
+  "budget": {
+    "schema": "planet.budget-report/1",
+    "status": "ok"
+  },
+  "climatePolygons": [
+    {
+      "bytes": 268809,
+      "engine": "vector",
+      "features": 2,
+      "variable": "temperature"
+    },
+    {
+      "bytes": 139614,
+      "engine": "vector",
+      "features": 1,
+      "variable": "precipitation"
+    }
+  ],
+  "climateVector": {
+    "nDomains": 5,
+    "nEdges": 10,
+    "pipeline": "vector-climate-pipeline",
+    "projection": "nearest-domain-centroid-to-grid",
+    "version": "v4b-3a"
+  },
+  "fieldsCount": 28,
+  "fieldsDigest": "sha256:3c140386f45b11cc991cc517b8f203ee257213230b79373e224e74115c1edeba",
+  "hillshadeVector": {
+    "bytes": 154155,
+    "levels": 12
+  },
+  "inputsDigest": "sha256:95ccc6410415a4270fc186188e50806221cda92f847fb568709881e07388d476",
+  "landFraction": 0.3518,
+  "overlays": {
+    "layers": 9
+  },
+  "plateAreaSpread": {
+    "achievedRatio": 2911.821,
+    "requested": [
+      0.02,
+      50
+    ]
+  },
+  "plateCount": 113,
+  "plateGeometry": "traced",
+  "platePoints": {
+    "max": 60,
+    "min": 9,
+    "requested": [
+      5,
+      60
+    ]
+  },
+  "relief": {
+    "bandGeometry": "isobands",
+    "bands": 20,
+    "fieldMaxM": 4165.3,
+    "fieldMinM": -6307.2,
+    "polygons": 558
+  },
+  "rng": "pcg32",
+  "schema": "planet.baseline/1",
+  "seed": "0x5eed",
+  "state": {
+    "schema": "planet.state/1",
+    "t": 0
+  },
+  "testParams": {
+    "bandStepM": 1000,
+    "grid": [
+      240,
+      120
+    ],
+    "landFraction": 0.35,
+    "plateAreaSpread": {
+      "max": 50,
+      "min": 0.02
+    },
+    "platePoints": {
+      "max": 60,
+      "min": 5
+    },
+    "plates": {
+      "max": 140,
+      "min": 96,
+      "northPoleCap": false,
+      "southPoleCap": false
+    },
+    "platesShape": {
+      "grid": [
+        720,
+        360
+      ],
+      "radiusDeg": [
+        2,
+        26
+      ],
+      "radiusWeight": 4
+    }
+  },
+  "tracedPlates": 113,
+  "velocityField": {
+    "maxSpeedMS": 694.968,
+    "points": 2664
+  },
+  "water": {
+    "lakes": 78,
+    "lakesTotal": 815,
+    "largestLakeCells": 397,
+    "rivers": 216
+  }
+}

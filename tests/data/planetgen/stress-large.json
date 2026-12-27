@@ -1,0 +1,26 @@
+{
+  "schema": "planet.preset/1",
+  "name": "stress-large",
+  "description": "Large stress preset for tracking generator drift: grid 240x120 (2.78x cells vs 144x72), 96..140 plates (more plates), wide plate size spread (radius 2..26 deg, weight 4, requested area spread 0.02..50), land_fraction 0.35, band_step 1000 m. Runtime ~7.5 min (CLI MSVC Release).",
+  "seed": "0x5eed",
+  "width": 360.0,
+  "height": 180.0,
+  "rng": "pcg32",
+  "exportFields": "annual",
+  "fieldFormat": "json",
+  "exportOnReady": false,
+  "params": {
+    "grid": "240 120",
+    "plates_min": 96,
+    "plates_max": 140,
+    "plate_points_min": 5,
+    "plate_points_max": 60,
+    "plate_area_spread_min": 0.02,
+    "plate_area_spread_max": 50.0,
+    "plate_radius_min_deg": 2.0,
+    "plate_radius_max_deg": 26.0,
+    "plate_radius_weight": 4.0,
+    "land_fraction": 0.35,
+    "band_step_m": 1000.0
+  }
+}

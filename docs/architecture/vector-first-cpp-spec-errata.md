@@ -1477,8 +1477,8 @@ std-only, offline; namespace `riftfall::sgm::{climate,vector_regions,exporters,w
 `torus`, `vector`, `landforms_schema/core/forms` + umbrella `landforms`,
 `geojson`, `palette`, `bands`, `isobands`, `hydro`, `plates`, `svgout`, `spin`,
 `hillshade`, `velocity`, `capvector`, `maps`, `field`, `report`, `artifacts`,
-`generate`), 14 offline-сьютов `test_gen_*` и CLI `tools/gen_main.cpp` (цель
-`riftfall_sgm_gen`, offline-блок CMake).
+`preset`, `generate`), 15 offline-сьютов `test_gen_*` и CLI `tools/gen_main.cpp`
+(цель `riftfall_sgm_gen`, offline-блок CMake; `--preset FILE.json`).
 
 | Сьют | cases/assertions |
 |---|---|
@@ -1496,6 +1496,7 @@ std-only, offline; namespace `riftfall::sgm::{climate,vector_regions,exporters,w
 | `test_gen_report` | 13/104 |
 | `test_gen_artifacts` | 3/75 |
 | `test_gen_generate` | 3/576 |
+| `test_gen_preset` | 4/51 |
 
 [G]-упрощения W33:
 
@@ -1518,8 +1519,19 @@ std-only, offline; namespace `riftfall::sgm::{climate,vector_regions,exporters,w
 - MSVC-фиксы: `near` → `nearby`/`landNear`, `Polygon` disambiguation, `0u - rot`
   (C4146), нормализация Windows-путей в тесте.
 
-Верификация: WSL g++ 14.2 — **57/57 PASS** (включая 14 W33); MSVC 2022 offline
+Пресет для отслеживания дрейфа: `tests/data/planetgen/stress-large.json`
+(schema `planet.preset/1`: grid 240×120, plates 96..140, radius 2..26 deg,
+radius_weight 4, requested spread 0.02..50, land 0.35, band 1000 m) +
+`tests/data/planetgen/stress-large.baseline.json` (метрики первого прогона);
+CLI-флаг `--preset` (`gen/preset.hpp`, `test_gen_preset` 4/51) и
+`tools/compare_gen_report.py <out_dir> [--update]`. Baseline: plates=113,
+spread=2911.821, land=0.3518, relief 20/558, water 78/216, hill 12/154155 B,
+climate 5 domains/10 edges, fields=28. Прогон 240×120 — 448.5 с (MSVC Release);
+360×180 остановлен после >20 мин (сверхлинейное масштабирование flood-fill в
+`runPipelineVector` на сеточном `field_nested` — кандидат на оптимизацию).
+
+Верификация: WSL g++ 14.2 — **58/58 PASS** (включая 15 W33); MSVC 2022 offline
 CMake/NMake — сборка всех целей (в т.ч. `riftfall_sgm_gen.exe`) и `ctest`
-**57/57 Passed**. E2E: `riftfall_sgm_gen --grid 144 72 --plates 12 --export-fields
+**58/58 Passed**. E2E: `riftfall_sgm_gen --grid 144 72 --plates 12 --export-fields
 annual` — 21.7 с, полный набор SVG/GeoJSON/JSON-артефактов, детерминизм проверен
 тестом `test_gen_generate`.

@@ -403,7 +403,7 @@ header-only C++20, std-only, offline; namespace `riftfall::sgm::gen`, катал
 |---|---|
 | Базис | `rng.hpp`, `params.hpp`, `torus.hpp`, `vector.hpp` |
 | Плиты/рельеф | `plates.hpp`, `landforms.hpp`, `landforms_schema.hpp`, `landforms_core.hpp`, `landforms_forms.hpp`, `hydro.hpp`, `isobands.hpp`, `bands.hpp` |
-| Пайплайн/поле | `field.hpp`, `artifacts.hpp`, `generate.hpp` |
+| Пайплайн/поле | `field.hpp`, `artifacts.hpp`, `generate.hpp`, `preset.hpp` |
 | Карты/экспорт | `svgout.hpp`, `geojson.hpp`, `palette.hpp`, `hillshade.hpp`, `capvector.hpp`, `velocity.hpp`, `spin.hpp`, `maps.hpp` |
 | Отчёт | `report.hpp` |
 
@@ -430,6 +430,7 @@ header-only C++20, std-only, offline; namespace `riftfall::sgm::gen`, катал
 | `test_gen_report` | 13 | 104 |
 | `test_gen_artifacts` | 3 | 75 |
 | `test_gen_generate` | 3 | 576 |
+| `test_gen_preset` | 4 | 51 |
 
 ### 17.3 Решения и упрощения [G] (W33)
 
@@ -463,10 +464,10 @@ header-only C++20, std-only, offline; namespace `riftfall::sgm::gen`, катал
 
 ### 17.4 Верификация
 
-- WSL Debian g++ 14.2.0: все **57/57** offline-сьютов PASS (18 старых + 25 W28–W32
-  + 14 W33).
+- WSL Debian g++ 14.2.0: все **58/58** offline-сьютов PASS (18 старых + 25 W28–W32
+  + 15 W33).
 - MSVC 2022 14.42.34433, offline CMake/NMake (`Q:/Temp/riftfall-build-offline`):
-  сборка всех целей, включая `riftfall_sgm_gen.exe`, успешна; `ctest` — **57/57
+  сборка всех целей, включая `riftfall_sgm_gen.exe`, успешна; `ctest` — **58/58
   Passed**.
 - E2E прогон `riftfall_sgm_gen --seed 0x5eed --out ... --grid 144 72 --plates 12
   --land-fraction 0.3 --band-step 1000 --export-fields annual`: 21.7 с, записаны
@@ -476,3 +477,43 @@ header-only C++20, std-only, offline; namespace `riftfall::sgm::gen`, катал
   `overlays.json`, `layers.json`, `graticule/*`, `state.t000000.json`,
   `state.latest.json`, `budget-report.json`, `maps/fields/*.json` (28 полей),
   `run-manifest.json`, `report.json`.
+
+### 17.5 Тестовый пресет `stress-large` и baseline
+
+Для отслеживания изменений генератора сохранён тестовый пресет:
+
+- `tests/data/planetgen/stress-large.json` (schema `planet.preset/1`):
+  grid `240×120`, `plates_min=96`, `plates_max=140`, `plate_points 5..60`,
+  `plate_area_spread 0.02..50` (requested), фактический разброс через
+  `plate_radius_min_deg=2`, `plate_radius_max_deg=26`, `plate_radius_weight=4`,
+  `land_fraction=0.35`, `band_step_m=1000`, seed `0x5eed`, `exportFields=annual`.
+- `tests/data/planetgen/stress-large.baseline.json` — снимок метрик первого
+  прогона (schema `planet.baseline/1`): `plateCount=113`,
+  `plateAreaSpread.achievedRatio=2911.821`, `landFraction=0.3518`,
+  `relief` 20 bands / 558 polygons, `water` 78 lakes / 216 rivers,
+  `hillshadeVector` 12 levels / 154155 bytes, `climateVector` 5 domains /
+  10 edges, `fieldsCount=28`, `fieldsDigest`, `inputsDigest`, `testParams`.
+- `include/riftfall/sgm/gen/preset.hpp` + `tests/test_gen_preset.cpp`:
+  загрузчик пресетов (`load_preset`/`parse_preset`/`apply_preset_document`,
+  конвертация scalar → `set_field`); CLI `riftfall_sgm_gen --preset FILE.json`
+  (последующие флаги CLI переопределяют пресет).
+- `tools/compare_gen_report.py <out_dir> [--update]`: извлекает метрики из
+  `report.json`/`run-manifest.json`, сравнивает с baseline (exit 1 при
+  расхождениях) или обновляет baseline (`--update`).
+
+Запуск и проверка:
+
+```powershell
+& Q:\Temp\riftfall-build-offline\riftfall_sgm_gen.exe `
+  --preset tests\data\planetgen\stress-large.json `
+  --out Q:\Temp\gen_stress_large
+python tools\compare_gen_report.py Q:\Temp\gen_stress_large
+```
+
+Фактический прогон `stress-large` (240×120, 113 плит, spread 2911.8×):
+**448.5 с** (MSVC Release), результат — `Q:\Temp\Multfinite\opencode\gen_stress_large`
+(все SVG/GeoJSON/JSON + 28 field-документов, 20 честно skipped). Замечание по
+производительности: `runPipelineVector` на сеточном `field_nested` масштабируется
+сверхлинейно по числу ячеек — 144×72 ~20 с, 240×120 ~7.5 мин; прогон 360×180 был
+остановлен после >20 мин без результата (кандидат на оптимизацию flood-fill /
+relief graph в vector-пайплайне).
