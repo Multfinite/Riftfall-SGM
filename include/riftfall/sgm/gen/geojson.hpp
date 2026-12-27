@@ -7,10 +7,12 @@
 
 #include "riftfall/sgm/worldsim/json_lite.hpp"
 
+#include <charconv>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <iomanip>
 #include <ios>
@@ -72,15 +74,27 @@ inline std::string _json_number(double d) {
         oss << static_cast<unsigned long long>(intpart) << ".0";
         return oss.str();
     }
-    // non-integral: use shortest repr similar to Python
+    // non-integral: shortest round-trip repr like Python repr(float)
     char buf[64];
-    std::snprintf(buf, sizeof(buf), "%.16g", d);
-    std::string s(buf);
-    // ensure it looks like a JSON number (has digit)
+    const auto res = std::to_chars(buf, buf + sizeof(buf), d);
+    std::string s(buf, res.ptr);
+    // ensure it looks like a JSON float (has . or exponent)
     if (s.find('.') == std::string::npos && s.find('e') == std::string::npos && s.find('E') == std::string::npos) {
         s += ".0";
     }
     return s;
+}
+
+inline double py_round_dec(double v, int ndigits) {
+    if (!std::isfinite(v)) return v;
+    if (ndigits < 0) ndigits = 0;
+    if (ndigits > 15) ndigits = 15;
+    char buf[64];
+    std::snprintf(buf, sizeof(buf), "%.*f", ndigits, v);
+    char* end = nullptr;
+    double out = std::strtod(buf, &end);
+    if (out == 0.0 && std::signbit(v)) return -0.0;
+    return out;
 }
 
 inline bool _is_int_key(const std::string& key) {
@@ -189,7 +203,7 @@ inline JsonValue _multi_polygon(const std::vector<std::vector<std::vector<std::p
 
 inline std::pair<double, double> _to_degrees(double x, double y) {
     // round(x - 180.0, 4), round(90.0 - y, 4)
-    auto r4 = [](double v) -> double { return std::round(v * 10000.0) / 10000.0; };
+    auto r4 = [](double v) -> double { return py_round_dec(v, 4); };
     return {r4(x - 180.0), r4(90.0 - y)};
 }
 
@@ -225,11 +239,11 @@ inline JsonValue plates_collection(const std::vector<PlateView>& plates, double 
         geom.push_back({"type", JsonValue("MultiPolygon")});
         geom.push_back({"coordinates", JsonValue(std::move(polys))});
 
-        auto r3 = [](double v) -> double { return std::round(v * 1000.0) / 1000.0; };
-        auto r2 = [](double v) -> double { return std::round(v * 100.0) / 100.0; };
-        auto r1 = [](double v) -> double { return std::round(v * 10.0) / 10.0; };
-        auto r4 = [](double v) -> double { return std::round(v * 10000.0) / 10000.0; };
-        auto r5 = [](double v) -> double { return std::round(v * 100000.0) / 100000.0; };
+        auto r3 = [](double v) -> double { return py_round_dec(v, 3); };
+        auto r2 = [](double v) -> double { return py_round_dec(v, 2); };
+        auto r1 = [](double v) -> double { return py_round_dec(v, 1); };
+        auto r4 = [](double v) -> double { return py_round_dec(v, 4); };
+        auto r5 = [](double v) -> double { return py_round_dec(v, 5); };
 
         JsonObject props;
         props.push_back({"plateId", JsonValue(plate.plate_id)});
@@ -258,8 +272,8 @@ inline JsonValue platesCollection(const std::vector<PlateView>& plates, double t
 inline JsonValue plate_poles_collection(const std::vector<PlateView>& plates) {
     JsonArray features;
     for (const auto& plate : plates) {
-        auto r3 = [](double v) -> double { return std::round(v * 1000.0) / 1000.0; };
-        auto r4 = [](double v) -> double { return std::round(v * 10000.0) / 10000.0; };
+        auto r3 = [](double v) -> double { return py_round_dec(v, 3); };
+        auto r4 = [](double v) -> double { return py_round_dec(v, 4); };
         const double pole_lat = plate.pole_lat;
         const double pole_lon = plate.pole_lon;
         const double omega = plate.omega_deg_my;
@@ -289,8 +303,8 @@ inline JsonValue plate_poles_collection(const std::vector<PlateView>& plates) {
 inline JsonValue plate_poles_collection(const JsonArray& plates) {
     JsonArray features;
     for (const auto& p : plates) {
-        auto r3 = [](double v) -> double { return std::round(v * 1000.0) / 1000.0; };
-        auto r4 = [](double v) -> double { return std::round(v * 10000.0) / 10000.0; };
+        auto r3 = [](double v) -> double { return py_round_dec(v, 3); };
+        auto r4 = [](double v) -> double { return py_round_dec(v, 4); };
         int plate_id = 0;
         std::string crust;
         double pole_lat = 0.0;
@@ -362,7 +376,7 @@ inline JsonValue relief_collection(const std::vector<BandT>& bands,
             polys.push_back(std::move(p2));
         }
         JsonValue geom = _multi_polygon(polys);
-        auto r1 = [](double v) -> double { return std::round(v * 10.0) / 10.0; };
+        auto r1 = [](double v) -> double { return py_round_dec(v, 1); };
         JsonObject props;
         props.push_back({"levelM", JsonValue(r1(static_cast<double>(b.low)))});
         props.push_back({"maxM", JsonValue(r1(static_cast<double>(b.high)))});
@@ -405,7 +419,7 @@ inline JsonValue hillshade_collection(const std::vector<BandT>& bands,
             polys.push_back(std::move(p2));
         }
         JsonValue geom = _multi_polygon(polys);
-        auto r4 = [](double v) -> double { return std::round(v * 10000.0) / 10000.0; };
+        auto r4 = [](double v) -> double { return py_round_dec(v, 4); };
         JsonObject props;
         props.push_back({"level", JsonValue(static_cast<int>(i))});
         props.push_back({"shade", JsonValue(r4(static_cast<double>(b.low)))});
@@ -461,7 +475,7 @@ inline std::vector<std::vector<std::pair<double, double>>> splitAntimeridian(
 
 inline JsonValue coast_collection(const std::vector<std::vector<std::pair<double, double>>>& chains) {
     JsonArray features;
-    auto r4 = [](double v) -> double { return std::round(v * 10000.0) / 10000.0; };
+    auto r4 = [](double v) -> double { return py_round_dec(v, 4); };
     for (const auto& line : chains) {
         if (line.size() < 2) continue;
         const auto parts = split_antimeridian(line);
@@ -497,8 +511,8 @@ inline JsonValue water_collection(
     const std::vector<std::vector<std::pair<double, double>>>& rivers_geo,
     int nx, int ny, double width, double height) {
     JsonArray features;
-    auto r4 = [](double v) -> double { return std::round(v * 10000.0) / 10000.0; };
-    auto r1 = [](double v) -> double { return std::round(v * 10.0) / 10.0; };
+    auto r4 = [](double v) -> double { return py_round_dec(v, 4); };
+    auto r1 = [](double v) -> double { return py_round_dec(v, 1); };
 
     // ocean = world rectangle minus land polygon rings as holes
     std::vector<std::vector<std::pair<double, double>>> ocean_rings;
