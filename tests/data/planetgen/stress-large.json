@@ -1,7 +1,7 @@
 {
   "schema": "planet.preset/1",
   "name": "stress-large",
-  "description": "Large stress preset for tracking generator drift: grid 240x120 (2.78x cells vs 144x72), 96..140 plates (more plates), wide plate size spread (radius 2..26 deg, weight 4, requested area spread 0.02..50), land_fraction 0.35, band_step 1000 m. Runtime ~7.5 min (CLI MSVC Release).",
+  "description": "Large stress preset for tracking generator drift: grid 240x120 (2.78x cells vs 144x72), 96..140 plates (more plates), wide plate size spread (radius 2..26 deg, weight 4, requested area spread 0.02..50), land_fraction 0.35, band_step 1000 m. Runtime ~6 min in WORKSTATION VM (MSVC Release).",
   "seed": "0x5eed",
   "width": 360.0,
   "height": 180.0,

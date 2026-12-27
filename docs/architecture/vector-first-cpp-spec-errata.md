@@ -1530,8 +1530,11 @@ climate 5 domains/10 edges, fields=28. Прогон 240×120 — 448.5 с (MSVC 
 360×180 остановлен после >20 мин (сверхлинейное масштабирование flood-fill в
 `runPipelineVector` на сеточном `field_nested` — кандидат на оптимизацию).
 
-Верификация: WSL g++ 14.2 — **58/58 PASS** (включая 15 W33); MSVC 2022 offline
-CMake/NMake — сборка всех целей (в т.ч. `riftfall_sgm_gen.exe`) и `ctest`
-**58/58 Passed**. E2E: `riftfall_sgm_gen --grid 144 72 --plates 12 --export-fields
-annual` — 21.7 с, полный набор SVG/GeoJSON/JSON-артефактов, детерминизм проверен
-тестом `test_gen_generate`.
+Верификация (WORKSTATION VM, Windows): MSVC 19.51.36257 (VS 18 BuildTools), offline
+CMake/Ninja (`E:/Sessions/service_sim_topology/work/Riftfall-SGM-clone-build-offline`) —
+сборка всех целей (в т.ч. `riftfall_sgm_gen.exe`) и `ctest` **58/58 Passed** (21.73 с).
+Прогон `stress-large` в WORKSTATION VM: 358.8 с, результат
+`E:\Sessions\service_sim_topology\work\gen_stress_large`, `compare_gen_report.py` — OK
+(метрики совпадают с baseline). E2E: `riftfall_sgm_gen --grid 144 72 --plates 12
+--export-fields annual` — 21.7 с, полный набор SVG/GeoJSON/JSON-артефактов,
+детерминизм проверен тестом `test_gen_generate`.

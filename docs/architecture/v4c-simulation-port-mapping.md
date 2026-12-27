@@ -412,7 +412,7 @@ header-only C++20, std-only, offline; namespace `riftfall::sgm::gen`, катал
 `--seed --out --grid NX NY --rng --export-fields --field-format --plates
 --land-fraction --band-step --set NAME=VALUE --dump-params`.
 
-### 17.2 Offline-сьюты W33 (WSL g++ 14.2)
+### 17.2 Offline-сьюты W33
 
 | Сьют | cases | assertions |
 |---|---|---|
@@ -464,11 +464,10 @@ header-only C++20, std-only, offline; namespace `riftfall::sgm::gen`, катал
 
 ### 17.4 Верификация
 
-- WSL Debian g++ 14.2.0: все **58/58** offline-сьютов PASS (18 старых + 25 W28–W32
-  + 15 W33).
-- MSVC 2022 14.42.34433, offline CMake/NMake (`Q:/Temp/riftfall-build-offline`):
-  сборка всех целей, включая `riftfall_sgm_gen.exe`, успешна; `ctest` — **58/58
-  Passed**.
+- WORKSTATION VM (Windows): MSVC 19.51.36257 (VS 18 BuildTools), offline CMake/Ninja
+  (`E:\Sessions\service_sim_topology\work\Riftfall-SGM-clone-build-offline`,
+  `-DRIFTFALL_BUILD_STAGE1=OFF -DRIFTFALL_BUILD_NOISE_OFFLINE=ON`): сборка всех целей,
+  включая `riftfall_sgm_gen.exe`, успешна; `ctest` — **58/58 Passed** (21.73 с).
 - E2E прогон `riftfall_sgm_gen --seed 0x5eed --out ... --grid 144 72 --plates 12
   --land-fraction 0.3 --band-step 1000 --export-fields annual`: 21.7 с, записаны
   `maps/*.svg` (tectonics/relief/water), `maps/*.geojson` (plates, plate-poles,
@@ -510,9 +509,11 @@ header-only C++20, std-only, offline; namespace `riftfall::sgm::gen`, катал
 python tools\compare_gen_report.py Q:\Temp\gen_stress_large
 ```
 
-Фактический прогон `stress-large` (240×120, 113 плит, spread 2911.8×):
-**448.5 с** (MSVC Release), результат — `Q:\Temp\Multfinite\opencode\gen_stress_large`
-(все SVG/GeoJSON/JSON + 28 field-документов, 20 честно skipped). Замечание по
+Фактический прогон `stress-large` в WORKSTATION VM (240×120, 113 плит, spread 2911.8×):
+**358.8 с** (MSVC 19.51 Release), результат —
+`E:\Sessions\service_sim_topology\work\gen_stress_large` (все SVG/GeoJSON/JSON +
+28 field-документов, 20 честно skipped); `compare_gen_report.py` — **OK** (метрики
+совпадают с baseline). Замечание по
 производительности: `runPipelineVector` на сеточном `field_nested` масштабируется
 сверхлинейно по числу ячеек — 144×72 ~20 с, 240×120 ~7.5 мин; прогон 360×180 был
 остановлен после >20 мин без результата (кандидат на оптимизацию flood-fill /
