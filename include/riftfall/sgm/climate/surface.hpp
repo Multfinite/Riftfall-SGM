@@ -42,9 +42,9 @@ inline constexpr double COAST_SCALE_KM = kCoastScaleKm;
 inline constexpr double F_C_BASE = kFCBase;
 inline constexpr double F_C_SPAN = kFCSpan;
 inline constexpr double F_C_EXP = kFCExp;
-inline constexpr int MONTH_COUNT = kMonthCount;
-inline constexpr double MONTH0_NORTH = kMonth0North;
-inline constexpr double MONTH0_SOUTH = kMonth0South;
+inline constexpr int SURFACE_MONTH_COUNT = kMonthCount;
+inline constexpr double SURFACE_MONTH0_NORTH = kMonth0North;
+inline constexpr double SURFACE_MONTH0_SOUTH = kMonth0South;
 
 // ── result structs ──────────────────────────────────────────────────────────
 struct SurfaceCorrectionsResult {
