@@ -4,6 +4,7 @@
 // std-only, header-only, inline. Deterministic; no fabrication of unavailable data.
 
 #include "riftfall/sgm/worldsim/json_lite.hpp"
+#include "riftfall/sgm/climate/classify.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -11,6 +12,7 @@
 #include <filesystem>
 #include <fstream>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -317,7 +319,10 @@ inline worldsim::JsonValue buildT0State(const StateExportInput& in) {
             double v = (pAnn[k] - eAnn[k]) / 2000.0 + 0.25;
             if (v < 0.0) v = 0.0;
             if (v > 1.0) v = 1.0;
-            soil[k] = static_cast<double>(static_cast<float>(v * 0.2));
+            // Parity with state_export.py (NEP 50): np.clip(...).astype(np.float32) * 0.2
+            // multiplies in float32, then _f32_grid casts (again) to float32.
+            soil[k] = static_cast<double>(
+                static_cast<float>(v) * static_cast<float>(0.2));
         }
     }
 
@@ -426,7 +431,14 @@ inline worldsim::JsonValue buildT0State(const StateExportInput& in) {
         o.push_back({"units", worldsim::JsonValue("code")});
         o.push_back({"source", worldsim::JsonValue("generated")});
         o.push_back({"data", !koppen.empty() ? detail::intGridData(koppen, ny, nx) : worldsim::JsonValue(worldsim::JsonArray{})});
-        o.push_back({"legend", worldsim::JsonValue(worldsim::JsonObject{})});
+        worldsim::JsonObject legend;
+        if (!koppen.empty()) {
+            std::set<int> codes(koppen.begin(), koppen.end());
+            for (int code : codes) {
+                legend.push_back({std::to_string(code), worldsim::JsonValue(::riftfall::sgm::climate::koppen_str(code))});
+            }
+        }
+        o.push_back({"legend", worldsim::JsonValue(std::move(legend))});
         o.push_back({"proxy", worldsim::JsonValue(false)});
         diagnostic.push_back({"climate.koppen", worldsim::JsonValue(std::move(o))});
     }
@@ -506,6 +518,108 @@ inline void writeT0State(const std::filesystem::path& path, const worldsim::Json
     if (!out) throw std::runtime_error("state_export: cannot open " + path.string());
     out << worldsim::dump(state, -1) << "\n";
     if (!out) throw std::runtime_error("state_export: write failed " + path.string());
+}
+
+// ── Budget report (port of planetgen/state_export.py build_budget_report) ───
+
+struct BudgetClimateInput {
+    std::optional<std::vector<double>> t_annual;
+    std::optional<std::vector<double>> precip_annual;
+    std::optional<std::vector<double>> evap_annual;
+    std::optional<std::vector<double>> albedo;
+    // diagnostics.waterBalance.balanceRatio (relative imbalance, target 0.0)
+    std::optional<double> water_balance_ratio;
+    // diagnostics.moisture.balanceRatio (legacy ratio, target 1.0)
+    std::optional<double> legacy_moisture_balance_ratio;
+    int t = 0;
+    int dt_seconds = 86400;
+};
+
+inline worldsim::JsonValue buildBudgetReport(const BudgetClimateInput& in) {
+    using worldsim::JsonArray;
+    using worldsim::JsonObject;
+    using worldsim::JsonValue;
+    JsonArray checks;
+
+    auto finiteCheck = [&](const char* name, const std::optional<std::vector<double>>& arr) {
+        std::size_t total = 0;
+        std::size_t good = 0;
+        if (arr.has_value()) {
+            total = arr->size();
+            for (double x : *arr) if (std::isfinite(x)) ++good;
+        }
+        const bool ok = (good == total);
+        JsonObject c;
+        c.push_back({"id", JsonValue(std::string("numeric.finite.") + name)});
+        c.push_back({"status", JsonValue(ok ? "ok" : "fail")});
+        c.push_back({"value", JsonValue(static_cast<double>(good))});
+        c.push_back({"limit", JsonValue(static_cast<double>(total))});
+        checks.push_back(JsonValue(std::move(c)));
+    };
+
+    auto firstPresent = [](const std::optional<std::vector<double>>& a) -> const std::optional<std::vector<double>>& {
+        if (a.has_value() && !a->empty()) return a;
+        static const std::optional<std::vector<double>> empty;
+        return empty;
+    };
+    finiteCheck("t_annual", firstPresent(in.t_annual));
+    finiteCheck("precip", firstPresent(in.precip_annual));
+    finiteCheck("evap", firstPresent(in.evap_annual));
+
+    if (in.albedo.has_value() && !in.albedo->empty()) {
+        const auto& a = *in.albedo;
+        bool ok = true;
+        double mn = a[0];
+        double mx = a[0];
+        for (double x : a) {
+            if (!(x >= 0.0 && x <= 1.0)) ok = false;
+            if (x < mn) mn = x;
+            if (x > mx) mx = x;
+        }
+        JsonObject c;
+        c.push_back({"id", JsonValue("range.albedo")});
+        c.push_back({"status", JsonValue(ok ? "ok" : "fail")});
+        c.push_back({"min", JsonValue(mn)});
+        c.push_back({"max", JsonValue(mx)});
+        checks.push_back(JsonValue(std::move(c)));
+    }
+
+    std::optional<double> bal;
+    double target = 1.0;
+    if (in.water_balance_ratio.has_value()) {
+        bal = in.water_balance_ratio;
+        target = 0.0;
+    } else if (in.legacy_moisture_balance_ratio.has_value()) {
+        bal = in.legacy_moisture_balance_ratio;
+        target = 1.0;
+    }
+    if (bal.has_value()) {
+        const double b = *bal;
+        const double diff = b - target;
+        const bool ok = std::fabs(diff) <= 0.05;
+        JsonObject c;
+        c.push_back({"id", JsonValue("water.global.balance_ratio")});
+        c.push_back({"status", JsonValue(ok ? "ok" : "warn")});
+        c.push_back({"value", JsonValue(b)});
+        c.push_back({"target", JsonValue(target)});
+        c.push_back({"limitAbs", JsonValue(0.05)});
+        checks.push_back(JsonValue(std::move(c)));
+    }
+
+    std::string status = "ok";
+    for (const auto& c : checks) {
+        const std::string s = c.get("status").as_string();
+        if (s == "fail") { status = "fail"; break; }
+        if (s == "warn") status = "warn";
+    }
+
+    JsonObject root;
+    root.push_back({"schema", JsonValue("planet.budget-report/1")});
+    root.push_back({"t", JsonValue(in.t)});
+    root.push_back({"dtSeconds", JsonValue(in.dt_seconds)});
+    root.push_back({"status", JsonValue(status)});
+    root.push_back({"checks", JsonValue(std::move(checks))});
+    return JsonValue(std::move(root));
 }
 
 } // namespace riftfall::sgm::exporters

@@ -1,13 +1,67 @@
 #pragma once
 
+// climate/mesh.hpp — header-only port of
+//   tools/planet-gen/planetgen/climate/mesh.py (planet.climate-mesh/1, T02)
+//   and tests/test_climate_mesh.py -> tests/test_climate_mesh.cpp
+//
+// Header-only, std-only, deterministic. Coordinate convention matches the
+// Python reference: lon/lat in degrees, xyz unit vectors on the sphere.
+//
+// Ported surface: constants, Cell/Edge/Mesh, geometry helpers, icosahedral
+// geodesic grid, red-green adaptive refinement (refine_scores / refine_field),
+// dual centroids, antimeridian/polar polygon clipping, lookup index and
+// spherical point-in-polygon (boundary -> min cell id, nearest-center
+// fallback), toDict/fromDict (JSON schema), validate(), polygon/field helpers.
+//
+// [G] Intentional C++/std-only adaptations (no numpy/npz):
+//   [G1] Mesh persistence uses the logical JSON document (toDict/fromDict)
+//        instead of the Python .npz archive. saveMesh/loadMesh write/read that
+//        JSON; the npz `compressed` option and archive key layout do not exist.
+//   [G2] Fields in toDict/saveFields are normalized to the schema shape
+//        {"dtype": "float64"|"uint8", "values": [...]}. C++ callers may pass a
+//        plain array (implicit float64) or an explicit {dtype, values} object.
+//        loadFields returns map<string, vector<double>> (uint8 is losslessly
+//        represented as double); dtype checks are applied on read/write.
+//   [G3] Cell::polygon uses vector_regions::PolygonPiece / Ring / LonLat
+//        (std::vector<LonLat>, {lon,lat}) instead of Python nested lists, so
+//        the climate mesh plugs into vector_regions without changing
+//        mesh_adapter.hpp/domain_graph.hpp.
+//   [G4] buildMesh takes refine_scores via std::optional<std::vector<double>>
+//        and refine_field via std::function on xyz points; refine_scores and
+//        refine_field remain mutually exclusive. `seed` is stored in params.
+//   [G5] validate() returns MeshValidateReport (struct with the same fields
+//        as the Python dict, including `schema`) instead of a dict.
+//   [G6] lookupInBin returns int (-1 = no hit) instead of Optional[int].
+//   [G7] packMeshArrays(mesh, fields=nullptr) returns a JsonValue object with
+//        the same named arrays as the Python _pack_mesh_arrays (arrays as JSON
+//        lists), not npz: "meta" is an object (not a 0-d JSON string array),
+//        fields are stored under "fields/<name>" and "fields_meta" is an object.
+//   [G8] Mesh::toCellGraph() is a C++ bridge to vector_regions::DomainGraph
+//        (not present in the Python mesh.py; used by downstream vector code).
+//   [G9] polygonFromJson throws std::invalid_argument on malformed input (as
+//        Python _polygon_from_json); `_polygon_from_json(polygon, pos)` uses
+//        pos only in error messages.
+//   [G10] saveMesh/loadMesh/saveFields/loadFields write/read the logical JSON
+//        document with a max_digits10 double writer (json_lite::dump rounds to
+//        6 decimals and is not used for files); loadFields accepts plain arrays
+//        (implicit float64) or {dtype, values} entries.
+//   [G11] saveFields accepts an optional per-field `meta` JsonValue written as
+//        "fieldsMeta"; loadFields ignores it (Python npz uses fields_meta).
+//
+// Aliases: snake_case and camelCase entry points are provided side by side.
+
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <iomanip>
+#include <limits>
+#include <locale>
 #include <map>
 #include <optional>
 #include <set>
@@ -38,6 +92,8 @@ inline constexpr const char* TIE_RULE = "min-cell-id";
 inline constexpr double INDEX_BIN_DEG = 5.0;
 inline constexpr double AREA_REL_TOL = 1e-9;
 inline constexpr const char* SOLVER_DECISION = "own-cg";
+inline constexpr const char* FIELD_DTYPES[2] = {"float64", "uint8"};
+inline constexpr const char* FIELD_NAME_RE = "^[a-z0-9_]+$";
 inline constexpr double _FOUR_PI = 4.0 * kPi;
 inline constexpr double _DEG = kPi / 180.0;
 inline constexpr double _BOUNDARY_EPS = 1e-9;
@@ -59,6 +115,7 @@ struct Edge {
 };
 
 struct MeshValidateReport {
+    std::string schema = SCHEMA;
     bool ok = false;
     int n_cells = 0;
     int n_edges = 0;
@@ -101,6 +158,8 @@ struct ClipNode { double u; std::array<double,3> xyz; double lat; };
 
 inline bool centerInsidePolygon(const Cell& c, bool check_valid=true);
 inline bool checkCellPolygon(const Cell& c, double radius_m);
+inline std::pair<bool, double> checkCellPolygonArea(const Cell& c);
+using RefineFieldFn = std::function<std::vector<double>(const std::vector<std::array<double,3>>&)>;
 struct Mesh {
     double radius_m = kEarthRadiusM;
     std::string strategy = GRID_STRATEGY;
@@ -140,10 +199,6 @@ struct Mesh {
     vector_regions::DomainGraph toCellGraph() const;
     vector_regions::DomainGraph to_cell_graph() const { return toCellGraph(); }
 };
-
-} // namespace temp
-// We'll reopen namespace in appended chunks.
-namespace riftfall::sgm::climate {
 
 inline double normalizeLon(double lon) {
     double v = std::fmod(lon + 180.0, 360.0);
@@ -342,10 +397,16 @@ inline std::pair<std::vector<std::array<double,3>>, std::vector<std::array<int,3
     for (std::size_t i=0;i<sorted_keys.size();++i) keyToVert[sorted_keys[i]] = (int)i;
     std::vector<std::array<double,3>> verts(sorted_keys.size());
     std::vector<int> inverse(all_pts.size());
+    std::vector<char> seen_vert(sorted_keys.size(), 0);
     for (std::size_t k=0;k<keys.size();++k) {
         int idx = keyToVert[keys[k]];
         inverse[k] = idx;
-        verts[idx] = all_pts[k];
+        // Python np.unique(keys, return_index=True) keeps the FIRST point per
+        // quantized key; preserve that choice for bit-level parity.
+        if (!seen_vert[static_cast<std::size_t>(idx)]) {
+            verts[static_cast<std::size_t>(idx)] = all_pts[k];
+            seen_vert[static_cast<std::size_t>(idx)] = 1;
+        }
     }
     for (auto& a : verts) { double n=std::sqrt(a[0]*a[0]+a[1]*a[1]+a[2]*a[2]); a[0]/=n; a[1]/=n; a[2]/=n; }
     for (int fi=0; fi<20; ++fi) for (int k=0;k<m;++k) gid_all[fi][k] = inverse[fi*m + k];
@@ -374,6 +435,163 @@ inline std::pair<std::vector<std::array<double,3>>, std::vector<std::array<int,3
     return {verts, tris};
 }
 inline auto _icosa_grid(int freq) { return icosaGrid(freq); }
+
+struct RefineResult {
+    std::vector<std::array<double,3>> verts;
+    std::vector<std::array<int,3>> tris;
+    std::vector<std::array<int,2>> new_edge_pairs;
+};
+
+// Port of _refine_triangles(): red-green refinement of marked triangles
+// (no T-junctions). Order of new vertices/triangles matches the numpy version.
+inline RefineResult refineTriangles(const std::vector<std::array<double,3>>& verts,
+                                    const std::vector<std::array<int,3>>& tris,
+                                    const std::vector<char>& marked) {
+    const int m_tri = static_cast<int>(tris.size());
+    if (static_cast<int>(marked.size()) != m_tri)
+        throw std::invalid_argument("marked: wrong shape");
+    std::map<std::pair<int,int>, int> edge_index;
+    auto sortedEdge = [&](int t, int k) {
+        int a = tris[static_cast<std::size_t>(t)][static_cast<std::size_t>(k)];
+        int b = tris[static_cast<std::size_t>(t)][static_cast<std::size_t>((k + 1) % 3)];
+        if (a > b) std::swap(a, b);
+        return std::make_pair(a, b);
+    };
+    for (int t = 0; t < m_tri; ++t)
+        for (int k = 0; k < 3; ++k)
+            edge_index.emplace(sortedEdge(t, k), 0);
+    int n_edges = 0;
+    for (auto& kv : edge_index) kv.second = n_edges++;
+    std::vector<std::array<int,3>> inv(static_cast<std::size_t>(m_tri));
+    for (int t = 0; t < m_tri; ++t)
+        for (int k = 0; k < 3; ++k)
+            inv[static_cast<std::size_t>(t)][static_cast<std::size_t>(k)] =
+                edge_index[sortedEdge(t, k)];
+    std::vector<char> mark_e(static_cast<std::size_t>(n_edges), 0);
+    for (int t = 0; t < m_tri; ++t) {
+        if (!marked[static_cast<std::size_t>(t)]) continue;
+        for (int k = 0; k < 3; ++k)
+            mark_e[static_cast<std::size_t>(inv[static_cast<std::size_t>(t)][static_cast<std::size_t>(k)])] = 1;
+    }
+    bool any_mark = false;
+    for (char m : mark_e) if (m) { any_mark = true; break; }
+    if (!any_mark) {
+        RefineResult rr;
+        rr.verts = verts;
+        rr.tris = tris;
+        return rr;
+    }
+    std::vector<int> mid_of_edge(static_cast<std::size_t>(n_edges), -1);
+    std::vector<std::array<double,3>> new_verts = verts;
+    std::vector<std::array<int,2>> marked_keys;
+    marked_keys.reserve(static_cast<std::size_t>(n_edges));
+    const int n_v = static_cast<int>(verts.size());
+    for (const auto& kv : edge_index) {
+        int ei = kv.second;
+        if (!mark_e[static_cast<std::size_t>(ei)]) continue;
+        int a = kv.first.first;
+        int b = kv.first.second;
+        std::array<double,3> p = {
+            verts[static_cast<std::size_t>(a)][0] + verts[static_cast<std::size_t>(b)][0],
+            verts[static_cast<std::size_t>(a)][1] + verts[static_cast<std::size_t>(b)][1],
+            verts[static_cast<std::size_t>(a)][2] + verts[static_cast<std::size_t>(b)][2]
+        };
+        double n = std::sqrt(p[0]*p[0] + p[1]*p[1] + p[2]*p[2]);
+        if (n > 0.0) { p[0] /= n; p[1] /= n; p[2] /= n; }
+        mid_of_edge[static_cast<std::size_t>(ei)] =
+            n_v + static_cast<int>(marked_keys.size());
+        marked_keys.push_back({a, b});
+        new_verts.push_back(p);
+    }
+    std::vector<std::array<int,3>> out;
+    out.reserve(static_cast<std::size_t>(m_tri) * 2);
+    auto T = [&](int t, int k) {
+        return tris[static_cast<std::size_t>(t)][static_cast<std::size_t>(k)];
+    };
+    auto M = [&](int t, int k) {
+        return mid_of_edge[static_cast<std::size_t>(
+            inv[static_cast<std::size_t>(t)][static_cast<std::size_t>(k)])];
+    };
+    auto EM = [&](int t, int k) -> bool {
+        return mark_e[static_cast<std::size_t>(
+            inv[static_cast<std::size_t>(t)][static_cast<std::size_t>(k)])] != 0;
+    };
+    // cnt == 0: keep original triangles.
+    for (int t = 0; t < m_tri; ++t) {
+        int cnt = (EM(t,0)?1:0) + (EM(t,1)?1:0) + (EM(t,2)?1:0);
+        if (cnt == 0) out.push_back(tris[static_cast<std::size_t>(t)]);
+    }
+    // cnt == 3: 4-way split.
+    for (int t = 0; t < m_tri; ++t) {
+        int cnt = (EM(t,0)?1:0) + (EM(t,1)?1:0) + (EM(t,2)?1:0);
+        if (cnt != 3) continue;
+        int a = T(t,0), b = T(t,1), c = T(t,2);
+        int m01 = M(t,0), m12 = M(t,1), m20 = M(t,2);
+        out.push_back({a, m01, m20});
+        out.push_back({m01, b, m12});
+        out.push_back({m20, m12, c});
+        out.push_back({m01, m12, m20});
+    }
+    // cnt == 1: green split along the single marked edge.
+    for (int k = 0; k < 3; ++k) {
+        for (int t = 0; t < m_tri; ++t) {
+            int cnt = (EM(t,0)?1:0) + (EM(t,1)?1:0) + (EM(t,2)?1:0);
+            if (!(cnt == 1 && EM(t,k))) continue;
+            int a = T(t,0), b = T(t,1), c = T(t,2);
+            int m = M(t,k);
+            if (k == 0) {
+                out.push_back({a, m, c});
+                out.push_back({m, b, c});
+            } else if (k == 1) {
+                out.push_back({a, b, m});
+                out.push_back({a, m, c});
+            } else {
+                out.push_back({a, b, m});
+                out.push_back({b, c, m});
+            }
+        }
+    }
+    // cnt == 2: split into 3 triangles (three rotations).
+    for (int t = 0; t < m_tri; ++t) {
+        int cnt = (EM(t,0)?1:0) + (EM(t,1)?1:0) + (EM(t,2)?1:0);
+        if (!(cnt == 2 && !EM(t,2))) continue;
+        int a = T(t,0), b = T(t,1), c = T(t,2);
+        int m01 = M(t,0), m12 = M(t,1);
+        out.push_back({a, m01, c});
+        out.push_back({m01, m12, c});
+        out.push_back({m01, b, m12});
+    }
+    for (int t = 0; t < m_tri; ++t) {
+        int cnt = (EM(t,0)?1:0) + (EM(t,1)?1:0) + (EM(t,2)?1:0);
+        if (!(cnt == 2 && !EM(t,0))) continue;
+        int a = T(t,0), b = T(t,1), c = T(t,2);
+        int m12 = M(t,1), m20 = M(t,2);
+        out.push_back({b, m12, a});
+        out.push_back({m12, m20, a});
+        out.push_back({m12, c, m20});
+    }
+    for (int t = 0; t < m_tri; ++t) {
+        int cnt = (EM(t,0)?1:0) + (EM(t,1)?1:0) + (EM(t,2)?1:0);
+        if (!(cnt == 2 && !EM(t,1))) continue;
+        int a = T(t,0), b = T(t,1), c = T(t,2);
+        int m20 = M(t,2), m01 = M(t,0);
+        out.push_back({c, m20, b});
+        out.push_back({m20, m01, b});
+        out.push_back({m20, a, m01});
+    }
+    out = orientTris(new_verts, out);
+    RefineResult rr;
+    rr.verts = std::move(new_verts);
+    rr.tris = std::move(out);
+    rr.new_edge_pairs = std::move(marked_keys);
+    return rr;
+}
+inline RefineResult _refine_triangles(const std::vector<std::array<double,3>>& verts,
+                                      const std::vector<std::array<int,3>>& tris,
+                                      const std::vector<char>& marked) {
+    return refineTriangles(verts, tris, marked);
+}
+
 inline double arcLonDelta(const std::array<double,3>& p0, const std::array<double,3>& p1) {
     std::array<double,3> mid = {p0[0]+p1[0], p0[1]+p1[1], p0[2]+p1[2]};
     double n = std::sqrt(mid[0]*mid[0]+mid[1]*mid[1]+mid[2]*mid[2]);
@@ -848,12 +1066,81 @@ inline bool _point_in_ring_xyz(const std::array<double,3>& q, const std::vector<
 inline Mesh buildMesh(double radius_km = DEFAULT_RADIUS_KM,
                       int freq = DEFAULT_FREQ,
                       int refine_levels = DEFAULT_REFINE_LEVELS,
-                      double refine_threshold = DEFAULT_REFINE_THRESHOLD) {
+                      double refine_threshold = DEFAULT_REFINE_THRESHOLD,
+                      const std::optional<std::vector<double>>& refine_scores = std::nullopt,
+                      const RefineFieldFn& refine_field = RefineFieldFn{},
+                      int seed = 0) {
     if (freq < 1) throw std::invalid_argument("freq must be >=1");
     if (refine_levels < 0) throw std::invalid_argument("refine_levels must be >=0");
     if (!std::isfinite(radius_km) || radius_km <= 0.0) throw std::invalid_argument("radius_km must be >0");
+    if (refine_scores.has_value() && refine_field) throw std::invalid_argument("refine_scores and refine_field are mutually exclusive");
     double radius_m = radius_km * 1000.0;
     auto [verts, tris] = icosaGrid(freq);
+    verts = normalizeRows(verts);
+    tris = orientTris(verts, tris);
+
+    // Adaptive red-green refinement (Python build_mesh loop).
+    std::optional<std::vector<double>> vertex_scores;
+    if (refine_scores.has_value()) {
+        const std::vector<double>& arr = *refine_scores;
+        if (arr.size() != verts.size())
+            throw std::invalid_argument("refine_scores: wrong shape");
+        for (double v : arr)
+            if (!std::isfinite(v)) throw std::invalid_argument("refine_scores contains NaN/inf");
+        vertex_scores = arr;
+    }
+    for (int level = 0; level < refine_levels; ++level) {
+        if (!vertex_scores.has_value() && !refine_field) break;
+        const std::size_t ntri = tris.size();
+        std::vector<std::array<double,3>> centroids(ntri);
+        for (std::size_t t = 0; t < ntri; ++t) {
+            const auto& a = verts[static_cast<std::size_t>(tris[t][0])];
+            const auto& b = verts[static_cast<std::size_t>(tris[t][1])];
+            const auto& c = verts[static_cast<std::size_t>(tris[t][2])];
+            double x = (a[0] + b[0] + c[0]) / 3.0;
+            double y = (a[1] + b[1] + c[1]) / 3.0;
+            double z = (a[2] + b[2] + c[2]) / 3.0;
+            double nrm = std::sqrt(x*x + y*y + z*z);
+            if (nrm > 0.0) { x /= nrm; y /= nrm; z /= nrm; }
+            centroids[t] = {x, y, z};
+        }
+        std::vector<double> sc(ntri);
+        if (vertex_scores.has_value()) {
+            const auto& vs = *vertex_scores;
+            for (std::size_t t = 0; t < ntri; ++t) {
+                sc[t] = (vs[static_cast<std::size_t>(tris[t][0])] +
+                         vs[static_cast<std::size_t>(tris[t][1])] +
+                         vs[static_cast<std::size_t>(tris[t][2])]) / 3.0;
+            }
+        } else {
+            sc = refine_field(centroids);
+            if (sc.size() != ntri)
+                throw std::invalid_argument("refine_field: wrong shape");
+            for (double v : sc)
+                if (!std::isfinite(v)) throw std::invalid_argument("refine_field returned NaN/inf");
+        }
+        std::vector<char> marked(ntri, 0);
+        bool any_marked = false;
+        for (std::size_t t = 0; t < ntri; ++t) {
+            if (sc[t] >= refine_threshold) { marked[t] = 1; any_marked = true; }
+        }
+        if (!any_marked) break;
+        RefineResult rr = refineTriangles(verts, tris, marked);
+        if (vertex_scores.has_value()) {
+            const auto& vs = *vertex_scores;
+            std::vector<double> old_scores = vs;
+            std::vector<double> new_scores;
+            new_scores.reserve(rr.new_edge_pairs.size());
+            for (const auto& pr : rr.new_edge_pairs) {
+                new_scores.push_back(0.5 * (old_scores[static_cast<std::size_t>(pr[0])] +
+                                            old_scores[static_cast<std::size_t>(pr[1])]));
+            }
+            old_scores.insert(old_scores.end(), new_scores.begin(), new_scores.end());
+            vertex_scores = std::move(old_scores);
+        }
+        verts = std::move(rr.verts);
+        tris = std::move(rr.tris);
+    }
     verts = normalizeRows(verts);
     tris = orientTris(verts, tris);
     int n = (int)verts.size();
@@ -1067,7 +1354,7 @@ inline Mesh buildMesh(double radius_km = DEFAULT_RADIUS_KM,
     params.set("freq", freq);
     params.set("refineLevels", refine_levels);
     params.set("refineThreshold", refine_threshold);
-    params.set("seed", 0);
+    params.set("seed", seed);
     mesh.params = params;
     mesh.cells = std::move(cells);
     mesh.edges = std::move(edges);
@@ -1079,8 +1366,12 @@ inline Mesh buildMesh(double radius_km = DEFAULT_RADIUS_KM,
 inline Mesh build_mesh(double radius_km = DEFAULT_RADIUS_KM,
                       int freq = DEFAULT_FREQ,
                       int refine_levels = DEFAULT_REFINE_LEVELS,
-                      double refine_threshold = DEFAULT_REFINE_THRESHOLD) {
-    return buildMesh(radius_km, freq, refine_levels, refine_threshold);
+                      double refine_threshold = DEFAULT_REFINE_THRESHOLD,
+                      const std::optional<std::vector<double>>& refine_scores = std::nullopt,
+                      const RefineFieldFn& refine_field = RefineFieldFn{},
+                      int seed = 0) {
+    return buildMesh(radius_km, freq, refine_levels, refine_threshold,
+                     refine_scores, refine_field, seed);
 }
 // _flatten_polygons helper
 struct FlatPolygons {
@@ -1097,7 +1388,8 @@ inline FlatPolygons flattenPolygons(const Mesh& mesh) {
     for (const Cell& c : mesh.cells) {
         const auto& poly = c.polygon;
         for (const auto& piece : poly) {
-            if (piece.empty()) continue;
+            if (piece.size() != 1)
+                throw std::invalid_argument("polygon piece must have one ring");
             const auto& ring = piece[0];
             out.ring_sizes.push_back((int)ring.size());
             for (const auto& pt : ring) out.lonlat.push_back({pt.lon, pt.lat});
@@ -1159,6 +1451,13 @@ inline LookupIndex buildLookupIndex(const Mesh& mesh) {
     for (int c : edge_cell) if (c>=0 && c<n) cell_edge_counts[c]++;
     std::vector<int> cell_edge_starts(n+1,0);
     for (int i=0;i<n;++i) cell_edge_starts[i+1]=cell_edge_starts[i]+cell_edge_counts[i];
+    // Global edge indices per cell (ascending; edges are generated in cell order).
+    std::vector<std::vector<int>> cell_edges(n);
+    for (int e=0;e<total_edges;++e) {
+        int c = edge_cell[e];
+        if (c >= 0 && c < n) cell_edges[c].push_back(e);
+    }
+    for (int i=0;i<n;++i) std::sort(cell_edges[i].begin(), cell_edges[i].end());
 
     // edges_a/b
     idx.edges_a.resize(total_edges);
@@ -1181,10 +1480,65 @@ inline LookupIndex buildLookupIndex(const Mesh& mesh) {
         idx.boundary_len[e]=len;
         idx.valid_edge[e] = (len > 1e-15) ? 1 : 0;
     }
-    // boundary_ok: mark all true (simplified)
-    idx.boundary_ok.assign(total_edges, 1);
-
-    // pole edge handling: set boundary_ok false for artificial edges (simplified: skip)
+    // boundary_ok = valid_edge, minus artificial pole closures (port of the
+    // Python mask: edges of a clamp-through-pole closure are not boundaries).
+    idx.boundary_ok = idx.valid_edge;
+    if (total_edges > 0 && !flat.lonlat.empty()) {
+        std::vector<char> is_pole_vert(flat.lonlat.size(), 0);
+        for (std::size_t i = 0; i < flat.lonlat.size(); ++i)
+            if (std::fabs(std::fabs(flat.lonlat[i][1]) - 90.0) <= 1e-12) is_pole_vert[i] = 1;
+        std::vector<char> pp_edge(total_edges, 0);
+        for (int e = 0; e < total_edges; ++e) {
+            if (is_pole_vert[static_cast<std::size_t>(v0_idx[e])] &&
+                is_pole_vert[static_cast<std::size_t>(v1_idx[e])])
+                pp_edge[e] = 1;
+        }
+        std::vector<int> piece_edge_starts(p_count, 0);
+        {
+            int acc = 0;
+            for (int p = 0; p < p_count; ++p) {
+                piece_edge_starts[p] = acc;
+                acc += pieces_edge_counts[p];
+            }
+        }
+        for (int p = 0; p < p_count; ++p) {
+            const int base = piece_edge_starts[p];
+            bool any_pp = false;
+            for (int loc = 0; loc < pieces_edge_counts[p]; ++loc)
+                if (pp_edge[static_cast<std::size_t>(base + loc)]) { any_pp = true; break; }
+            if (!any_pp) continue;
+            const int v0 = flat.piece_offsets[p];
+            const int n_pts = flat.ring_sizes[p];
+            if (n_pts < 4) continue;
+            std::vector<char> pole_loc(static_cast<std::size_t>(n_pts), 0);
+            for (int k = 0; k < n_pts; ++k)
+                if (std::fabs(std::fabs(flat.lonlat[static_cast<std::size_t>(v0 + k)][1]) - 90.0) <= 1e-12)
+                    pole_loc[static_cast<std::size_t>(k)] = 1;
+            for (int k = 0; k < n_pts - 2; ++k) {
+                if (!(pole_loc[static_cast<std::size_t>(k)] &&
+                      pole_loc[static_cast<std::size_t>(k + 1)])) continue;
+                int prev_pos = (k > 0) ? k - 1 : n_pts - 2;
+                int next_pos = k + 2;
+                if (next_pos >= n_pts) continue;
+                const auto& p_prev = flat.lonlat[static_cast<std::size_t>(v0 + prev_pos)];
+                const auto& p_next = flat.lonlat[static_cast<std::size_t>(v0 + next_pos)];
+                auto x_prev = xyzScalar(p_prev[0], p_prev[1]);
+                auto x_next = xyzScalar(p_next[0], p_next[1]);
+                double dot = x_prev[0]*x_next[0] + x_prev[1]*x_next[1] + x_prev[2]*x_next[2];
+                if (dot > 1.0 - 1e-18) {
+                    std::set<int> artificial_loc;
+                    artificial_loc.insert(k);
+                    if (prev_pos <= n_pts - 2) artificial_loc.insert(prev_pos);
+                    if (next_pos <= n_pts - 2) artificial_loc.insert(next_pos);
+                    for (int loc : artificial_loc) {
+                        int gi = base + loc;
+                        if (gi >= 0 && gi < static_cast<int>(idx.boundary_ok.size()))
+                            idx.boundary_ok[static_cast<std::size_t>(gi)] = 0;
+                    }
+                }
+            }
+        }
+    }
 
     // bins
     idx.n_lat = (int)std::ceil(180.0/INDEX_BIN_DEG);
@@ -1229,33 +1583,16 @@ inline LookupIndex buildLookupIndex(const Mesh& mesh) {
         // counts per cell
         std::vector<int> counts_b(cells_b.size());
         for (std::size_t ci=0; ci<cells_b.size(); ++ci) counts_b[ci]=cell_edge_counts[cells_b[ci]];
+        int total_b=0; for (int c : counts_b) total_b+=c;
+        if (total_b == 0) continue;
         // offsets
         entry.offsets.resize(cells_b.size()+1);
         entry.offsets[0]=0;
         for (std::size_t ci=0; ci<cells_b.size(); ++ci) entry.offsets[ci+1]=entry.offsets[ci]+counts_b[ci];
-        // edge_idx
-        int total_b=0; for (int c : counts_b) total_b+=c;
-        entry.edge_idx.resize(total_b);
-        for (std::size_t ci=0; ci<cells_b.size(); ++ci) {
-            // edges for this cell: cell_edge_starts[cell] .. +counts
-            int cnt = counts_b[ci];
-            for (int k=0;k<cnt;++k) {
-                // need global edge index among edge_cell list? We stored edge_cell; need map from (cell, local) to global edge index.
-            }
-        }
-        // We need global edge indices per cell. Rebuild: for each cell, list of global edge indices.
-        // Let's build mapping.
-        // (placeholder) fill edge_idx with 0..total-1? Need correct.
-        // Build cell->global edges
-        std::vector<std::vector<int>> cell_edges(n);
-        for (int e=0;e<total_edges;++e) cell_edges[edge_cell[e]].push_back(e);
-        // sort each
-        for (int i=0;i<n;++i) std::sort(cell_edges[i].begin(), cell_edges[i].end());
-        // rebuild entry.edge_idx properly
-        entry.edge_idx.clear();
         entry.edge_idx.reserve(total_b);
         for (std::size_t ci=0; ci<cells_b.size(); ++ci) {
-            for (int ge : cell_edges[cells_b[ci]]) entry.edge_idx.push_back(ge);
+            for (int ge : cell_edges[static_cast<std::size_t>(cells_b[ci])])
+                entry.edge_idx.push_back(ge);
         }
         // areas_sr
         entry.areas_sr.resize(cells_b.size());
@@ -1271,47 +1608,69 @@ inline LookupIndex& Mesh::ensureIndex() {
     return *index;
 }
 inline int lookupInBin(const LookupIndex::BinEntry& entry, const LookupIndex& idx, const std::array<double,3>& q) {
-    // simplified: winding number per cell; boundary handling minimal.
-    // Find candidate cells
+    // Exact hit among bin candidates: point on a boundary arc -> min cell id,
+    // otherwise the cell whose boundary winds around q. Returns -1 if none.
     const auto& cells = entry.cells;
     if (cells.empty()) return -1;
-    // For each cell, collect its edges from idx.edge_idx/offsets
-    // Compute winding per cell
-    int best = -1;
+    std::array<double,3> ref = (std::fabs(q[2]) < 0.9)
+        ? std::array<double,3>{0.0, 0.0, 1.0}
+        : std::array<double,3>{1.0, 0.0, 0.0};
+    std::array<double,3> e1 = {ref[1]*q[2]-ref[2]*q[1],
+                               ref[2]*q[0]-ref[0]*q[2],
+                               ref[0]*q[1]-ref[1]*q[0]};
+    double n1 = std::sqrt(e1[0]*e1[0] + e1[1]*e1[1] + e1[2]*e1[2]);
+    if (n1 <= 0.0) return -1;
+    e1[0]/=n1; e1[1]/=n1; e1[2]/=n1;
+    std::array<double,3> e2 = {q[1]*e1[2]-q[2]*e1[1],
+                               q[2]*e1[0]-q[0]*e1[2],
+                               q[0]*e1[1]-q[1]*e1[0]};
+    int first_boundary = -1;
+    int first_inside = -1;
     for (std::size_t ci=0; ci<cells.size(); ++ci) {
         int c = cells[ci];
         int s = entry.offsets[ci];
         int e = entry.offsets[ci+1];
-        // winding
-        double sum=0;
+        double sum = 0.0;
+        int bcount = 0;
         for (int ei=s; ei<e; ++ei) {
-            int gi = entry.edge_idx[ei];
-            auto a = idx.edges_a[gi];
-            auto b = idx.edges_b[gi];
+            int gi = entry.edge_idx[static_cast<std::size_t>(ei)];
+            if (!idx.valid_edge[static_cast<std::size_t>(gi)]) continue;
+            const auto& a = idx.edges_a[static_cast<std::size_t>(gi)];
+            const auto& b = idx.edges_b[static_cast<std::size_t>(gi)];
             double qa = a[0]*q[0]+a[1]*q[1]+a[2]*q[2];
             double qb = b[0]*q[0]+b[1]*q[1]+b[2]*q[2];
-            if (!(qa > 1e-12 && qb > 1e-12)) continue;
-            // basis e1,e2
-            std::array<double,3> ref = (std::fabs(q[2]) < 0.9) ? std::array<double,3>{0,0,1} : std::array<double,3>{1,0,0};
-            std::array<double,3> e1 = {ref[1]*q[2]-ref[2]*q[1], ref[2]*q[0]-ref[0]*q[2], ref[0]*q[1]-ref[1]*q[0]};
-            double n1 = std::sqrt(e1[0]*e1[0]+e1[1]*e1[1]+e1[2]*e1[2]);
-            if (n1<=0) continue;
-            e1[0]/=n1; e1[1]/=n1; e1[2]/=n1;
-            std::array<double,3> e2 = {q[1]*e1[2]-q[2]*e1[1], q[2]*e1[0]-q[0]*e1[2], q[0]*e1[1]-q[1]*e1[0]};
-            double ax = (a[0]*e1[0]+a[1]*e1[1]+a[2]*e1[2])/qa;
-            double ay = (a[0]*e2[0]+a[1]*e2[1]+a[2]*e2[2])/qa;
-            double bx = (b[0]*e1[0]+b[1]*e1[1]+b[2]*e1[2])/qb;
-            double by = (b[0]*e2[0]+b[1]*e2[1]+b[2]*e2[2])/qb;
-            double ang = std::atan2(ax*by - ay*bx, ax*bx + ay*by);
-            sum += ang;
+            if (qa > 1e-12 && qb > 1e-12) {
+                double ax = (a[0]*e1[0]+a[1]*e1[1]+a[2]*e1[2])/qa;
+                double ay = (a[0]*e2[0]+a[1]*e2[1]+a[2]*e2[2])/qa;
+                double bx = (b[0]*e1[0]+b[1]*e1[1]+b[2]*e1[2])/qb;
+                double by = (b[0]*e2[0]+b[1]*e2[1]+b[2]*e2[2])/qb;
+                sum += std::atan2(ax*by - ay*bx, ax*bx + ay*by);
+            }
+            if (idx.boundary_ok[static_cast<std::size_t>(gi)]) {
+                const auto& nn = idx.edge_normals[static_cast<std::size_t>(gi)];
+                double bl = idx.boundary_len[static_cast<std::size_t>(gi)];
+                double det = nn[0]*q[0] + nn[1]*q[1] + nn[2]*q[2];
+                if (std::fabs(det) <= _BOUNDARY_EPS * bl && bl > 0.0) {
+                    double nn_len2 = bl * bl;
+                    double factor = det / nn_len2;
+                    std::array<double,3> cc = {q[0]-factor*nn[0],
+                                               q[1]-factor*nn[1],
+                                               q[2]-factor*nn[2]};
+                    double cn = std::sqrt(cc[0]*cc[0]+cc[1]*cc[1]+cc[2]*cc[2]);
+                    if (cn > 0.0) { cc[0]/=cn; cc[1]/=cn; cc[2]/=cn; }
+                    double ab_dot = a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+                    double ca = cc[0]*a[0]+cc[1]*a[1]+cc[2]*a[2];
+                    double cb = cc[0]*b[0]+cc[1]*b[1]+cc[2]*b[2];
+                    if (ca >= ab_dot - 1e-12 && cb >= ab_dot - 1e-12) bcount++;
+                }
+            }
         }
+        if (bcount > 0 && first_boundary == -1) first_boundary = c;
         double wind = sum/(2.0*kPi);
-        if (std::fabs(wind) > 0.5) {
-            if (best == -1 || c < best) best = c;
-        }
+        if (std::fabs(wind) > 0.5 && first_inside == -1) first_inside = c;
     }
-    if (best != -1) return best;
-    // nearest fallback handled by caller; return -1
+    if (first_boundary != -1) return first_boundary;
+    if (first_inside != -1) return first_inside;
     return -1;
 }
 inline int _lookup_in_bin(const LookupIndex::BinEntry& entry, const LookupIndex& idx, const std::array<double,3>& q) { return lookupInBin(entry, idx, q); }
@@ -1348,18 +1707,175 @@ inline int Mesh::nearestCenterIndex(double lat, double lon) {
     return best;
 }
 
+namespace mesh_detail {
+
+inline bool isValidFieldName(const std::string& name) {
+    if (name.empty()) return false;
+    for (char ch : name) {
+        if (!((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_'))
+            return false;
+    }
+    return true;
+}
+
+// Validates and normalizes a field to {"dtype": "float64"|"uint8", "values": [...]}.
+// A plain JSON array is accepted as implicit float64. [G2]
+inline worldsim::JsonValue normalizeFieldJson(const std::string& name,
+                                              const worldsim::JsonValue& raw,
+                                              int expected_n,
+                                              bool check_length = true) {
+    if (!isValidFieldName(name))
+        throw std::invalid_argument("invalid field name: " + name);
+    std::string dtype = "float64";
+    const worldsim::JsonValue* values = nullptr;
+    if (raw.is_array()) {
+        values = &raw;
+    } else if (raw.is_object()) {
+        const worldsim::JsonValue* dtv = raw.find("dtype");
+        if (!dtv || !dtv->is_string())
+            throw std::invalid_argument("field " + name + ": missing dtype");
+        dtype = dtv->as_string();
+        if (dtype != "float64" && dtype != "uint8")
+            throw std::invalid_argument("field " + name + ": unsupported dtype " + dtype);
+        const worldsim::JsonValue* vp = raw.find("values");
+        if (!vp || !vp->is_array())
+            throw std::invalid_argument("field " + name + ": missing values");
+        values = vp;
+    } else {
+        throw std::invalid_argument("field " + name + ": expected array or {dtype, values}");
+    }
+    const auto& arr = values->as_array();
+    if (check_length && expected_n >= 0 && static_cast<int>(arr.size()) != expected_n)
+        throw std::invalid_argument("field " + name + ": length mismatch");
+    for (const auto& v : arr) {
+        if (!v.is_number())
+            throw std::invalid_argument("field " + name + ": non-numeric value");
+        double d = v.as_number();
+        if (!std::isfinite(d))
+            throw std::invalid_argument("field " + name + ": NaN/inf not allowed");
+        if (dtype == "uint8") {
+            if (std::floor(d) != d || d < 0.0 || d > 255.0)
+                throw std::invalid_argument("field " + name + ": uint8 value out of range");
+        }
+    }
+    worldsim::JsonValue obj(worldsim::JsonObject{});
+    obj.set("dtype", dtype);
+    obj.set("values", *values);
+    return obj;
+}
+
+inline double requireNumber(const worldsim::JsonValue& v, const std::string& what) {
+    if (!v.is_number())
+        throw std::invalid_argument("from_dict: " + what + " must be a number");
+    double d = v.as_number();
+    if (!std::isfinite(d))
+        throw std::invalid_argument("from_dict: " + what + " must be finite");
+    return d;
+}
+
+// Strict port of _polygon_from_json(); pos < 0 omits the cell index in messages.
+inline std::vector<vector_regions::PolygonPiece> parsePolygonStrict(const worldsim::JsonValue& polygon,
+                                                                    int pos) {
+    auto where = [pos]() {
+        return pos >= 0 ? ("cells[" + std::to_string(pos) + "].polygon")
+                        : std::string("polygon");
+    };
+    if (!polygon.is_array() || polygon.as_array().empty())
+        throw std::invalid_argument("from_dict: " + where() + " empty/not list");
+    std::vector<vector_regions::PolygonPiece> out;
+    for (const auto& piecev : polygon.as_array()) {
+        if (!piecev.is_array() || piecev.as_array().empty())
+            throw std::invalid_argument("from_dict: " + where() + " empty piece");
+        vector_regions::PolygonPiece piece;
+        for (const auto& ringv : piecev.as_array()) {
+            if (!ringv.is_array())
+                throw std::invalid_argument("from_dict: " + where() + " ring not list");
+            vector_regions::Ring ring;
+            for (const auto& ptv : ringv.as_array()) {
+                if (!ptv.is_array() || ptv.as_array().size() < 2)
+                    throw std::invalid_argument("from_dict: " + where() + " point not [lon,lat]");
+                if (!ptv.as_array()[0].is_number() || !ptv.as_array()[1].is_number())
+                    throw std::invalid_argument("from_dict: " + where() + " point not [lon,lat]");
+                vector_regions::LonLat pt;
+                pt.lon = ptv.as_array()[0].as_number();
+                pt.lat = ptv.as_array()[1].as_number();
+                ring.push_back(pt);
+            }
+            piece.push_back(ring);
+        }
+        out.push_back(piece);
+    }
+    return out;
+}
+
+// Precise JSON writer for file persistence: json_lite::dump prints doubles via
+// std::to_string (6 decimals), which loses geometry precision; here doubles use
+// max_digits10 (17 significant digits) and round-trip exactly through parse().
+inline std::string formatDoubleJson(double d) {
+    if (!std::isfinite(d)) return "null";
+    std::ostringstream os;
+    os.imbue(std::locale::classic());
+    os << std::setprecision(std::numeric_limits<double>::max_digits10) << d;
+    return os.str();
+}
+
+inline void dumpJsonPreciseImpl(const worldsim::JsonValue& v, std::string& out) {
+    if (v.is_null()) { out += "null"; return; }
+    if (v.is_bool()) { out += v.as_bool() ? "true" : "false"; return; }
+    if (v.is_number()) { out += formatDoubleJson(v.as_number()); return; }
+    if (v.is_string()) { out += worldsim::dump(v); return; }
+    if (v.is_array()) {
+        const auto& a = v.as_array();
+        out += '[';
+        for (std::size_t k = 0; k < a.size(); ++k) {
+            if (k) out += ',';
+            dumpJsonPreciseImpl(a[k], out);
+        }
+        out += ']';
+        return;
+    }
+    if (v.is_object()) {
+        const auto& o = v.as_object();
+        out += '{';
+        for (std::size_t k = 0; k < o.size(); ++k) {
+            if (k) out += ',';
+            out += worldsim::dump(worldsim::JsonValue(o[k].first));
+            out += ':';
+            dumpJsonPreciseImpl(o[k].second, out);
+        }
+        out += '}';
+        return;
+    }
+    out += "null";
+}
+
+inline std::string dumpJsonPrecise(const worldsim::JsonValue& v) {
+    std::string out;
+    dumpJsonPreciseImpl(v, out);
+    return out;
+}
+
+} // namespace mesh_detail
+
 // toDict
 inline worldsim::JsonValue Mesh::toDict(bool include_polygons, const worldsim::JsonValue* fields) const {
+    int n = static_cast<int>(cells.size());
+    int e = static_cast<int>(edges.size());
     worldsim::JsonValue doc(worldsim::JsonObject{});
     doc.set("schema", SCHEMA);
     doc.set("version", VERSION);
     worldsim::JsonValue body(worldsim::JsonObject{});
-    body.set("radiusKm", radius_m/1000.0);
+    body.set("radiusKm", radius_m / 1000.0);
     if (!strategy.empty()) body.set("strategy", strategy);
-    // params: convert from JsonValue (already)
     if (!params.is_object() || !params.as_object().empty()) body.set("params", params);
     doc.set("body", body);
+    worldsim::JsonValue counts(worldsim::JsonObject{});
+    counts.set("cells", (long long)n);
+    counts.set("edges", (long long)e);
+    counts.set("faces", nFaces(n));
+    doc.set("counts", counts);
     worldsim::JsonArray cells_arr;
+    cells_arr.reserve(cells.size());
     for (const Cell& c : cells) {
         worldsim::JsonValue item(worldsim::JsonObject{});
         item.set("id", c.id);
@@ -1375,7 +1891,9 @@ inline worldsim::JsonValue Mesh::toDict(bool include_polygons, const worldsim::J
                 for (const auto& ring : piece) {
                     worldsim::JsonArray ring_arr;
                     for (const auto& pt : ring) {
-                        worldsim::JsonArray ptarr; ptarr.push_back(pt.lon); ptarr.push_back(pt.lat);
+                        worldsim::JsonArray ptarr;
+                        ptarr.push_back(pt.lon);
+                        ptarr.push_back(pt.lat);
                         ring_arr.push_back(worldsim::JsonValue(std::move(ptarr)));
                     }
                     piece_arr.push_back(worldsim::JsonValue(std::move(ring_arr)));
@@ -1391,29 +1909,27 @@ inline worldsim::JsonValue Mesh::toDict(bool include_polygons, const worldsim::J
     }
     doc.set("cells", worldsim::JsonValue(std::move(cells_arr)));
     worldsim::JsonArray edges_arr;
+    edges_arr.reserve(edges.size());
     for (const Edge& ed : edges) {
-        worldsim::JsonValue e(worldsim::JsonObject{});
-        e.set("a", ed.a);
-        e.set("b", ed.b);
-        e.set("lengthM", ed.length_m);
-        e.set("sharedLengthM", ed.shared_length_m);
-        edges_arr.push_back(e);
+        worldsim::JsonValue ev(worldsim::JsonObject{});
+        ev.set("a", ed.a);
+        ev.set("b", ed.b);
+        ev.set("lengthM", ed.length_m);
+        ev.set("sharedLengthM", ed.shared_length_m);
+        edges_arr.push_back(ev);
     }
     doc.set("edges", worldsim::JsonValue(std::move(edges_arr)));
-    worldsim::JsonValue counts(worldsim::JsonObject{});
-    counts.set("cells", (long long)cells.size());
-    counts.set("edges", (long long)edges.size());
-    counts.set("faces", nFaces((int)cells.size()));
-    doc.set("counts", counts);
     worldsim::JsonValue index(worldsim::JsonObject{});
     index.set("method", LOOKUP_METHOD);
     index.set("binDeg", INDEX_BIN_DEG);
     doc.set("index", index);
-    // fields
     worldsim::JsonValue fields_doc(worldsim::JsonObject{});
-    if (fields && fields->is_object()) {
+    if (fields) {
+        if (!fields->is_object())
+            throw std::invalid_argument("to_dict: fields must be mapping");
         for (const auto& kv : fields->as_object()) {
-            fields_doc.set(kv.first, kv.second);
+            fields_doc.set(kv.first,
+                           mesh_detail::normalizeFieldJson(kv.first, kv.second, n));
         }
     }
     doc.set("fields", fields_doc);
@@ -1422,190 +1938,243 @@ inline worldsim::JsonValue Mesh::toDict(bool include_polygons, const worldsim::J
 
 // fromDict
 inline Mesh Mesh::fromDict(const worldsim::JsonValue& data) {
-    if (!data.is_object()) throw std::invalid_argument("from_dict: not object");
-    if (data.get("schema").as_string() != SCHEMA) throw std::invalid_argument("from_dict: schema mismatch");
-    if (!data.contains("version")) throw std::invalid_argument("from_dict: missing version");
-    int version = (int)data.get("version").as_number();
-    if (version != VERSION) throw std::invalid_argument("from_dict: version mismatch");
-    const worldsim::JsonValue& body = data.get("body");
-    if (!body.is_object() || !body.contains("radiusKm")) throw std::invalid_argument("from_dict: missing body.radiusKm");
-    double radius_km = body.get("radiusKm").as_number();
-    if (!std::isfinite(radius_km) || radius_km <= 0.0) throw std::invalid_argument("from_dict: radiusKm invalid");
-    const worldsim::JsonValue& cells_raw = data.get("cells");
-    const worldsim::JsonValue& edges_raw = data.get("edges");
-    if (!cells_raw.is_array()) throw std::invalid_argument("from_dict: cells not array");
-    if (!edges_raw.is_array()) throw std::invalid_argument("from_dict: edges not array");
+    if (!data.is_object())
+        throw std::invalid_argument("from_dict: expected mapping");
+    if (!data.contains("schema") || !data.get("schema").is_string() ||
+        data.get("schema").as_string() != SCHEMA)
+        throw std::invalid_argument("from_dict: schema mismatch");
+    if (!data.contains("version"))
+        throw std::invalid_argument("from_dict: missing version");
+    {
+        const auto& vv = data.get("version");
+        if (!vv.is_number() || !std::isfinite(vv.as_number()) ||
+            std::floor(vv.as_number()) != vv.as_number() ||
+            static_cast<int>(vv.as_number()) != VERSION)
+            throw std::invalid_argument("from_dict: unsupported version");
+    }
+    const worldsim::JsonValue* bodyp = data.find("body");
+    if (!bodyp || !bodyp->is_object() || !bodyp->contains("radiusKm"))
+        throw std::invalid_argument("from_dict: missing body.radiusKm");
+    const worldsim::JsonValue& body = *bodyp;
+    double radius_km = mesh_detail::requireNumber(body.get("radiusKm"), "body.radiusKm");
+    if (!std::isfinite(radius_km) || radius_km <= 0.0)
+        throw std::invalid_argument("from_dict: body.radiusKm must be > 0");
+    const worldsim::JsonValue* cells_p = data.find("cells");
+    const worldsim::JsonValue* edges_p = data.find("edges");
+    if (!cells_p || !cells_p->is_array())
+        throw std::invalid_argument("from_dict: missing cells list");
+    if (!edges_p || !edges_p->is_array())
+        throw std::invalid_argument("from_dict: missing edges list");
+
     Mesh mesh;
     mesh.radius_m = radius_km * 1000.0;
-    if (body.contains("strategy")) mesh.strategy = body.get("strategy").as_string();
-    if (body.contains("params") && body.get("params").is_object()) mesh.params = body.get("params");
-    // cells
-    for (std::size_t pos=0; pos<cells_raw.as_array().size(); ++pos) {
-        const worldsim::JsonValue& raw = cells_raw.as_array()[pos];
-        if (!raw.is_object()) throw std::invalid_argument("from_dict: cell not object");
-        for (const char* key : {"id","center","areaM2","neighbors"}) {
-            if (!raw.contains(key)) throw std::invalid_argument(std::string("from_dict: missing ")+key);
+    if (body.contains("strategy")) {
+        if (!body.get("strategy").is_string())
+            throw std::invalid_argument("from_dict: body.strategy must be string");
+        mesh.strategy = body.get("strategy").as_string();
+    } else {
+        mesh.strategy = GRID_STRATEGY;
+    }
+    if (body.contains("params")) {
+        const auto& pr = body.get("params");
+        if (pr.is_object())
+            mesh.params = pr;
+        else if (pr.is_null())
+            mesh.params = worldsim::JsonValue(worldsim::JsonObject{});
+        else
+            throw std::invalid_argument("from_dict: body.params must be object");
+    }
+    const auto& cells_raw = cells_p->as_array();
+    for (std::size_t pos = 0; pos < cells_raw.size(); ++pos) {
+        const worldsim::JsonValue& raw = cells_raw[pos];
+        if (!raw.is_object())
+            throw std::invalid_argument("from_dict: cells[" + std::to_string(pos) + "] not object");
+        for (const char* key : {"id", "center", "areaM2", "neighbors"}) {
+            if (!raw.contains(key))
+                throw std::invalid_argument("from_dict: cells[" + std::to_string(pos) +
+                                            "] missing " + key);
         }
         const worldsim::JsonValue& center = raw.get("center");
-        if (!center.is_object() || !center.contains("lon") || !center.contains("lat")) throw std::invalid_argument("from_dict: center missing lon/lat");
+        if (!center.is_object() || !center.contains("lon") || !center.contains("lat"))
+            throw std::invalid_argument("from_dict: cells[" + std::to_string(pos) +
+                                        "].center missing lon/lat");
         Cell c;
-        c.id = (int)raw.get("id").as_number();
-        c.center_lon = center.get("lon").as_number();
-        c.center_lat = center.get("lat").as_number();
-        c.area_m2 = raw.get("areaM2").as_number();
-        // polygon
+        c.id = static_cast<int>(mesh_detail::requireNumber(raw.get("id"), "cell id"));
+        c.center_lon = mesh_detail::requireNumber(center.get("lon"), "cell center.lon");
+        c.center_lat = mesh_detail::requireNumber(center.get("lat"), "cell center.lat");
+        c.area_m2 = mesh_detail::requireNumber(raw.get("areaM2"), "cell areaM2");
         if (raw.contains("polygon")) {
-            const worldsim::JsonValue& poly = raw.get("polygon");
-            if (!poly.is_array()) throw std::invalid_argument("from_dict: polygon not array");
-            for (const auto& piecev : poly.as_array()) {
-                vector_regions::PolygonPiece piece;
-                if (!piecev.is_array()) throw std::invalid_argument("from_dict: piece not array");
-                for (const auto& ringv : piecev.as_array()) {
-                    vector_regions::Ring ring;
-                    if (!ringv.is_array()) throw std::invalid_argument("from_dict: ring not array");
-                    for (const auto& ptv : ringv.as_array()) {
-                        if (!ptv.is_array() || ptv.as_array().size() < 2) throw std::invalid_argument("from_dict: bad point");
-                        vector_regions::LonLat pt;
-                        pt.lon = ptv.as_array()[0].as_number();
-                        pt.lat = ptv.as_array()[1].as_number();
-                        ring.push_back(pt);
-                    }
-                    piece.push_back(ring);
-                }
-                c.polygon.push_back(piece);
-            }
+            c.polygon = mesh_detail::parsePolygonStrict(raw.get("polygon"),
+                                                        static_cast<int>(pos));
         } else {
             c.polygon.clear();
         }
         const worldsim::JsonValue& nbrs = raw.get("neighbors");
-        if (nbrs.is_array()) {
-            for (const auto& nv : nbrs.as_array()) c.neighbors.push_back((int)nv.as_number());
-        }
-        mesh.cells.push_back(c);
+        if (!nbrs.is_array())
+            throw std::invalid_argument("from_dict: cells[" + std::to_string(pos) +
+                                        "].neighbors not list");
+        for (const auto& nv : nbrs.as_array())
+            c.neighbors.push_back(static_cast<int>(
+                mesh_detail::requireNumber(nv, "cell neighbor")));
+        mesh.cells.push_back(std::move(c));
     }
-    for (std::size_t pos=0; pos<edges_raw.as_array().size(); ++pos) {
-        const worldsim::JsonValue& raw = edges_raw.as_array()[pos];
-        if (!raw.is_object()) throw std::invalid_argument("from_dict: edge not object");
-        for (const char* key : {"a","b","lengthM","sharedLengthM"}) {
-            if (!raw.contains(key)) throw std::invalid_argument(std::string("from_dict: missing ")+key);
+    const auto& edges_raw = edges_p->as_array();
+    for (std::size_t pos = 0; pos < edges_raw.size(); ++pos) {
+        const worldsim::JsonValue& raw = edges_raw[pos];
+        if (!raw.is_object())
+            throw std::invalid_argument("from_dict: edges[" + std::to_string(pos) + "] not object");
+        for (const char* key : {"a", "b", "lengthM", "sharedLengthM"}) {
+            if (!raw.contains(key))
+                throw std::invalid_argument("from_dict: edges[" + std::to_string(pos) +
+                                            "] missing " + key);
         }
         Edge e;
-        e.a = (int)raw.get("a").as_number();
-        e.b = (int)raw.get("b").as_number();
-        e.length_m = raw.get("lengthM").as_number();
-        e.shared_length_m = raw.get("sharedLengthM").as_number();
+        e.a = static_cast<int>(mesh_detail::requireNumber(raw.get("a"), "edge a"));
+        e.b = static_cast<int>(mesh_detail::requireNumber(raw.get("b"), "edge b"));
+        e.length_m = mesh_detail::requireNumber(raw.get("lengthM"), "edge lengthM");
+        e.shared_length_m = mesh_detail::requireNumber(raw.get("sharedLengthM"),
+                                                       "edge sharedLengthM");
         mesh.edges.push_back(e);
     }
     mesh.ensureCentersXyz();
-    mesh.ensureIndex();
     return mesh;
 }
 
 // validate
 inline MeshValidateReport Mesh::validate() const {
     MeshValidateReport rep;
-    int n = (int)cells.size();
-    int e = (int)edges.size();
+    rep.schema = SCHEMA;
+    int n = static_cast<int>(cells.size());
+    int e = static_cast<int>(edges.size());
     rep.n_cells = n;
     rep.n_edges = e;
     rep.n_faces = nFaces(n);
-    // ids_ok
+
+    // ids
     bool ids_ok = true;
-    for (int i=0;i<n;++i) if (cells[i].id != i) { ids_ok=false; break; }
+    for (int i = 0; i < n; ++i) {
+        if (cells[static_cast<std::size_t>(i)].id != i) { ids_ok = false; break; }
+    }
     rep.ids_ok = ids_ok;
-    // neighbors
-    std::vector<int> nb_counts(n);
-    for (int i=0;i<n;++i) nb_counts[i]=(int)cells[i].neighbors.size();
-    int mn = n? nb_counts[0] : 0, mx = mn; double sum=0;
-    for (int i=0;i<n;++i){ if (nb_counts[i]<mn) mn=nb_counts[i]; if (nb_counts[i]>mx) mx=nb_counts[i]; sum+=nb_counts[i]; }
-    rep.neighbors_min = n? mn : 0;
-    rep.neighbors_max = n? mx : 0;
-    rep.neighbors_mean = n? sum/n : 0.0;
-    int cells_lt3=0; for (int i=0;i<n;++i) if (nb_counts[i] < 3) cells_lt3++;
+
+    // neighbor counts
+    std::vector<int> nb_counts(static_cast<std::size_t>(n));
+    for (int i = 0; i < n; ++i)
+        nb_counts[static_cast<std::size_t>(i)] =
+            static_cast<int>(cells[static_cast<std::size_t>(i)].neighbors.size());
+    int neighbors_min = n ? nb_counts[0] : 0;
+    int neighbors_max = n ? nb_counts[0] : 0;
+    long long nb_sum = 0;
+    for (int i = 0; i < n; ++i) {
+        neighbors_min = std::min(neighbors_min, nb_counts[static_cast<std::size_t>(i)]);
+        neighbors_max = std::max(neighbors_max, nb_counts[static_cast<std::size_t>(i)]);
+        nb_sum += nb_counts[static_cast<std::size_t>(i)];
+    }
+    int cells_lt3 = 0;
+    for (int i = 0; i < n; ++i)
+        if (nb_counts[static_cast<std::size_t>(i)] < 3) ++cells_lt3;
+    rep.neighbors_min = neighbors_min;
+    rep.neighbors_max = neighbors_max;
+    rep.neighbors_mean = n ? static_cast<double>(nb_sum) / static_cast<double>(n) : 0.0;
     rep.cells_lt3 = cells_lt3;
-    // neighbors_symmetric
+
+    // neighbor symmetry + pair_set
     bool neighbors_symmetric = true;
-    // check sorted unique and no self
-    for (int i=0;i<n;++i) {
-        auto nbrs = cells[i].neighbors;
-        std::vector<int> s = nbrs;
-        std::sort(s.begin(), s.end());
-        s.erase(std::unique(s.begin(), s.end()), s.end());
-        if (s != nbrs) { neighbors_symmetric=false; break; }
-        if (std::find(nbrs.begin(), nbrs.end(), i) != nbrs.end()) { neighbors_symmetric=false; break; }
+    std::set<std::pair<int,int>> pair_set;
+    for (int i = 0; i < n; ++i) {
+        const auto& nbrs = cells[static_cast<std::size_t>(i)].neighbors;
+        std::vector<int> sorted = nbrs;
+        std::sort(sorted.begin(), sorted.end());
+        sorted.erase(std::unique(sorted.begin(), sorted.end()), sorted.end());
+        if (sorted != nbrs ||
+            std::find(nbrs.begin(), nbrs.end(), i) != nbrs.end())
+            neighbors_symmetric = false;
         for (int j : nbrs) {
-            if (j<0 || j>=n) { neighbors_symmetric=false; break; }
+            if (j < 0 || j >= n) {
+                neighbors_symmetric = false;
+                continue;
+            }
+            pair_set.insert(i < j ? std::make_pair(i, j) : std::make_pair(j, i));
         }
-        if (!neighbors_symmetric) break;
     }
     if (neighbors_symmetric) {
-        for (int i=0;i<n;++i) {
-            for (int j : cells[i].neighbors) {
-                const auto& nbrs_j = cells[j].neighbors;
-                if (std::find(nbrs_j.begin(), nbrs_j.end(), i) == nbrs_j.end()) { neighbors_symmetric=false; break; }
+        for (int i = 0; i < n && neighbors_symmetric; ++i) {
+            for (int j : cells[static_cast<std::size_t>(i)].neighbors) {
+                const auto& nj = cells[static_cast<std::size_t>(j)].neighbors;
+                if (std::find(nj.begin(), nj.end(), i) == nj.end()) {
+                    neighbors_symmetric = false;
+                    break;
+                }
             }
-            if (!neighbors_symmetric) break;
         }
     }
     rep.neighbors_symmetric = neighbors_symmetric;
-    // edge orientation
+
+    // edges
     bool edge_orientation_ok = true;
     std::vector<std::pair<int,int>> edge_pairs;
-    std::pair<int,int> prev_pair = {-1,-1};
-    bool first = true;
+    edge_pairs.reserve(edges.size());
+    bool have_prev = false;
+    std::pair<int,int> prev_pair{0, 0};
     for (const Edge& ed : edges) {
-        int a=ed.a, b=ed.b;
-        if (!(0 <= a && a < b && b < n)) { edge_orientation_ok=false; }
-        std::pair<int,int> pair = {a,b};
-        if (!first && !(prev_pair < pair)) { edge_orientation_ok=false; } // sorted strictly
+        int a = ed.a, b = ed.b;
+        if (!(0 <= a && a < b && b < n)) edge_orientation_ok = false;
+        std::pair<int,int> pair{a, b};
+        if (have_prev && !(prev_pair < pair)) edge_orientation_ok = false;
         prev_pair = pair;
-        first = false;
+        have_prev = true;
         edge_pairs.push_back(pair);
     }
-    // uniqueness
-    std::set<std::pair<int,int>> eset(edge_pairs.begin(), edge_pairs.end());
-    if (eset.size() != edge_pairs.size()) edge_orientation_ok = false;
-    rep.edge_orientation_ok = edge_orientation_ok;
-    // edges_match_cells: pair_set from neighbors
-    std::set<std::pair<int,int>> pair_set;
-    for (int i=0;i<n;++i) for (int j : cells[i].neighbors) {
-        int a=i, b=j; if (a>b) std::swap(a,b); pair_set.insert({a,b});
-    }
-    bool edges_match_cells = (eset == pair_set) && (edge_pairs.size() == pair_set.size());
+    std::set<std::pair<int,int>> edge_set(edge_pairs.begin(), edge_pairs.end());
+    if (edge_set.size() != edge_pairs.size()) edge_orientation_ok = false;
+    bool edges_match_cells =
+        (edge_set == pair_set) && (edge_pairs.size() == pair_set.size());
     if (edges_match_cells) {
         for (const Edge& ed : edges) {
-            if (!std::isfinite(ed.length_m) || !std::isfinite(ed.shared_length_m) || ed.length_m <= 0.0 || ed.shared_length_m <= 0.0) {
-                edges_match_cells = false; break;
+            if (!std::isfinite(ed.length_m) || !std::isfinite(ed.shared_length_m) ||
+                ed.length_m <= 0.0 || ed.shared_length_m <= 0.0) {
+                edges_match_cells = false;
+                break;
             }
         }
     }
+    rep.edge_orientation_ok = edge_orientation_ok;
     rep.edges_match_cells = edges_match_cells;
-    // area
-    double area_sum=0; bool areas_ok=true;
+
+    // areas
+    double area_sum = 0.0;
+    bool areas_ok = true;
     for (const Cell& c : cells) {
-        if (!std::isfinite(c.area_m2) || c.area_m2 <= 0.0) { areas_ok=false; }
+        if (!std::isfinite(c.area_m2) || c.area_m2 <= 0.0) areas_ok = false;
         area_sum += c.area_m2;
     }
-    double sphere_area = _FOUR_PI * radius_m * radius_m;
-    double area_rel_error = (sphere_area>0 && std::isfinite(area_sum)) ? std::fabs(area_sum-sphere_area)/sphere_area : std::numeric_limits<double>::infinity();
+    double r2 = radius_m * radius_m;
+    double sphere_area = _FOUR_PI * r2;
+    double area_rel_error =
+        (sphere_area > 0.0 && std::isfinite(area_sum))
+            ? std::fabs(area_sum - sphere_area) / sphere_area
+            : std::numeric_limits<double>::infinity();
     rep.area_sum_m2 = area_sum;
     rep.sphere_area_m2 = sphere_area;
     rep.area_rel_error = area_rel_error;
     bool area_ok = std::isfinite(area_rel_error) && area_rel_error <= AREA_REL_TOL;
-    // polygons & centers_inside
-    bool polygons_ok = true;
+
+    // polygons and centers (order matches Python: centers first with check_valid=areas_ok)
     bool centers_inside = true;
-    int sample_step = (n <= 3000) ? 1 : std::max(1, n/3000);
+    int sample_step = (n <= 3000) ? 1 : std::max(1, n / 3000);
+    for (int i = 0; i < n; ++i) {
+        if (i % sample_step == 0) {
+            if (!centerInsidePolygon(cells[static_cast<std::size_t>(i)], areas_ok))
+                centers_inside = false;
+        }
+    }
+    bool polygons_ok = true;
     if (areas_ok) {
-        for (int i=0;i<n;++i) {
-            // check polygon
-            const Cell& c = cells[i];
-            // _check_cell_polygon
-            // simplified: check non-empty and finite
-            if (c.polygon.empty()) { polygons_ok=false; break; }
-            // check center inside for sample
-            if (i % sample_step == 0) {
-                if (!centerInsidePolygon(c, false)) centers_inside = false;
+        for (const Cell& c : cells) {
+            auto pr = checkCellPolygonArea(c);
+            if (!pr.first) {
+                polygons_ok = false;
+                break;
             }
         }
     } else {
@@ -1613,8 +2182,9 @@ inline MeshValidateReport Mesh::validate() const {
     }
     rep.polygons_ok = polygons_ok;
     rep.centers_inside = centers_inside;
-    bool ok = ids_ok && area_ok && cells_lt3==0 && neighbors_symmetric && edge_orientation_ok && edges_match_cells && polygons_ok && centers_inside;
-    rep.ok = ok;
+
+    rep.ok = ids_ok && area_ok && cells_lt3 == 0 && neighbors_symmetric &&
+             edge_orientation_ok && edges_match_cells && polygons_ok && centers_inside;
     return rep;
 }
 
@@ -1660,112 +2230,197 @@ inline void saveMesh(const Mesh& mesh, const std::string& path, const worldsim::
     std::filesystem::path p(path);
     if (p.has_parent_path()) std::filesystem::create_directories(p.parent_path());
     worldsim::JsonValue doc = mesh.toDict(true, fields);
-    std::ofstream out(p);
+    std::ofstream out(p, std::ios::binary);
     if (!out) throw std::runtime_error("save_mesh: cannot open file");
-    out << worldsim::dump(doc);
+    out << mesh_detail::dumpJsonPrecise(doc);
     out.close();
 }
-inline void save_mesh(const Mesh& mesh, const std::string& path, const worldsim::JsonValue* fields = nullptr) { saveMesh(mesh,path,fields); }
+inline void save_mesh(const Mesh& mesh, const std::string& path, const worldsim::JsonValue* fields = nullptr) { saveMesh(mesh, path, fields); }
 
 inline Mesh loadMesh(const std::string& path) {
-    std::ifstream in(path);
+    std::ifstream in(path, std::ios::binary);
     if (!in) throw std::runtime_error("load_mesh: cannot open file");
-    std::stringstream ss; ss << in.rdbuf();
+    std::stringstream ss;
+    ss << in.rdbuf();
     worldsim::JsonValue doc = worldsim::parse(ss.str());
     return Mesh::fromDict(doc);
 }
 inline Mesh load_mesh(const std::string& path) { return loadMesh(path); }
 
-inline void saveFields(const std::string& path, const worldsim::JsonValue& fields) {
-    std::filesystem::path p(path);
-    if (p.has_parent_path()) std::filesystem::create_directories(p.parent_path());
+inline void saveFields(const std::string& path,
+                       const worldsim::JsonValue& fields,
+                       const worldsim::JsonValue* meta = nullptr) {
+    if (!fields.is_object() || fields.as_object().empty())
+        throw std::invalid_argument("save_fields: fields must be a non-empty mapping");
+    worldsim::JsonObject normalized;
+    int n = -1;
+    for (const auto& kv : fields.as_object()) {
+        worldsim::JsonValue norm =
+            mesh_detail::normalizeFieldJson(kv.first, kv.second, -1, false);
+        int len = static_cast<int>(norm.get("values").size());
+        if (n < 0) n = len;
+        else if (len != n)
+            throw std::invalid_argument("save_fields: fields of different lengths");
+        normalized.push_back({kv.first, std::move(norm)});
+    }
     worldsim::JsonValue doc(worldsim::JsonObject{});
     doc.set("schema", SCHEMA);
     doc.set("version", VERSION);
-    // counts cells from first field array size
-    std::size_t n = 0;
-    if (fields.is_object() && !fields.as_object().empty()) {
-        for (const auto& kv : fields.as_object()) {
-            if (kv.second.is_array()) { n = kv.second.as_array().size(); break; }
-        }
-    }
     worldsim::JsonValue counts(worldsim::JsonObject{});
     counts.set("cells", (long long)n);
     doc.set("counts", counts);
-    // fields
     worldsim::JsonValue fdoc(worldsim::JsonObject{});
-    if (fields.is_object()) {
-        for (const auto& kv : fields.as_object()) fdoc.set(kv.first, kv.second);
-    }
+    for (auto& kv : normalized) fdoc.set(kv.first, kv.second);
     doc.set("fields", fdoc);
-    std::ofstream out(p);
+    if (meta) {
+        if (!meta->is_object())
+            throw std::invalid_argument("save_fields: meta must be mapping");
+        doc.set("fieldsMeta", *meta);
+    }
+    std::filesystem::path p(path);
+    if (p.has_parent_path()) std::filesystem::create_directories(p.parent_path());
+    std::ofstream out(p, std::ios::binary);
     if (!out) throw std::runtime_error("save_fields: cannot open file");
-    out << worldsim::dump(doc);
+    out << mesh_detail::dumpJsonPrecise(doc);
     out.close();
 }
-inline void save_fields(const std::string& path, const worldsim::JsonValue& fields) { saveFields(path, fields); }
+inline void save_fields(const std::string& path,
+                        const worldsim::JsonValue& fields,
+                        const worldsim::JsonValue* meta = nullptr) {
+    saveFields(path, fields, meta);
+}
 
 inline std::map<std::string, std::vector<double>> loadFields(const std::string& path) {
-    std::ifstream in(path);
+    std::ifstream in(path, std::ios::binary);
     if (!in) throw std::runtime_error("load_fields: cannot open file");
-    std::stringstream ss; ss << in.rdbuf();
+    std::stringstream ss;
+    ss << in.rdbuf();
     worldsim::JsonValue doc = worldsim::parse(ss.str());
-    std::map<std::string, std::vector<double>> out;
-    if (doc.contains("fields")) {
-        const worldsim::JsonValue& f = doc.get("fields");
-        if (f.is_object()) {
-            for (const auto& kv : f.as_object()) {
-                if (kv.second.is_array()) {
-                    std::vector<double> arr;
-                    for (const auto& v : kv.second.as_array()) arr.push_back(v.as_number());
-                    out[kv.first] = arr;
-                }
-            }
+    if (!doc.is_object())
+        throw std::invalid_argument("load_fields: root must be object");
+    int expected_n = -1;
+    if (const worldsim::JsonValue* counts = doc.find("counts")) {
+        if (counts->is_object() && counts->contains("cells")) {
+            const auto& cv = counts->get("cells");
+            if (!cv.is_number() || !std::isfinite(cv.as_number()) ||
+                std::floor(cv.as_number()) != cv.as_number() || cv.as_number() < 0.0)
+                throw std::invalid_argument("load_fields: bad counts.cells");
+            expected_n = static_cast<int>(cv.as_number());
         }
     }
-    if (out.empty()) throw std::runtime_error("load_fields: no fields");
+    const worldsim::JsonValue* fields = doc.find("fields");
+    if (!fields || !fields->is_object())
+        throw std::invalid_argument("load_fields: no fields in file");
+    std::map<std::string, std::vector<double>> out;
+    std::size_t common_len = 0;
+    bool first_field = true;
+    for (const auto& kv : fields->as_object()) {
+        worldsim::JsonValue norm = mesh_detail::normalizeFieldJson(
+            kv.first, kv.second, expected_n, expected_n >= 0);
+        const worldsim::JsonValue* valsp = norm.find("values");
+        const auto& vals = valsp->as_array();
+        std::vector<double> arr;
+        arr.reserve(vals.size());
+        for (const auto& v : vals) arr.push_back(v.as_number());
+        if (first_field) {
+            common_len = arr.size();
+            first_field = false;
+        } else if (arr.size() != common_len) {
+            throw std::invalid_argument("load_fields: fields of different lengths");
+        }
+        out[kv.first] = std::move(arr);
+    }
+    if (out.empty())
+        throw std::invalid_argument("load_fields: no fields in file");
     return out;
 }
 inline auto load_fields(const std::string& path) { return loadFields(path); }
-inline bool checkCellPolygon(const Cell& c, double radius_m) { (void)radius_m;
-    if (c.polygon.empty()) return false;
+
+// Port of _check_cell_polygon(): validates polygon structure/range/closure and
+// returns (ok, signed spherical fan area in steradians).
+inline std::pair<bool, double> checkCellPolygonArea(const Cell& c) {
+    if (c.polygon.empty()) return {false, 0.0};
+    double clon = c.center_lon;
+    double clat = c.center_lat;
+    if (!std::isfinite(clon) || !std::isfinite(clat)) return {false, 0.0};
+    if (clat < -90.0 || clat > 90.0 || clon < -180.0 || clon > 180.0)
+        return {false, 0.0};
+    double total_area = 0.0;
     for (const auto& piece : c.polygon) {
-        if (piece.empty()) return false;
+        if (piece.size() != 1) return {false, 0.0};
         const auto& ring = piece[0];
-        if (ring.size() < 4) return false;
-        // closure
-        if (ring.front().lon != ring.back().lon || ring.front().lat != ring.back().lat) return false;
-        // finite
-        for (const auto& pt : ring) {
-            if (!std::isfinite(pt.lon) || !std::isfinite(pt.lat)) return false;
-            if (pt.lon < -180.0-1e-12 || pt.lon > 180.0+1e-12) return false;
-            if (pt.lat < -90.0-1e-12 || pt.lat > 90.0+1e-12) return false;
+        if (ring.size() < 4) return {false, 0.0};
+        std::size_t m = ring.size();
+        std::vector<double> lons(m), lats(m);
+        for (std::size_t k = 0; k < m; ++k) {
+            double lon = ring[k].lon;
+            double lat = ring[k].lat;
+            if (!std::isfinite(lon) || !std::isfinite(lat)) return {false, 0.0};
+            if (lon < -180.0 - 1e-12 || lon > 180.0 + 1e-12 ||
+                lat < -90.0 - 1e-12 || lat > 90.0 + 1e-12)
+                return {false, 0.0};
+            lons[k] = std::max(-180.0, std::min(180.0, lon));
+            lats[k] = std::max(-90.0, std::min(90.0, lat));
         }
+        if (!(lons[0] == lons[m - 1] && lats[0] == lats[m - 1]))
+            return {false, 0.0};
+        std::vector<std::array<double,3>> xyz(m);
+        for (std::size_t k = 0; k < m; ++k)
+            xyz[k] = xyzScalar(lons[k], lats[k]);
+        // Signed fan from xyz[0]: triangles (q=xyz[0], a=xyz[i], b=xyz[i+1]),
+        // i = 1 .. m-3 (same slices as _signed_fan_angle(xyz[0], xyz[1:-2], xyz[2:-1])).
+        const auto& q = xyz[0];
+        double piece_area = 0.0;
+        for (std::size_t i = 1; i + 2 < m; ++i) {
+            const auto& a = xyz[i];
+            const auto& b = xyz[i + 1];
+            double cx = a[1] * b[2] - a[2] * b[1];
+            double cy = a[2] * b[0] - a[0] * b[2];
+            double cz = a[0] * b[1] - a[1] * b[0];
+            double det = q[0] * cx + q[1] * cy + q[2] * cz;
+            double den = 1.0 + (q[0] * a[0] + q[1] * a[1] + q[2] * a[2])
+                        + (a[0] * b[0] + a[1] * b[1] + a[2] * b[2])
+                        + (b[0] * q[0] + b[1] * q[1] + b[2] * q[2]);
+            piece_area += 2.0 * std::atan2(det, den);
+        }
+        if (!std::isfinite(piece_area) || piece_area <= 0.0) return {false, 0.0};
+        total_area += piece_area;
     }
-    return true;
+    return {true, total_area};
+}
+
+inline bool checkCellPolygon(const Cell& c, double radius_m) {
+    (void)radius_m;
+    return checkCellPolygonArea(c).first;
 }
 inline bool _check_cell_polygon(const Cell& c, double radius_m) { return checkCellPolygon(c, radius_m); }
 
 inline bool centerInsidePolygon(const Cell& c, bool check_valid) {
     if (check_valid) {
-        if (!checkCellPolygon(c, 1.0)) return false;
+        if (!checkCellPolygonArea(c).first) return false;
     }
+    if (!std::isfinite(c.center_lon) || !std::isfinite(c.center_lat)) return false;
     auto q = xyzScalar(c.center_lon, c.center_lat);
+    auto ringXyz = [](const vector_regions::Ring& ring) {
+        std::vector<std::array<double,3>> rx;
+        rx.reserve(ring.size());
+        for (const auto& pt : ring) rx.push_back(xyzScalar(pt.lon, pt.lat));
+        return rx;
+    };
     for (const auto& piece : c.polygon) {
-        if (piece.empty()) continue;
-        std::vector<std::array<double,3>> ring_xyz;
-        for (const auto& pt : piece[0]) ring_xyz.push_back(xyzScalar(pt.lon, pt.lat));
+        if (piece.empty()) return false;
+        std::vector<std::array<double,3>> ring_xyz = ringXyz(piece[0]);
         if (pointInRingXyz(q, ring_xyz)) return true;
     }
-    // shifted lon for antimeridian cells
+    // Center lies on the ±180° seam (artificial cut inside a cell): probe a
+    // small shift in both directions, matching Python _center_inside_polygon.
     if (std::fabs(c.center_lon + 180.0) < 1e-9 && c.polygon.size() > 1) {
         for (double shift : {-1e-6, 1e-6}) {
             double lon_p = normalizeLon(c.center_lon + shift);
             auto q2 = xyzScalar(lon_p, c.center_lat);
             for (const auto& piece : c.polygon) {
-                if (piece.empty()) continue;
-                std::vector<std::array<double,3>> ring_xyz;
-                for (const auto& pt : piece[0]) ring_xyz.push_back(xyzScalar(pt.lon, pt.lat));
+                if (piece.empty()) return false;
+                std::vector<std::array<double,3>> ring_xyz = ringXyz(piece[0]);
                 if (pointInRingXyz(q2, ring_xyz)) return true;
             }
         }
@@ -1782,7 +2437,9 @@ inline worldsim::JsonValue polygonToJson(const std::vector<vector_regions::Polyg
         for (const auto& ring : piece) {
             worldsim::JsonArray ring_arr;
             for (const auto& pt : ring) {
-                worldsim::JsonArray ptarr; ptarr.push_back(pt.lon); ptarr.push_back(pt.lat);
+                worldsim::JsonArray ptarr;
+                ptarr.push_back(pt.lon);
+                ptarr.push_back(pt.lat);
                 ring_arr.push_back(worldsim::JsonValue(std::move(ptarr)));
             }
             out_piece.push_back(worldsim::JsonValue(std::move(ring_arr)));
@@ -1794,40 +2451,30 @@ inline worldsim::JsonValue polygonToJson(const std::vector<vector_regions::Polyg
 inline auto _polygon_to_json(const std::vector<vector_regions::PolygonPiece>& polygon) { return polygonToJson(polygon); }
 
 inline std::vector<vector_regions::PolygonPiece> polygonFromJson(const worldsim::JsonValue& polygon) {
-    std::vector<vector_regions::PolygonPiece> out;
-    if (!polygon.is_array()) return out;
-    for (const auto& piecev : polygon.as_array()) {
-        vector_regions::PolygonPiece piece;
-        if (!piecev.is_array()) continue;
-        for (const auto& ringv : piecev.as_array()) {
-            vector_regions::Ring ring;
-            if (!ringv.is_array()) continue;
-            for (const auto& ptv : ringv.as_array()) {
-                if (!ptv.is_array() || ptv.as_array().size()<2) continue;
-                vector_regions::LonLat pt;
-                pt.lon = ptv.as_array()[0].as_number();
-                pt.lat = ptv.as_array()[1].as_number();
-                ring.push_back(pt);
-            }
-            piece.push_back(ring);
-        }
-        out.push_back(piece);
-    }
-    return out;
+    return mesh_detail::parsePolygonStrict(polygon, -1);
 }
-inline auto _polygon_from_json(const worldsim::JsonValue& polygon, int pos) { (void)pos; return polygonFromJson(polygon); }
+inline auto _polygon_from_json(const worldsim::JsonValue& polygon, int pos) {
+    return mesh_detail::parsePolygonStrict(polygon, pos);
+}
 
-// validate_field_array: returns vector<double> (for float64) - simplified
-inline std::vector<double> validateFieldArray(const std::string& name, const std::vector<double>& arr, int n_cells) {
-    // name validation basic
-    for (char ch : name) {
-        if (!(std::isalnum((unsigned char)ch) || ch=='_')) throw std::invalid_argument("invalid field name");
-    }
-    if ((int)arr.size() != n_cells) throw std::invalid_argument("field size mismatch");
-    for (double v : arr) if (!std::isfinite(v)) throw std::invalid_argument("field non-finite");
+// validate_field_array: validates a float64 field (name, length, finiteness).
+inline std::vector<double> validateFieldArray(const std::string& name,
+                                              const std::vector<double>& arr,
+                                              int n_cells) {
+    if (!mesh_detail::isValidFieldName(name))
+        throw std::invalid_argument("invalid field name: " + name);
+    if (static_cast<int>(arr.size()) != n_cells)
+        throw std::invalid_argument("field " + name + ": length mismatch");
+    for (double v : arr)
+        if (!std::isfinite(v))
+            throw std::invalid_argument("field " + name + ": NaN/inf not allowed");
     return arr;
 }
-inline std::vector<double> _validate_field_array(const std::string& name, const std::vector<double>& arr, int n_cells) { return validateFieldArray(name, arr, n_cells); }
+inline std::vector<double> _validate_field_array(const std::string& name,
+                                                 const std::vector<double>& arr,
+                                                 int n_cells) {
+    return validateFieldArray(name, arr, n_cells);
+}
 
 // mesh_meta
 inline worldsim::JsonValue meshMeta(const Mesh& mesh) {
@@ -1835,14 +2482,14 @@ inline worldsim::JsonValue meshMeta(const Mesh& mesh) {
     meta.set("schema", SCHEMA);
     meta.set("version", VERSION);
     worldsim::JsonValue body(worldsim::JsonObject{});
-    body.set("radiusKm", mesh.radius_m/1000.0);
+    body.set("radiusKm", mesh.radius_m / 1000.0);
     body.set("strategy", mesh.strategy);
     body.set("params", mesh.params);
     meta.set("body", body);
     worldsim::JsonValue counts(worldsim::JsonObject{});
     counts.set("cells", (long long)mesh.cells.size());
     counts.set("edges", (long long)mesh.edges.size());
-    counts.set("faces", nFaces((int)mesh.cells.size()));
+    counts.set("faces", nFaces(static_cast<int>(mesh.cells.size())));
     meta.set("counts", counts);
     worldsim::JsonValue index(worldsim::JsonObject{});
     index.set("method", LOOKUP_METHOD);
@@ -1852,13 +2499,112 @@ inline worldsim::JsonValue meshMeta(const Mesh& mesh) {
 }
 inline worldsim::JsonValue _mesh_meta(const Mesh& mesh) { return meshMeta(mesh); }
 
-// pack_mesh_arrays: return JsonValue with arrays
-inline worldsim::JsonValue packMeshArrays(const Mesh& mesh) {
+// pack_mesh_arrays: JSON adaptation of the Python npz array packer ([G7]).
+// Keys match _pack_mesh_arrays() (arrays as JSON lists; "meta" is an object
+// instead of a JSON-encoded 0-d string array, "fields_meta" is an object).
+inline worldsim::JsonValue packMeshArrays(const Mesh& mesh,
+                                          const worldsim::JsonValue* fields = nullptr) {
+    int n = static_cast<int>(mesh.cells.size());
+    FlatPolygons flat = flattenPolygons(mesh);
     worldsim::JsonValue doc(worldsim::JsonObject{});
     doc.set("meta", meshMeta(mesh));
+
+    worldsim::JsonArray centers_lonlat;
+    centers_lonlat.reserve(mesh.cells.size());
+    worldsim::JsonArray areas_m2;
+    areas_m2.reserve(mesh.cells.size());
+    worldsim::JsonArray neighbors_offsets;
+    neighbors_offsets.reserve(mesh.cells.size() + 1);
+    worldsim::JsonArray neighbors_ids;
+    neighbors_offsets.push_back(0);
+    for (const Cell& c : mesh.cells) {
+        worldsim::JsonArray pt;
+        pt.push_back(c.center_lon);
+        pt.push_back(c.center_lat);
+        centers_lonlat.push_back(worldsim::JsonValue(std::move(pt)));
+        areas_m2.push_back(c.area_m2);
+        for (int v : c.neighbors) neighbors_ids.push_back(v);
+        neighbors_offsets.push_back((long long)neighbors_ids.size());
+    }
+    doc.set("centers_lonlat", worldsim::JsonValue(std::move(centers_lonlat)));
+    doc.set("areas_m2", worldsim::JsonValue(std::move(areas_m2)));
+    doc.set("neighbors_offsets", worldsim::JsonValue(std::move(neighbors_offsets)));
+    doc.set("neighbors_ids", worldsim::JsonValue(std::move(neighbors_ids)));
+
+    std::vector<std::array<double,3>> cxyz = mesh.centers_xyz;
+    if (cxyz.size() != mesh.cells.size()) {
+        cxyz.resize(mesh.cells.size());
+        for (std::size_t i = 0; i < mesh.cells.size(); ++i)
+            cxyz[i] = xyzScalar(mesh.cells[i].center_lon, mesh.cells[i].center_lat);
+    }
+    worldsim::JsonArray centers_xyz;
+    centers_xyz.reserve(cxyz.size());
+    for (const auto& p : cxyz) {
+        worldsim::JsonArray arr;
+        arr.push_back(p[0]);
+        arr.push_back(p[1]);
+        arr.push_back(p[2]);
+        centers_xyz.push_back(worldsim::JsonValue(std::move(arr)));
+    }
+    doc.set("centers_xyz", worldsim::JsonValue(std::move(centers_xyz)));
+
+    worldsim::JsonArray edges_ab;
+    edges_ab.reserve(mesh.edges.size());
+    worldsim::JsonArray edges_length_m;
+    edges_length_m.reserve(mesh.edges.size());
+    worldsim::JsonArray edges_shared_length_m;
+    edges_shared_length_m.reserve(mesh.edges.size());
+    for (const Edge& ed : mesh.edges) {
+        worldsim::JsonArray ab;
+        ab.push_back(ed.a);
+        ab.push_back(ed.b);
+        edges_ab.push_back(worldsim::JsonValue(std::move(ab)));
+        edges_length_m.push_back(ed.length_m);
+        edges_shared_length_m.push_back(ed.shared_length_m);
+    }
+    doc.set("edges_ab", worldsim::JsonValue(std::move(edges_ab)));
+    doc.set("edges_length_m", worldsim::JsonValue(std::move(edges_length_m)));
+    doc.set("edges_shared_length_m", worldsim::JsonValue(std::move(edges_shared_length_m)));
+
+    worldsim::JsonArray poly_offsets, poly_piece_offsets, poly_ring_sizes, poly_lonlat;
+    for (int v : flat.cell_offsets) poly_offsets.push_back(v);
+    for (int v : flat.piece_offsets) poly_piece_offsets.push_back(v);
+    for (int v : flat.ring_sizes) poly_ring_sizes.push_back(v);
+    for (const auto& p : flat.lonlat) {
+        worldsim::JsonArray pt;
+        pt.push_back(p[0]);
+        pt.push_back(p[1]);
+        poly_lonlat.push_back(worldsim::JsonValue(std::move(pt)));
+    }
+    doc.set("polygon_offsets", worldsim::JsonValue(std::move(poly_offsets)));
+    doc.set("polygon_piece_offsets", worldsim::JsonValue(std::move(poly_piece_offsets)));
+    doc.set("polygon_ring_sizes", worldsim::JsonValue(std::move(poly_ring_sizes)));
+    doc.set("polygon_lonlat", worldsim::JsonValue(std::move(poly_lonlat)));
+
+    if (fields) {
+        if (!fields->is_object())
+            throw std::invalid_argument("pack_mesh_arrays: fields must be mapping");
+        worldsim::JsonObject fields_meta;
+        for (const auto& kv : fields->as_object()) {
+            worldsim::JsonValue norm =
+                mesh_detail::normalizeFieldJson(kv.first, kv.second, n);
+            std::string key = "fields/" + kv.first;
+            const worldsim::JsonValue* vp = norm.find("values");
+            doc.set(key, *vp);
+            const worldsim::JsonValue* dp = norm.find("dtype");
+            worldsim::JsonValue fm(worldsim::JsonObject{});
+            fm.set("dtype", dp->as_string());
+            fields_meta.push_back({kv.first, std::move(fm)});
+        }
+        if (!fields_meta.empty())
+            doc.set("fields_meta", worldsim::JsonValue(std::move(fields_meta)));
+    }
     return doc;
 }
-inline worldsim::JsonValue _pack_mesh_arrays(const Mesh& mesh) { return packMeshArrays(mesh); }
+inline worldsim::JsonValue _pack_mesh_arrays(const Mesh& mesh,
+                                             const worldsim::JsonValue* fields = nullptr) {
+    return packMeshArrays(mesh, fields);
+}
 
 // point-in-ring xyz already defined.
 
