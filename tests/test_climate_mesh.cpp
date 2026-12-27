@@ -17,8 +17,14 @@ static bool approx(double a, double b, double tol = 1e-6) {
     return std::fabs(a - b) <= tol;
 }
 
+// buildMesh(6371) is heavy (40962 cells); build once per test binary.
+static clim::Mesh& defaultMesh() {
+    static clim::Mesh mesh = clim::buildMesh(6371.0);
+    return mesh;
+}
+
 TEST_CASE("climate mesh: build topology") {
-    auto m = clim::buildMesh(6371.0);
+    auto& m = defaultMesh();
     CHECK(m.nCells() == 40962);
     CHECK(m.nEdges() == 122880);
     CHECK(clim::nFaces(m.nCells()) == 81920);
@@ -36,7 +42,7 @@ TEST_CASE("climate mesh: build topology") {
 }
 
 TEST_CASE("climate mesh: golden first cell") {
-    auto m = clim::buildMesh(6371.0);
+    auto& m = defaultMesh();
     CHECK(approx(m.cells[0].center_lon, -180.0, 1e-9));
     CHECK(approx(m.cells[0].center_lat, 0.0, 1e-9));
     CHECK(approx(m.cells[0].area_m2, 12344404362.02668, 1.0));
@@ -45,21 +51,21 @@ TEST_CASE("climate mesh: golden first cell") {
 }
 
 TEST_CASE("climate mesh: area sum") {
-    auto m = clim::buildMesh(6371.0);
+    auto& m = defaultMesh();
     auto r = m.validate();
     CHECK(approx(r.area_sum_m2, r.sphere_area_m2, 1e3));
     CHECK(r.area_rel_error < 1e-12);
 }
 
 TEST_CASE("climate mesh: nearest center") {
-    auto m = clim::buildMesh(6371.0);
+    auto& m = defaultMesh();
     int idx = m.nearestCenterIndex(0.0, 0.0);
     CHECK(idx >= 0);
     CHECK(idx < m.nCells());
 }
 
 TEST_CASE("climate mesh: cell index round trip center") {
-    auto m = clim::buildMesh(6371.0);
+    auto& m = defaultMesh();
     for (int i = 0; i < 5; ++i) {
         int ci = m.cellIndex(m.cells[i].center_lat, m.cells[i].center_lon);
         CHECK(ci == i);
@@ -78,7 +84,7 @@ TEST_CASE("climate mesh: point in ring") {
 }
 
 TEST_CASE("climate mesh: save load mesh round trip") {
-    auto m = clim::buildMesh(6371.0);
+    auto& m = defaultMesh();
     // use smaller freq for speed? Already built default; save subset? Use default.
     const std::string path =
         (std::filesystem::temp_directory_path() / "riftfall_climate_mesh_roundtrip.json").string();
@@ -94,7 +100,7 @@ TEST_CASE("climate mesh: save load mesh round trip") {
 }
 
 TEST_CASE("climate mesh: save load fields round trip") {
-    auto m = clim::buildMesh(6371.0);
+    auto& m = defaultMesh();
     std::vector<double> field(m.nCells(), 1.5);
     riftfall::sgm::worldsim::JsonValue fields(riftfall::sgm::worldsim::JsonObject{});
     riftfall::sgm::worldsim::JsonArray arr;
@@ -111,7 +117,7 @@ TEST_CASE("climate mesh: save load fields round trip") {
 }
 
 TEST_CASE("climate mesh: to cell graph") {
-    auto m = clim::buildMesh(6371.0);
+    auto& m = defaultMesh();
     auto g = m.toCellGraph();
     CHECK((int)g.domains.size() == m.nCells());
     CHECK((int)g.edges.size() == m.nEdges());
