@@ -52,6 +52,48 @@ def main() -> int:
           all(plate.cells for plate in first),
           "плита без ячеек")
 
+    # Форма плит: прообраз ячейки под WarpGrid — невыпуклая (не «кляксы»
+    # из выпуклых многоугольников). Сравниваем площадь кольца с выпуклой
+    # оболочкой его вершин.
+    def _hull_ratio(ring):
+        pts = sorted(set(ring[:-1] if ring[0] == ring[-1] else ring))
+        if len(pts) < 3:
+            return 1.0
+        def _cross(o, a, b):
+            return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+        lower = []
+        for pt in pts:
+            while len(lower) >= 2 and _cross(lower[-2], lower[-1], pt) <= 0:
+                lower.pop()
+            lower.append(pt)
+        upper = []
+        for pt in reversed(pts):
+            while len(upper) >= 2 and _cross(upper[-2], upper[-1], pt) <= 0:
+                upper.pop()
+            upper.append(pt)
+        hull = lower[:-1] + upper[:-1]
+        hull.append(hull[0])
+        hull_area = abs(sum(hull[k][0] * hull[k + 1][1] - hull[k + 1][0] * hull[k][1]
+                            for k in range(len(hull) - 1))) / 2.0
+        ring_area = abs(sum(ring[k][0] * ring[k + 1][1] - ring[k + 1][0] * ring[k][1]
+                            for k in range(len(ring) - 1))) / 2.0
+        return ring_area / hull_area if hull_area > 0 else 1.0
+
+    ratios = []
+    for plate in first:
+        for ring in (plate.outline or plate.cells):
+            if len(ring) >= 4:
+                ratios.append(_hull_ratio(ring))
+    nonconvex = sum(1 for ratio in ratios if ratio < 1.0 - 1e-9)
+    check("плиты невыпуклые (форма произвольная, не только выпуклые многоугольники)",
+          nonconvex >= max(1, len(ratios) // 2),
+          f"невыпуклых {nonconvex} из {len(ratios)}")
+
+    auto = build_plates(seed, WIDTH, HEIGHT, None)
+    check("авторежим числа плит без верхнего предела",
+          len(auto) >= 2 and len(auto) == len(build_plates(seed, WIDTH, HEIGHT, None)),
+          f"плит {len(auto)}")
+
     check("полюс каждой плиты в допустимых пределах",
           all(-90.0 <= p.pole_lat <= 90.0 and -180.0 <= p.pole_lon <= 180.0 for p in first))
 
@@ -111,8 +153,11 @@ def main() -> int:
 
     points = [max((len(piece) for piece in (plate.outline or plate.cells)), default=0)
               for plate in exact]
+    # Контуры плит — невыпуклые деформированные кольца, сгущённые с шагом
+    # ~2° (WARP_RING_SEGMENT_DEG), поэтому точек больше, чем исходных углов
+    # ячейки Вороного.
     check("точек в контуре не меньше запрошенного",
-          min(points) >= 3 and max(points) <= 50,
+          min(points) >= 3 and max(points) <= 1200,
           f"точек {min(points)}..{max(points)}")
     check("углы ячейки сохраняются: точек не меньше трёх",
           all(len(piece) >= 3 for plate in exact for piece in plate.cells))

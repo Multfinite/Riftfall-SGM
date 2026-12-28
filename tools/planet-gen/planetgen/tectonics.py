@@ -35,7 +35,8 @@ def _rotate(v, axis, angle):
 
 
 def advance_plates(plates: list[Plate], dt_my: float, *,
-                   width: float = 360.0, height: float = 180.0) -> list[Plate]:
+                   width: float = 360.0, height: float = 180.0,
+                   warp=None) -> list[Plate]:
     """Сдвинуть все плиты на `dt_my` млн лет и пересчитать их геометрию.
 
     Ячейки, площади и контуры строятся векторно (степенная диаграмма +
@@ -78,20 +79,15 @@ def advance_plates(plates: list[Plate], dt_my: float, *,
             weights[i] = max(weights[i], need) + 1e-3
         cells_vv, _edges_vv = vector_voronoi(
             sites_ll, weights=power_weights_from_sphere(weights))
-    areas_frac = coverage_cell_areas(cells_vv)
+    # Та же деформация, что в build_plates (warp): форма плит невыпуклая,
+    # общие рёбра соседей совпадают точно.
+    from .plates import _deform_cell_rings
+    map_cells, deformed_rings = _deform_cell_rings(cells_vv, warp)
+    areas_frac = coverage_cell_areas(deformed_rings)
     areas = [areas_frac.get(i, 0.0) * width * height for i in range(count)]
-    cells = []
-    for i in range(count):
-        poly = cells_vv.get(i, [])
-        if not poly:
-            cells.append([])
-            continue
-        # Та же нормализация, что в build_plates: замкнутое кольцо без modulo
-        # (lon=180 -> x=360) и по часовой стрелке.
-        map_poly = _map_cell_ring(poly)
-        cells.append([map_poly] if len(map_poly) >= 3 else [])
+    cells = [list(map_cells.get(i, [])) for i in range(count)]
     outlines = build_vector_coverage(seeds, weights, width=width, height=height,
-                                    plate_count=count)
+                                    plate_count=count, warp=warp)
 
     out = []
     for index, plate in enumerate(plates):
@@ -450,7 +446,8 @@ def latest_snapshot(directory) -> tuple[list[Plate], float, str] | None:
 def run_steps(plates: list[Plate], steps: int, dt_my: float, out_dir, *,
               resume_dir=None, grid=(720, 360), width: float = 360.0,
               height: float = 180.0, points_range: tuple[int, int] = (24, 160),
-                        export_history: bool = True, world_id: str = "earth-0") -> dict:
+                        export_history: bool = True, world_id: str = "earth-0",
+                        warp=None) -> dict:
     """Пройти `steps` шагов по `dt_my` млн лет, сохраняя снимки и историю плит.
 
     Resume: если `resume_dir` задан и содержит снимок, старт берётся с его
@@ -478,7 +475,7 @@ def run_steps(plates: list[Plate], steps: int, dt_my: float, out_dir, *,
     if export_history:
         history_frames.append(_history_frame(plates, t_my, width, height, boundaries=bounds))
     for _ in range(steps):
-        plates = advance_plates(plates, dt_my, width=width, height=height)
+        plates = advance_plates(plates, dt_my, width=width, height=height, warp=warp)
         t_my = round(t_my + dt_my, 6)
         bounds = classify_boundaries_vector(plates, width=width, height=height, grid=grid)
         if out is not None:

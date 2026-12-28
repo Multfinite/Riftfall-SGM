@@ -206,7 +206,7 @@ def make_sphere_fbm(rng, base_cells: int, octaves: int = 4, gain: float = 0.5,
 
 
 def _plate_neighbours(seeds, plate_count: int, samples: int = 240, half_w=None,
-                      offset_east=None, offset_north=None):
+                      warp=None):
     """Соседи плит по ячейкам Вороного.
 
     Перебирать все плиты в каждой точке слишком дорого: сорок восемь плит на
@@ -230,8 +230,8 @@ def _plate_neighbours(seeds, plate_count: int, samples: int = 240, half_w=None,
             py = cos_lat * math.sin(lon)
             # Точка и зёрна обязаны быть в одном базисе: `_unit` возвращает
             # Z-вверх, поэтому здесь тоже (x, y, z) = (cos·cos, cos·sin, sin).
-            rx, ry, rz = _displaced(px, py, sin_lat, offset_east, offset_north,
-                                    u, (j + 0.5) / rows, samples, rows)
+            rx, ry, rz = _displace_warp(warp, px, py, sin_lat,
+                                        u, (j + 0.5) / rows)
             best, best_s = 0, 2.0
             for index, (sx, sy, sz) in enumerate(seeds):
                 value = 1.0 - (rx * sx + ry * sy + rz * sz) - half_w[index]
@@ -249,8 +249,8 @@ def _plate_neighbours(seeds, plate_count: int, samples: int = 240, half_w=None,
                 qx = math.cos(lat2) * math.cos(lon2)
                 qy = math.cos(lat2) * math.sin(lon2)
                 qz = math.sin(lat2)
-                qx, qy, qz = _displaced(qx, qy, qz, offset_east, offset_north,
-                                        (ni + 0.5) / samples, v2, samples, rows)
+                qx, qy, qz = _displace_warp(warp, qx, qy, qz,
+                                            (ni + 0.5) / samples, v2)
                 other, other_s = 0, 2.0
                 for index, (sx, sy, sz) in enumerate(seeds):
                     value = 1.0 - (qx * sx + qy * sy + qz * sz) - half_w[index]
@@ -351,8 +351,15 @@ def _velocity_field(seeds, motions, cont_values, samples_x: int, samples_y: int,
     return closing
 
 
+def _displace_warp(warp, px, py, pz, u: float, v: float):
+    """Сдвинуть точку сферы общим диффеоморфизмом (или оставить как есть)."""
+    if warp is None:
+        return (px, py, pz)
+    return warp.displace(px, py, pz, u, v)
+
+
 def _blurred_crust(seeds, cont_values, samples_x: int, samples_y: int, blur_passes: int,
-                   half_w=None, offset_east=None, offset_north=None, labels_out=None):
+                   half_w=None, warp=None, labels_out=None):
     """Гладкая доля континентальной коры: карта коры, размытая по сетке.
 
     Считать долю по соседям в каждой точке оказалось ненадёжно: если граф
@@ -376,9 +383,8 @@ def _blurred_crust(seeds, cont_values, samples_x: int, samples_y: int, blur_pass
             # Кора считается по той же сдвинутой точке, что и высоты, и в том же
             # базисе, что у зёрен: без этого берег повторял прямой стык плит,
             # а полярные шапки вообще оказывались на чужой территории.
-            rx, ry, rz = _displaced(px, py, sin_lat, offset_east, offset_north,
-                                    (i + 0.5) / samples_x, (j + 0.5) / samples_y,
-                                    samples_x, samples_y)
+            rx, ry, rz = _displace_warp(warp, px, py, sin_lat,
+                                        (i + 0.5) / samples_x, (j + 0.5) / samples_y)
             best, best_s = 0, 2.0
             for index, (sx, sy, sz) in enumerate(seeds):
                 value = 1.0 - (rx * sx + ry * sy + rz * sz) - half_w[index]
@@ -408,7 +414,7 @@ def _blurred_crust(seeds, cont_values, samples_x: int, samples_y: int, blur_pass
 
 def _boundary_grids(seeds, motions, cont_values, crust_grid, closing_grid, neighbours,
                     pair_rad, params, samples_x: int, samples_y: int, blur_passes: int,
-                    half_w=None, offset_east=None, offset_north=None):
+                    half_w=None, warp=None):
     """Вклад границ плит как гладкие поля.
 
     Раньше подъём, жёлоб и хребет считались прямо в точке: `доля_коры × скорость
@@ -439,9 +445,8 @@ def _boundary_grids(seeds, motions, cont_values, crust_grid, closing_grid, neigh
             lon = math.radians(360.0 * (i + 0.5) / samples_x - 180.0)
             px = cos_lat * math.cos(lon)
             py = cos_lat * math.sin(lon)
-            rx, ry, rz = _displaced(px, py, sin_lat, offset_east, offset_north,
-                                    (i + 0.5) / samples_x, (j + 0.5) / samples_y,
-                                    samples_x, samples_y)
+            rx, ry, rz = _displace_warp(warp, px, py, sin_lat,
+                                        (i + 0.5) / samples_x, (j + 0.5) / samples_y)
 
             best = 0
             best_spread = 2.0
@@ -521,71 +526,10 @@ def _sample_grid(grid, samples_x: int, samples_y: int, u: float, v: float) -> fl
     return top * (1.0 - ty) + bottom * ty
 
 
-def _sample_nodes(grid, samples_x: int, samples_y: int, u: float, v: float) -> float:
-    """Билинейная выборка из сетки, заданной в узлах (0…samples)."""
-    fx = u * samples_x
-    fy = v * samples_y
-    i0 = int(math.floor(fx))
-    j0 = int(math.floor(fy))
-    tx = fx - i0
-    ty = fy - j0
-    i0 %= samples_x
-    i1 = (i0 + 1) % samples_x
-    j0 = max(0, min(samples_y, j0))
-    j1 = max(0, min(samples_y, j0 + 1))
-    top = grid[j0][i0] * (1.0 - tx) + grid[j0][i1] * tx
-    bottom = grid[j1][i0] * (1.0 - tx) + grid[j1][i1] * tx
-    return top * (1.0 - ty) + bottom * ty
-
-
-def _offset_grids(warp_east, warp_north, wiggle_east, wiggle_north,
-                  warp_rad: float, wiggle_rad: float,
-                  samples_x: int = 360, samples_y: int = 180,
-                  polar_taper_deg: float = 25.0):
-    """Смещение точки выборки: искажение пространства плюс извилистость границ.
-
-    Считается один раз на грубой сетке и дальше выбирается билинейно, поэтому
-    карта коры, поля границ и основное поле видят одну и ту же геометрию. Раньше
-    кора и пояса строились по прямым биссектрисам Вороного, а искажение получало
-    только поле высот — из-за этого берег был угловатым, а горный пояс уже
-    изогнутым.
-    """
-    east = [[0.0] * (samples_x + 1) for _ in range(samples_y + 1)]
-    north = [[0.0] * (samples_x + 1) for _ in range(samples_y + 1)]
-    taper_start = max(1e-6, polar_taper_deg)
-    for j in range(samples_y + 1):
-        lat = 90.0 - 180.0 * j / samples_y
-        # Смещение гаснет к полюсу: иначе точка у полюса уезжает на десятки
-        # градусов, и полярная плита-шапка остаётся без территории.
-        taper = _smoothstep(0.0, taper_start, 90.0 - abs(lat))
-        for i in range(samples_x + 1):
-            lon = 360.0 * i / samples_x - 180.0
-            x, y, z = _unit(lat, lon)
-            east[j][i] = taper * (warp_east(x, y, z) * warp_rad
-                                  + wiggle_east(x, y, z) * wiggle_rad)
-            north[j][i] = taper * (warp_north(x, y, z) * warp_rad
-                                   + wiggle_north(x, y, z) * wiggle_rad)
-    return east, north
-
-
-def _displaced(px, py, pz, offset_east, offset_north, u: float, v: float,
-               samples_x: int, samples_y: int):
-    """Точка на сфере, сдвинутая общим смещением из `_offset_grids`."""
-    if offset_east is None:
-        return (px, py, pz)
-    base = (px, py, pz)
-    tangent_e = _normalize(_cross((0.0, 0.0, 1.0), base))
-    tangent_n = _cross(base, tangent_e)
-    step_e = _sample_nodes(offset_east, samples_x, samples_y, u, v)
-    step_n = _sample_nodes(offset_north, samples_x, samples_y, u, v)
-    return _normalize(tuple(
-        base[k] + tangent_e[k] * step_e + tangent_n[k] * step_n for k in range(3)
-    ))
-
-
 def build_field(plates: list[Plate], nx: int, ny: int, width: float, height: float,
                 seed: int, algorithm: str, params=None,
-                radius_m: float = 9556500.0, extras: dict | None = None) -> list[list[float]]:
+                radius_m: float = 9556500.0, extras: dict | None = None,
+                warp=None) -> list[list[float]]:
     """Поле высот относительно уровня моря.
 
     Уровень моря — ноль по определению, а не подбирается: доля суши задаётся
@@ -598,6 +542,10 @@ def build_field(plates: list[Plate], nx: int, ny: int, width: float, height: flo
         params = PlanetParams(plates_min=len(plates), plates_max=len(plates),
                               noise_m=550.0)
 
+    if warp is None:
+        from .warp import build_warp
+        warp = build_warp(seed, algorithm, params)
+
     rng = create(seed, "relief", algorithm)
     noise_broad = make_sphere_fbm(rng, params.noise_broad_cells,
                                   octaves=params.noise_octaves,
@@ -606,29 +554,12 @@ def build_field(plates: list[Plate], nx: int, ny: int, width: float, height: flo
     noise_hills = make_sphere_fbm(rng, params.noise_hills_cells,
                                   octaves=params.noise_octaves, gain=params.noise_gain,
                                   max_cells=params.max_noise_cells)
-    warp_east = make_sphere_fbm(rng, params.warp_cells, octaves=params.noise_octaves,
-                                gain=params.noise_gain, max_cells=params.max_noise_cells)
-    warp_north = make_sphere_fbm(rng, params.warp_cells, octaves=params.noise_octaves,
-                                 gain=params.noise_gain, max_cells=params.max_noise_cells)
-    warp_rad = math.radians(max(0.0, params.warp_amplitude_deg))
     # Извилистость границ: сдвигает пояс гор и хребет относительно прямой
     # биссектрисы Вороного. Без этого срединные хребты выглядят как царапины,
     # проведённые линейкой через весь океан.
     noise_boundary = make_sphere_fbm(rng, params.boundary_noise_cells,
                                      octaves=params.noise_octaves, gain=params.noise_gain,
                                      max_cells=params.max_noise_cells)
-    # Двухмасштабная извилистость границ: крупная октава гнёт границу целиком,
-    # мелкая даёт заливы и мысы. Смещение попадает в общую сетку смещений,
-    # поэтому им пользуются и кора, и пояса, и сами высоты.
-    wiggle_rad = math.radians(max(0.0, params.boundary_wiggle_deg))
-    wiggle_east = make_sphere_fbm(rng, params.wiggle_cells, octaves=params.noise_octaves,
-                                  gain=params.noise_gain, max_cells=params.max_noise_cells)
-    wiggle_north = make_sphere_fbm(rng, params.wiggle_cells, octaves=params.noise_octaves,
-                                   gain=params.noise_gain, max_cells=params.max_noise_cells)
-    offset_east, offset_north = _offset_grids(
-        warp_east, warp_north, wiggle_east, wiggle_north, warp_rad, wiggle_rad,
-        polar_taper_deg=params.polar_taper_deg,
-    )
     # Мелкая деталь берега: включается только у уровня моря (см. ниже), иначе
     # рябила бы по всему полю.
     noise_coast = make_sphere_fbm(rng, params.coast_noise_cells,
@@ -695,11 +626,11 @@ def build_field(plates: list[Plate], nx: int, ny: int, width: float, height: flo
     # только реальных соседей, а не все сорок восемь плит: перебор всех давал
     # шесть минут на прогон. Граф считается один раз по грубой сетке.
     neighbours = _plate_neighbours(seeds, plate_count=len(seeds), half_w=half_w,
-                                   offset_east=offset_east, offset_north=offset_north)
+                                   warp=warp)
     crust_grid, plate_labels = _blurred_crust(
         seeds, cont_values, fine_x, fine_y,
         blur_passes=max(2, int(round(crust_blend * 2))),
-        half_w=half_w, offset_east=offset_east, offset_north=offset_north,
+        half_w=half_w, warp=warp,
         labels_out=True,
     )
     # База рельефа у каждой плиты своя: у суши — высота над уровнем моря, у
@@ -715,7 +646,7 @@ def build_field(plates: list[Plate], nx: int, ny: int, width: float, height: flo
     base_grid, _ignored = _blurred_crust(
         seeds, plate_bases, fine_x, fine_y,
         blur_passes=base_passes,
-        half_w=half_w, offset_east=offset_east, offset_north=offset_north,
+        half_w=half_w, warp=warp,
     )
     closing_grid = _velocity_field(seeds, motions, cont_values, fine_x, fine_y,
                                    crust_blend, max(2, int(round(crust_blend))),
@@ -723,7 +654,7 @@ def build_field(plates: list[Plate], nx: int, ny: int, width: float, height: flo
     boundary = _boundary_grids(
         seeds, motions, cont_values, crust_grid, closing_grid, neighbours, pair_rad,
         params, fine_x, fine_y, blur_passes=max(2, int(round(crust_blend * 2))),
-        half_w=half_w, offset_east=offset_east, offset_north=offset_north,
+        half_w=half_w, warp=warp,
     )
     uplift_cap = params.max_uplift_m
 
@@ -741,10 +672,10 @@ def build_field(plates: list[Plate], nx: int, ny: int, width: float, height: flo
             lon0 = x - 180.0
             base_r = _unit(lat0, lon0)
 
-            # Искажение и извилистость берутся из общей сетки смещений: тогда
-            # кора, пояса и высоты живут на одной геометрии границ.
-            r = _displaced(base_r[0], base_r[1], base_r[2], offset_east, offset_north,
-                           x / width, y / height, fine_x, fine_y)
+            # Искажение и извилистость берутся из общей деформации: тогда
+            # кора, пояса, высоты и контуры плит живут на одной геометрии.
+            r = _displace_warp(warp, base_r[0], base_r[1], base_r[2],
+                               x / width, y / height)
 
             # 1 − cos угла до каждого зерна: монотонно по углу, без `acos`.
             rx, ry, rz = r
@@ -989,10 +920,15 @@ def solve_planet(seed: int, width: float, height: float, params, algorithm: str,
     как `seaLevelOffsetM` — он же пишется в отчёт.
     """
     from .plates import build_plates
+    from .warp import build_warp
 
     target = params.land_fraction
+    # Единая деформация сферы для плит, тектоники и поля высот.
+    warp = build_warp(seed, algorithm, params)
+    plate_count = (None if params.plates_min is None
+                   else (params.plates_min, params.plates_max))
     plates = build_plates(
-        seed, width, height, (params.plates_min, params.plates_max), algorithm,
+        seed, width, height, plate_count, algorithm,
         (params.omega_min, params.omega_max), params.omegas(), target,
         points_range=(params.plate_points_min, params.plate_points_max),
         radius_range=(params.plate_radius_min_deg, params.plate_radius_max_deg),
@@ -1005,6 +941,7 @@ def solve_planet(seed: int, width: float, height: float, params, algorithm: str,
         cap_radius_deg=params.polar_cap_radius_deg,
         land_elevation=(params.land_elevation_min_m, params.land_elevation_max_m),
         ocean_depth=(params.ocean_depth_min_m, params.ocean_depth_max_m),
+        warp=warp,
     )
 
     # Тектоника во времени: шаг вперёд (или продолжение с сохранённого момента)
@@ -1021,6 +958,7 @@ def solve_planet(seed: int, width: float, height: float, params, algorithm: str,
             width=width, height=height,
             points_range=(params.plate_points_min, params.plate_points_max),
                         export_history=True,
+                        warp=warp,
         )
         plates = _tec["plates"]
         params_tectonics = _tec["summary"]
@@ -1031,7 +969,7 @@ def solve_planet(seed: int, width: float, height: float, params, algorithm: str,
         # поэтому собираются в один словарь, а не теряются в локальной копии.
         holder = extras if extras is not None else {}
         built = build_field(current_plates, *params.grid, width, height, seed, algorithm,
-                            params, extras=holder)
+                            params, extras=holder, warp=warp)
         return built, holder
 
     field, info = build(plates)

@@ -86,20 +86,9 @@ python -m planetgen.cli --out Q:\Temp\Multfinite\riftfall_maps_clean `
 # или при генерации: --currents-seed-step 15 (гуще), 30 (реже)
 ```
 
-Небольшой просмотрщик (для быстрого обзора полей) — на сетке ~64×32:
-
-```powershell
-cd tools/planet-gen
-python -m planetgen.cli --seed 0x5eed --out Q:\Temp\Multfinite\riftfall_maps `
-  --grid 64 32 --export-fields all --moisture-prepass fast
-python -m planetgen.field_viewer --fields Q:\Temp\Multfinite\riftfall_maps\maps\fields `
-  --state Q:\Temp\Multfinite\riftfall_maps\state.latest.json `
-  --out Q:\Temp\Multfinite\riftfall_maps\viewer.html
-```
-
-`viewer.html` автономный (данные встроены, сеть не нужна): слева список полей,
-справа карта; коды (Кёппен, биомы) показываются с легендой. Экспорт содержит
-114 срезов, включая `classify.koppen` и `biome.id`.
+Растровый просмотрщик полей (`field_viewer.py`) удалён вместе со всем растром;
+для обзора векторных карт используйте итоговую галерею `planetgen.all_maps_view`
+(только SVG/GeoJSON, без `<image>` и PNG).
 
 ## Импорт дельт сервиса в PostgreSQL
 
@@ -159,7 +148,7 @@ cd Riftfall-Topology-Planet
 | Уровни L1/L2/L3 | `test_map_l1_l3.py` (валидность L1, сэмплирование, план, кэш, экспорт) |
 | Хранилище мира | `test_world_store.py` (причинность, append-only, upsert, конфликт закреплений, DSL) |
 | Импорт дельт | `test_delta_import.py` (частичный импорт, водяной знак, живой PostgreSQL) |
-| Просмотр карт | `test_field_viewer.py` (автономный HTML, легенды кодов) |
+| Просмотр карт | `planetgen.all_maps_view` (векторная SVG-галерея; сборка проверяет отсутствие растра) |
 | Плагины SIM | `test_drainage_routing.py`, `test_seismic_and_resources_plugins.py`, `test_snowpack.py`, `test_wind_advection.py` |
 | Генерация/симуляция | `test_cli_gen_to_sim_smoke.py`, `test_e2e_gen_to_sim_globe.py`, `test_determinism.py` |
 | Плиты/история | `test_plate_history*.py`, `test_gplates_convert*.py` |

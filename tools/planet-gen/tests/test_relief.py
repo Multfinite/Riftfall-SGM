@@ -239,7 +239,9 @@ def main() -> int:
     # Метрика берега должна считаться и на грубой сетке: длинные хорды здесь
     # неизбежны (клетка 3°), поэтому проверяется структура, а не качество.
     stats = vector.coast_statistics(vector.coastlines(small_field, 90, 45, WIDTH, HEIGHT))
-    # Палитра высот: зелёный -> жёлтый -> оранжевый -> красный.
+    # Палитра высот — с Википедии (WikiProject Maps/Topographic maps):
+    # зелёные низменности → бурые средние высоты → светлые вершины;
+    # океан — светлый голубой у берега → насыщенный синий в глубине.
     def _rgb(h):
         from planetgen.svgout import _color_at
 
@@ -249,11 +251,14 @@ def main() -> int:
     low = _rgb(200.0)
     mid = _rgb(1300.0)
     high = _rgb(2600.0)
-    top = _rgb(5000.0)
-    check("низ суши зелёный", low[1] > low[0] + 25, str(low))
-    check("середина суши жёлтая", abs(mid[0] - mid[1]) <= 40 and mid[2] < 100, str(mid))
-    check("выше — оранжевый", high[0] > high[1] + 25 and high[1] > 90, str(high))
-    check("вершины красные", top[0] > 180 and top[1] < 60, str(top))
+    top = _rgb(6000.0)
+    deep = _rgb(-3000.0)
+    check("низ суши зелёный", low[1] > low[0], str(low))
+    check("середина суши светло-оливковая",
+          mid[0] > 180 and mid[1] > 190 and mid[2] < mid[1] - 20, str(mid))
+    check("выше — бурый", high[0] > high[1] > high[2], str(high))
+    check("вершины светлые", min(top) > 225, str(top))
+    check("глубины синие", deep[2] > deep[0] + 50, str(deep))
 
     check("метрика берега считается",
           stats["segments"] > 20 and stats["maxChordDeg"] > 0.0, str(stats))

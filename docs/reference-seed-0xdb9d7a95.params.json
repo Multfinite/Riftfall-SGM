@@ -1,7 +1,8 @@
 {
   "plates": {
-    "min": 67,
-    "max": 123,
+    "min": null,
+    "max": null,
+    "mode": "auto",
     "polarPlates": "random"
   },
   "platePoints": {
@@ -86,7 +87,9 @@
   },
   "warp": {
     "amplitudeDeg": 14.0,
-    "cellDeg": 40.0
+    "cellDeg": 40.0,
+    "seamDeg": 45.0,
+    "gradientLimit": 0.78
   },
   "coast": {
     "wiggleDeg": 5.0,
@@ -148,7 +151,6 @@
   "bandToleranceDeg": 0.08,
   "bandGridStep": 1,
   "vectorLatClampDeg": 90.0,
-  "poleCapTexture": 1024,
   "poleCapOverlapDeg": 0.5,
   "hillshadeAzimuthDeg": 315.0,
   "hillshadeZenithDeg": 45.0,
@@ -173,7 +175,7 @@
     "detail": 80,
     "warp": 4,
     "boundary": 12,
-    "wiggle": 96,
+    "wiggle": 12,
     "coast": 128,
     "octaves": 3,
     "gain": 0.55,
@@ -205,16 +207,6 @@
     "coastSimplifyDeg": 0.06,
     "riverSimplifyDeg": 0.03,
     "outlineToleranceDeg": 0.05
-  },
-  "textures": {
-    "relief": [
-      4096,
-      2048
-    ],
-    "plates": [
-      1024,
-      512
-    ]
   },
   "viewer": {
     "distance": 3.0,

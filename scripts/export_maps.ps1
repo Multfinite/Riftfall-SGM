@@ -5,8 +5,8 @@
 # maps/climate/koppen.geojson, biomes.geojson, precipitation-annual.geojson),
 # состояние t=0 и срезы полей planet.field/1.
 #
-# Просмотрщик полей (просмотрщик.html) собирается отдельно и только для
-# небольшой сетки: на 1440x720 он весит слишком много.
+# Растровый просмотрщик полей удалён; итоговая SVG-галерея всех карт —
+# planetgen.all_maps_view (только SVG/GeoJSON, без растра).
 param(
     [string]$Seed = '0x5eed',
     [int]$Width = 1440,

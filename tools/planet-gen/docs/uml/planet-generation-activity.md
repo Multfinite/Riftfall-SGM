@@ -52,24 +52,20 @@ flowchart TD
         BANDS -- rectangles --> RELIEF
         ISO --> RELIEF["relief.svg (+poleHeightsM,<br/>polarProfiles)"]
         RELIEF --> WATER["hydro: Priority-Flood → озёра<br/>→ D8-сток → реки → water.svg"]
+        WATER --> LITO["litoform_view → litoforms.svg<br/>all_maps_view → all-maps.svg<br/>(только вектор, без растра)"]
     end
 
     subgraph GEO ["4. GeoJSON-слои"]
         WATER --> GEOJSON["write_geojson_maps:<br/>plates, пояса, берег, вода"]
     end
 
-    subgraph RASTER ["5. Растры и тени"]
-        GEOJSON --> RPNG["relief.png (маска озёр)"]
-        RPNG --> HSPNG["relief-hillshade.png"]
-        HSPNG --> SHADE["shade — поле тени считается<br/>ОДИН раз и переиспользуется"]
+    subgraph RASTER ["5. Тени (только вектор)"]
+        GEOJSON --> SHADE["shade — поле тени считается<br/>ОДИН раз и переиспользуется"]
         SHADE --> HSVEC["relief-hillshade.geojson<br/>(векторный шейдинг)"]
     end
 
-    subgraph POLES ["6. Полярные артефакты"]
-        RELIEF --> PCAPS["write_pole_caps<br/>(pole-north/south.png)"]
-        SHADE --> PHS["write_pole_hillshades"]
-        SHADE --> PCVEC["write_cap_vectors<br/>(векторные шапки)"]
-        COAST --> PCOAST["write_pole_coasts<br/>(из coast.geojson)"]
+    subgraph POLES ["6. Полярные артефакты (только вектор)"]
+        SHADE --> PCVEC["write_cap_vectors<br/>(pole-*.geojson: рельеф,<br/>шейдинг, берег)"]
     end
 
     subgraph DYN ["7. Динамика"]
@@ -85,18 +81,14 @@ flowchart TD
     subgraph OUT ["9. Манифест, отчёт, кэш"]
         OVER["write_overlays:<br/>maps/overlays.json (гратикула из<br/>overlay_registry + климат-слои)"]
         OVER --> REPORT["report.json<br/>(метрики + все параметры)"]
-        REPORT --> CACHE["cache.pkl<br/>(field, mask, coast, river_lines,<br/>текстуры) — перерисовка превью<br/>без пересчёта мира"]
+        REPORT --> CACHE["cache.pkl<br/>(field, mask, coast, river_lines,<br/>слои) — перерисовка карт<br/>без пересчёта мира"]
     end
 
-    RELIEF --> PCAPS
-    GEOJSON --> RPNG
     FIELD --> DYN
     VEL --> CA
     CA --> OVER
     CB -.->|"CLIMATE-07:<br/>заменит MVP-блок"| OVER
     PCVEC --> REPORT
-    PCOAST --> REPORT
-    PHS --> REPORT
     HSVEC --> REPORT
     CACHE --> DONE([готово: maps/, report.json, cache.pkl])
     GEN --> DONE
@@ -107,9 +99,9 @@ flowchart TD
 | Артефакт | Производится | Потребляется |
 | --- | --- | --- |
 | `plates`, `field` | `solve_planet` | все карты, отчёт, кэш |
-| `coast` (вектор) | `vector.coastlines` | relief.geojson, pole-coasts, кэш |
+| `coast` (вектор) | `vector.coastlines` | relief.geojson, `capvector` (pole-*-coast.geojson), кэш |
 | пояса высот | `isobands.build_bands` | relief.svg и relief.geojson — один набор полигонов |
-| `shade` | `hillshade.smooth_shade` | векторный шейдинг + полярные шапки (один проход) |
+| `shade` | `hillshade.smooth_shade` | векторный шейдинг + полярные шапки (`capvector`, один проход) |
 | `report.json` | `generate` | манифест оверлеев, метрики, превью-страница |
 | `cache.pkl` | `generate` | `--preview-only` (перерисовка страницы без пересчёта мира) |
 

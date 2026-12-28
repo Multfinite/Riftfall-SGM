@@ -69,7 +69,7 @@ SKELETON_LAYERS = (
         "label": "Контур земли",
         "order": 510,
         "file": "coast.geojson",
-        "style": {"type": "line", "color": "#e8efe6", "width": 1.0},
+        "style": {"type": "line", "color": "#0978ab", "width": 1.0},
         "properties": {},
         "button": {"kind": "checkbox", "default": True},
     },

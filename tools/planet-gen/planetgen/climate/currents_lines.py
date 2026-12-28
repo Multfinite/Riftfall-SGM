@@ -26,8 +26,9 @@
    между соседними вершинами нет, все координаты в `[−180, 180] × [−90, 90]`.
 5. Классификация цвета куска: доминирующий ненулевой `kind` вдоль линии,
    взвешенно по approximate-длине сегментов (`hypot(lat₂−lat₁,
-   (lon₂−lon₁)·cos(φmid))`); ничья — меньший код. 1 `warm` → `#d62728`,
-   2 `cold` → `#1f4fd8`, 3 `neutral` (смешанное/нейтральное) → `#111111`.
+   (lon₂−lon₁)·cos(φmid))`); ничья — меньший код. Цвета — с Википедии
+   (`File:Corrientes-oceanicas-en.svg`): 1 `warm` → `#ff0000`, 2 `cold` →
+   `#0000ff`, 3 `neutral` (смешанное/нейтральное) → `#000000`.
    Сегменты с `kind == 0` в веса не входят; линия без ненулевых сегментов
    отбрасывается. Названий конкретных течений нет — планета произвольная.
 
@@ -57,9 +58,12 @@ KIND_WARM = 1
 KIND_COLD = 2
 KIND_NEUTRAL = 3
 
+from .. import wiki_palette as _wiki_palette
+
 KIND_NAME = {KIND_WARM: "warm", KIND_COLD: "cold", KIND_NEUTRAL: "neutral"}
-KIND_COLOR = {KIND_WARM: "#d62728", KIND_COLD: "#1f4fd8",
-              KIND_NEUTRAL: "#111111"}
+KIND_COLOR = {KIND_WARM: _wiki_palette.CURRENT_COLORS["warm"],
+              KIND_COLD: _wiki_palette.CURRENT_COLORS["cold"],
+              KIND_NEUTRAL: _wiki_palette.CURRENT_COLORS["neutral"]}
 KIND_LABEL = {KIND_WARM: "Тёплое течение",
               KIND_COLD: "Холодное течение",
               KIND_NEUTRAL: "Нейтральное/смешанное течение"}

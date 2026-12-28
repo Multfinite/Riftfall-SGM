@@ -2,7 +2,8 @@
 """Проверки векторного hillshade: уровни, покрытие, шов, полюса, знак света.
 
 Главное здесь — не «файл создался», а «уровни покрывают карту ровно один раз,
-на шве нет разрыва, а знак освещения совпадает с растровым hillshade».
+на шве нет разрыва, а знак освещения совпадает с независимым расчётом
+наклона по аналитической формуле рельефа (растрового hillshade в сервисе нет).
 
 Запуск: python tests/test_hillshade_vector.py
 """
@@ -17,7 +18,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from planetgen.hillshade import (  # noqa: E402
-    build_hillshade_vector, hillshade, resample_shade, shade_grid,
+    _light_vector, build_hillshade_vector, resample_shade, shade_grid,
     write_hillshade_vector,
 )
 
@@ -136,25 +137,38 @@ def main() -> int:
     check("диапазон тени записан", 0.0 <= shade_range[0] <= shade_range[1] <= 1.0,
           str(shade_range))
 
-    # Знак освещения: растровый hillshade в пикселе (px, py) берёт тот же узел,
-    # что и shade_grid (fx = px + 0.5). Сравниваем знак «светлее/темнее 0.5».
-    raster = hillshade(field, nx, ny, nx, ny, light)
+    # Знак и величина освещения против независимого аналитического расчёта:
+    # field = 900 + 500·sin(2πi/nx) + 320·cos(πj/ny − 40°), склон берём
+    # производными по долготе/широте в физических метрах (как shade_grid).
+    lx, ly, lz = _light_vector(light)
+    # shade_grid считает уклон в метрах на километр (радиус в км), как и было
+    # в исходном шейдинге; аналитический склон берём в тех же единицах.
+    rad_km = 9556.5
     bad = 0
     compared = 0
-    skipped = 0
-    for j in range(5, ny - 5):
+    max_err = 0.0
+    for j in range(2, ny - 2):
+        lat = math.radians(90.0 - 180.0 * j / ny)
+        cos_lat = max(math.cos(lat), 1e-4)
+        a = math.pi * j / ny - math.radians(40.0)
         for i in range(nx):
-            value = raster[j * nx + i]
+            b = 2.0 * math.pi * i / nx
+            dhdx = 500.0 * math.cos(b) / (rad_km * cos_lat)
+            dhdy = 320.0 * math.sin(a) / rad_km
+            dot = (dhdx * lx + dhdy * ly + lz) / math.hypot(dhdx, dhdy, 1.0)
+            expected = min(1.0, max(0.0, 0.5 + 0.5 * dot))
             grid = raw[j][i]
-            if 120 <= value <= 136 or 0.46 <= grid <= 0.54:
-                skipped += 1
+            if 0.46 <= grid <= 0.54 or 0.46 <= expected <= 0.54:
                 continue
             compared += 1
-            if (value > 128) != (grid >= 0.5):
+            max_err = max(max_err, abs(grid - expected))
+            if (grid >= 0.5) != (expected >= 0.5):
                 bad += 1
-    check("знак света совпадает с растровым shade", bad == 0,
-          f"расхождений {bad} из {compared} (пропущено {skipped})")
-    check("контрольные точки сравнены", compared > 0.8 * (nx * (ny - 10)),
+    check("знак света совпадает с аналитическим склоном", bad == 0,
+          f"расхождений {bad} из {compared}")
+    check("величина тени совпадает с аналитическим склоном", max_err < 0.02,
+          f"max |Δ| = {max_err:.4f}")
+    check("контрольные точки сравнены", compared > 0.8 * nx * (ny - 8),
           f"сравнено {compared}")
 
     # Свойства фич и монотонность уровней/цветов. Контракт: ровно четыре

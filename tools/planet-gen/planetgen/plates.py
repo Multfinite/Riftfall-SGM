@@ -22,6 +22,104 @@ from .rng import DEFAULT_ALGORITHM, create
 
 CRUST_TYPES = ("continental", "oceanic", "mixed")
 
+# Авторежим числа плит (plates_min/max не заданы): случайное число по сиду
+# без верхнего предела — геометрический хвост от экспоненциального
+# распределения с этим масштабом (медиана ≈ 58, среднее ≈ 86).
+AUTO_PLATES_SCALE = 84.0
+# Шаг дискретизации общих рёбер плит при деформации, градусы.
+WARP_RING_SEGMENT_DEG = 2.0
+EDGE_ROUND_DIGITS = 7
+
+
+def _auto_plate_count(rng) -> int:
+    """Случайное число плит по сиду без жёсткого потолка."""
+    u = rng.uniform()
+    u = min(max(u, 1e-12), 1.0 - 1e-12)
+    count = int(round(-math.log(1.0 - u) * AUTO_PLATES_SCALE)) + 2
+    return max(2, count)
+
+
+def _edge_key(point) -> tuple[float, float]:
+    return (round(float(point[0]), EDGE_ROUND_DIGITS),
+            round(float(point[1]), EDGE_ROUND_DIGITS))
+
+
+def _deform_cell_rings(cells_vv, warp, *, segment_deg: float = WARP_RING_SEGMENT_DEG):
+    """Деформировать ячейки Вороного общим диффеоморфизмом `warp`.
+
+    Возвращает ``(map_cells, lonlat_rings)``: ``map_cells[i]`` — список
+    колец в map-координатах (как ``Plate.cells``), ``lonlat_rings[i]`` —
+    замкнутое lon/lat-кольцо для сферической площади. Общие рёбра соседних
+    ячеек канонизируются (округление вершин) и деформируются один раз в
+    кэше, поэтому границы совпадают точно; при ``warp is None`` или
+    тождественном отображении возвращается прежняя выпуклая ячейка.
+    """
+    from .vector_voronoi import wrap_dlon
+
+    identity = warp is None or warp.is_identity()
+    edge_cache: dict[tuple, list[tuple[float, float]]] = {}
+    map_cells: dict[int, list] = {}
+    lonlat_rings: dict[int, list] = {}
+    for index, poly in cells_vv.items():
+        if not poly or len(poly) < 3:
+            map_cells[index] = []
+            lonlat_rings[index] = []
+            continue
+        if identity:
+            map_cells[index] = [_map_cell_ring(poly)]
+            lonlat_rings[index] = [(float(lo), float(la)) for lo, la in poly]
+            continue
+        keys = [_edge_key(pt) for pt in poly]
+        out: list[tuple[float, float]] = []
+        count = len(keys)
+        for k in range(count):
+            a_key, b_key = keys[k], keys[(k + 1) % count]
+            if a_key == b_key:
+                continue
+            if a_key <= b_key:
+                p0, p1 = a_key, b_key
+                cache_key, forward = (a_key, b_key), True
+            else:
+                p0, p1 = b_key, a_key
+                cache_key, forward = (b_key, a_key), False
+            full = edge_cache.get(cache_key)
+            if full is None:
+                dx = wrap_dlon(p1[0] - p0[0])
+                dy = p1[1] - p0[1]
+                length = math.hypot(dx, dy)
+                steps = max(1, int(math.ceil(length / max(segment_deg, 1e-6))))
+                full = []
+                for step in range(steps + 1):
+                    if step == 0:
+                        lon, lat = p0
+                    elif step == steps:
+                        lon, lat = p1
+                    else:
+                        t = step / steps
+                        # Промежуточные точки: непрерывно от p0 по короткой дуге;
+                        # крайние точки — точные ключи вершин. Нормируем только
+                        # выход за ±180: шовная кромка +180 остаётся +180
+                        # (x=360), иначе она схлопывается к x=0 и кольцо рвётся.
+                        lon = p0[0] + dx * t
+                        if lon > 180.0:
+                            lon -= 360.0
+                        elif lon < -180.0:
+                            lon += 360.0
+                        lat = p0[1] + dy * t
+                    full.append(warp.inverse(lon, lat))
+                edge_cache[cache_key] = full
+            points = full[:-1] if forward else list(reversed(full))[:-1]
+            out.extend(points)
+        if not out:
+            map_cells[index] = []
+            lonlat_rings[index] = []
+            continue
+        out.append(out[0])
+        lonlat_rings[index] = out
+        map_ring = _map_cell_ring(out[:-1])
+        map_cells[index] = [map_ring] if len(map_ring) >= 3 else []
+    return map_cells, lonlat_rings
+
 # Скорости взяты из диапазона, в котором существует реальная тектоника:
 # при R = 1,5 R⊕ это примерно 8…100 мм/год на «экваторе» полюса.
 OMEGA_RANGE = (0.05, 0.60)
@@ -105,7 +203,8 @@ def _map_cell_ring(poly):
 
 
 def build_plates(
-    seed: int, width: float, height: float, count: int | tuple[int, int],
+    seed: int, width: float, height: float,
+    count: int | tuple[int, int] | None = None,
     algorithm: str = DEFAULT_ALGORITHM,
     omega_range: tuple[float, float] = OMEGA_RANGE,
     omega_explicit: list[float] | None = None,
@@ -121,19 +220,37 @@ def build_plates(
     cap_radius_deg: float = 6.0,
     land_elevation: tuple[float, float] = (200.0, 900.0),
     ocean_depth: tuple[float, float] = (3800.0, 5600.0),
+    warp=None,
 ) -> list[Plate]:
     """Раскладывает плиты по сфере и выдаёт им геометрию, кору и базовые высоты.
 
-    `count` — либо точное число плит, либо пара границ: число берётся из потока
-    сида, и карта остаётся воспроизводимой.
+    `count` — точное число плит, пара границ или `None`: авторежим, число
+    плит — случайная величина по сиду без верхнего предела. Форма плит —
+    прообраз ячейки под общим гладким диффеоморфизмом `warp` (невыпуклые
+    очертания); если `warp` не передан, он строится по сиду и умолчаниям
+    `PlanetParams`.
 
     Размер плиты задаётся её радиусом (`radius_range`, градусы), форму даёт
     сферический Вороной: вес `w = r²/2` делает плиту с большим радиусом
     крупнее, но границы остаются произвольными, а не круговыми.
     """
     rng = create(seed, "plates", algorithm)
-    low, high = (count, count) if isinstance(count, int) else (count[0], count[1])
-    plate_count = max(1, rng.randint(low, high))
+    if count is None:
+        plate_count = _auto_plate_count(rng)
+        if polar_plates == "must":
+            plate_count = max(plate_count, cap_min_plates + 1)
+        # В авторежиме число плит не ограничено сверху: радиусы зёрен
+        # подстраиваются под средний угловой размер плиты на сфере
+        # (2π(1−cos θ) = 4π/N), иначе при больших N жадная раскладка зёрен
+        # не находит места.
+        theta_avg = math.degrees(math.acos(
+            max(-1.0, min(1.0, 1.0 - 2.0 / max(2, plate_count)))))
+        scale = min(1.0, 0.75 * theta_avg / max(1e-6, 0.5 * (radius_range[0] + radius_range[1])))
+        if scale < 1.0:
+            radius_range = (radius_range[0] * scale, radius_range[1] * scale)
+    else:
+        low, high = (count, count) if isinstance(count, int) else (count[0], count[1])
+        plate_count = max(1, rng.randint(low, high))
 
     # Одно решение на оба полюса [А]: must - обе шапки, never - ни одной,
     # random - жеребьёвка по сиду (детерминированная).
@@ -255,20 +372,23 @@ def build_plates(
             weights[i] = weights[i] * 1.5 + 0.01 * math.radians(radius_deg[i]) ** 2
         cells_vv, _edges_vv = vector_voronoi(
             sites_ll, weights=power_weights_from_sphere(weights))
-    areas_frac = coverage_cell_areas(cells_vv)
+    # Форма плит: прообраз ячейки под общим гладким диффеоморфизмом (warp).
+    # Если warp не передан, строится штатная деформация по умолчанию (seed,
+    # algorithm, умолчания PlanetParams) — плиты невыпуклые и в прямом вызове.
+    if warp is None:
+        from .warp import build_warp
+        warp = build_warp(seed, algorithm)
+    map_cells, deformed_rings = _deform_cell_rings(cells_vv, warp)
+    areas_frac = coverage_cell_areas(deformed_rings)
     areas = [areas_frac.get(i, 0.0) * width * height for i in range(plate_count)]
     total_area = sum(areas) or 1.0
 
     cells = []
     for i in range(plate_count):
-        poly = cells_vv.get(i, [])
-        if not poly:
-            cells.append([])
-            continue
-        cells.append([_map_cell_ring(poly)])
+        cells.append(list(map_cells.get(i, [])))
 
     outlines = build_vector_coverage(seeds_units, weights, width=width, height=height,
-                                    plate_count=plate_count)
+                                    plate_count=plate_count, warp=warp)
 
     # --- кора: шапки по заказу, остальные по площади ---------------------------
     # «land»/«water» — это выбор владельца, а не имя типа коры: переводим в

@@ -4,7 +4,7 @@
 Проверяется:
 (а) чистая функция `currents_lines_collection` на синтетических срезах:
     прямой зональный поток → линии LineString; коды 1/2/3 дают цвета
-    `#d62728`/`#1f4fd8`/`#111111`; суша/`kind == 0` и слабый поток
+    `#ff0000`/`#0000ff`/`#000000`; суша/`kind == 0` и слабый поток
     (`|V| < 0.02 м/с`) исключены; координаты в [−180,180]×[−90,90], нет
     скачка долготы > 180° через шов ±180° (куски режутся по шву);
     ограничение длины; детерминизм байтов; пустой/всесуша сценарий →
@@ -101,7 +101,7 @@ def test_geometry_and_limits() -> None:
         props = f.get("properties") or {}
         if (set(props) != expected_keys
                 or props["kind"] != "warm" or props["code"] != 1
-                or props["color"] != "#d62728" or props["level"] != 1
+                or props["color"] != "#ff0000" or props["level"] != 1
                 or abs(float(props["speed_ms"]) - 1.0) > 0.05
                 or float(props["length_deg"]) <= 0.0):
             props_ok = False
@@ -134,9 +134,9 @@ def test_geometry_and_limits() -> None:
 
 def test_kind_colors() -> None:
     expected = {
-        1: ("warm", "#d62728", 1),
-        2: ("cold", "#1f4fd8", 2),
-        3: ("neutral", "#111111", 3),
+        1: ("warm", "#ff0000", 1),
+        2: ("cold", "#0000ff", 2),
+        3: ("neutral", "#000000", 3),
     }
     ok_all = True
     details = []
@@ -158,8 +158,8 @@ def test_kind_colors() -> None:
                 for f in feats):
             ok_all = False
             details.append(f"code={code}: неверные свойства")
-    check("(а) классификация цвета: 1 warm #d62728, 2 cold #1f4fd8, "
-          "3 neutral #111111", ok_all, "; ".join(details))
+    check("(а) классификация цвета: 1 warm #ff0000, 2 cold #0000ff, "
+          "3 neutral #000000", ok_all, "; ".join(details))
 
 
 def test_land_and_weak_excluded() -> None:
@@ -277,7 +277,7 @@ def test_writer_and_overlay() -> None:
               and block.get("annual") is True
               and block.get("params", {}).get("stepDeg") == cl.STEP_DEG
               and block.get("params", {}).get("colorByKind", {}).get("1", {}).get("color")
-              == "#d62728")
+              == "#ff0000")
         check("(б/T14) дефолт шага затравок в report: seedSpacingDeg [25.0,25.0], "
               "seedStepDeg 25.0",
               block.get("params", {}).get("seedSpacingDeg") == [25.0, 25.0]
@@ -574,14 +574,12 @@ def test_seed_step_option() -> None:
 
 
 def _small_params(grid=(16, 8)) -> PlanetParams:
-    # Текстуры-превью уменьшены (проверяются карты/оверлеи, не PNG);
-    # конвейер, сетка и океан — штатные для малого прогона.
+    # Проверяются карты/оверлеи, не растр; конвейер, сетка и океан — штатные
+    # для малого прогона.
     return PlanetParams(
         grid=grid, plates_min=2, plates_max=2, plate_points_min=3,
         plate_points_max=3, plate_area_spread_min=1.0,
-        plate_area_spread_max=1.0, omega_min=0.1, omega_max=0.1,
-        relief_texture=(64, 32), plate_texture=(32, 16),
-        pole_cap_texture=32)
+        plate_area_spread_max=1.0, omega_min=0.1, omega_max=0.1)
 
 
 def test_cli_polygon_and_export() -> None:

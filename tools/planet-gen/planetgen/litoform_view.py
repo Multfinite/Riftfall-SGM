@@ -24,6 +24,7 @@ from pathlib import Path
 
 from .isobands import build_bands
 from .litoform_maps import LITOFORM_TYPES
+from . import wiki_palette
 
 _LOG = logging.getLogger(__name__)
 
@@ -179,16 +180,14 @@ def _arrow_segments(x0, y0, x1, y1, w):
 
 
 def _hsl(code):
-    hue = (int(code) * 47) % 360
-    return f"hsl({hue}, 70%, 55%)"
+    """Качественный цвет панели из палитры Википедии (ColorBrewer Paired-12)."""
+    palette = wiki_palette.CATEGORICAL_COLORS
+    return palette[int(code) % len(palette)]
 
 
 def _relief_color(h):
-    if h < 0:
-        t = max(-1.0, min(0.0, h / 6000.0))
-        return f"rgb({int(20 + 30 * (1 + t))},{int(60 + 60 * (1 + t))},{int(120 + 80 * (1 + t))})"
-    t = min(1.0, h / 3800.0)
-    return f"rgb({int(60 + 130 * t)},{int(120 + 80 * t)},{int(70 + 40 * t)})"
+    """Цвет рельефа по палитре Википедии (WikiProject Maps/Topographic maps)."""
+    return wiki_palette.height_color(h)
 
 
 def _node_grid(mask):
@@ -408,7 +407,7 @@ def render_svg(state, out_path, *, title="Карты планеты", dt_my=1.0)
 
         def age_color(v, gmax=gmax):
             t = min(1.0, max(0.0, (float(v) / 31_557_600_000_000_000) / gmax))
-            return f"hsl({int(240 - 240 * t)}, 75%, 55%)"
+            return wiki_palette.crust_age_color(t)
 
         levels = [gmax * 31_557_600_000_000_000 * k / 8.0 for k in range(9)]
         panels.append({"key": "age", "title": f"Возраст коры (макс. {gmax:.2f} Ga) — изохроны",
@@ -422,7 +421,7 @@ def render_svg(state, out_path, *, title="Карты планеты", dt_my=1.0)
     for name, meta in LITOFORM_TYPES.items():
         # D2/M6: панель говорит только о векторных записях; растровая маска
         # (cells) больше не влияет ни на пустоту, ни на заголовок.
-        color = _hsl(sum(ord(ch) for ch in name))
+        color = _hsl(sorted(LITOFORM_TYPES).index(name))
         vec_geoms = vectors_by_name.get(name)
         paths = _vector_geometry_paths(vec_geoms, color) if vec_geoms else []
         # D2 vector-only: общие empty-сообщения намеренны. Per-type диагностика
@@ -450,7 +449,7 @@ def render_svg(state, out_path, *, title="Карты планеты", dt_my=1.0)
     parts = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{total_w}" height="{total_h}" '
              f'viewBox="0 0 {total_w} {total_h}" font-family="Segoe UI, Arial, sans-serif">',
              '<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" '
-             'markerHeight="5" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#c0392b"/></marker></defs>',
+             f'markerHeight="5" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="{wiki_palette.OPPOSITE_ARROW_COLOR}"/></marker></defs>',
              '<rect width="100%" height="100%" fill="#f7f8fa"/>',
              '<script><![CDATA[function togglePanel(id){var el=document.getElementById("panel-"+id);'
              'if(el){el.style.display=(el.style.display==="none")?"":"none";}}]]></script>',
@@ -507,8 +506,8 @@ def _arrow_svg(arrow, ox, oy):
     out = []
     for (ax, ay), (bx, by) in _arrow_segments(x0, y0, x1, y1, PANEL_W):
         out.append(f'<line x1="{ox + ax:.2f}" y1="{oy + ay:.2f}" x2="{ox + bx:.2f}" '
-                   f'y2="{oy + by:.2f}" stroke="#c0392b" stroke-width="1.6" marker-end="url(#arrow)"/>')
-    out.append(_text(ox + x0 + 4, oy + y0 - 4, f"{disp:.2f}°", size=9, extra='fill="#c0392b"'))
+                   f'y2="{oy + by:.2f}" stroke="{wiki_palette.OPPOSITE_ARROW_COLOR}" stroke-width="1.6" marker-end="url(#arrow)"/>')
+    out.append(_text(ox + x0 + 4, oy + y0 - 4, f"{disp:.2f}°", size=9, extra=f'fill="{wiki_palette.OPPOSITE_ARROW_COLOR}"'))
     return out
 
 

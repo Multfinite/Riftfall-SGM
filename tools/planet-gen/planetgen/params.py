@@ -25,11 +25,12 @@ POLAR_PLATE_MODES = frozenset({"must", "never", "random"})
 class PlanetParams:
     """Полный набор параметров генерации планеты."""
 
-    # Число плит: `min == max` — ровно столько, иначе число берётся из
-    # диапазона по сиду. По умолчанию диапазон, а не константа: планета
-    # с десятком плит выглядит как схема, а не как кора.
-    plates_min: int = 67
-    plates_max: int = 123
+    # Число плит: None/None — авторежим, число плит — случайная величина по
+    # сиду без верхнего предела (геометрическое распределение, см. plates.py).
+    # Явное `--plates N` или `--plates-range MIN MAX` задаёт точное/диапазонное
+    # число для воспроизводимости и тестов.
+    plates_min: int | None = None
+    plates_max: int | None = None
 
     # Плиты-шапки на полюсах: одно решение на ОБА полюса, три состояния [А]:
     # "must"   - шапки обязательно на обоих полюсах;
@@ -171,6 +172,12 @@ class PlanetParams:
     # оказывается соседняя плита. Смещение плавно гаснет к полюсу за
     # `polar_taper_deg`, поэтому шапка остаётся шапкой.
     polar_taper_deg: float = 25.0
+    # Затухание деформации у шва ±180°: диффеоморфизм плит/поля обязан быть
+    # гладким на сфере, поэтому смещение гаснет к антимеридиану за
+    # `warp_seam_deg`, а градиент ограничивается `warp_gradient_limit` (< 1 —
+    # гарантия взаимно однозначного отображения).
+    warp_seam_deg: float = 45.0
+    warp_gradient_limit: float = 0.78
     # Сколько строк у полюса сводится к среднему по долготе. Полюс — одна
     # точка, поэтому по умолчанию ровно одна строка: размазывание восьми
     # превращало приполярный рельеф в однородное кольцо.
@@ -241,7 +248,7 @@ class PlanetParams:
     noise_detail_cells: int = 80
     warp_cells: int = 4
     boundary_noise_cells: int = 12
-    wiggle_cells: int = 96
+    wiggle_cells: int = 12
     coast_noise_cells: int = 128
     # Октавы шума и предел размера куба: число ячеек удваивается на октаве,
     # а куб трёхмерный, поэтому 384 ячейки — это уже 56 млн чисел.
@@ -274,10 +281,6 @@ class PlanetParams:
     coast_simplify_deg: float = 0.06
     river_simplify_deg: float = 0.03
     outline_tolerance_deg: float = 0.05
-
-    # Размеры текстур превью (обязательно степени двойки для мипмапов).
-    relief_texture: tuple[int, int] = (4096, 2048)
-    plate_texture: tuple[int, int] = (1024, 512)
 
     # Глобус: камера, приближение, линии, освещение.
     sphere_distance: float = 3.0
@@ -339,9 +342,6 @@ class PlanetParams:
     # (capvector.py), слои решают z-order'ом. Потребитель, рисующий только
     # растровый диск шапки, должен читать limitLatDeg из report.
     vector_lat_clamp_deg: float = 90.0
-    # Размер картинки полярной шапки (полюс в центре, край — на пределе широты).
-    # Выше 85° проекция не рисует, поэтому шапка натягивается отдельным диском.
-    pole_cap_texture: int = 1024
     # Нахлёст шапки на вектор, градусы. Страница кладёт край диска не на кромку
     # вектора (vector_lat_clamp_deg), а на полосу рельефа ниже на overlap,
     # иначе между диском и последней широтой вектора остаётся волосяной зазор.
@@ -368,17 +368,22 @@ class PlanetParams:
     # Цвет 3D-глифов: базовый оттенок по ТИПУ поля [А] (§5.1/§5.2
     # OVERLAYS.md). Переопределяется --set glyph_velocity_color=#rrggbb
     # и т.п.; валидация hex — в palette.normalize_palette.
-    glyph_velocity_color: str = "#f0d264"
-    glyph_wind_color: str = "#5ec8d8"
-    glyph_current_color: str = "#4a90d9"
+    glyph_velocity_color: str = "#f5a301"
+    glyph_wind_color: str = "#46a9fa"
+    glyph_current_color: str = "#0077ff"
 
     def pole_cap_limit_deg(self) -> float:
         """Нижняя широта текстуры шапки: край диска на странице."""
         return self.vector_lat_clamp_deg - self.pole_cap_overlap_deg
 
     def validate(self) -> None:
-        if self.plates_min < 1 or self.plates_max < self.plates_min:
-            raise ValueError("число плит: минимум ≥ 1 и не больше максимума")
+        if (self.plates_min is None) != (self.plates_max is None):
+            raise ValueError(
+                "число плит: задайте оба поля (plates_min и plates_max) или "
+                "ни одного — авторежим по сиду")
+        if self.plates_min is not None:
+            if self.plates_min < 1 or self.plates_max < self.plates_min:
+                raise ValueError("число плит: минимум ≥ 1 и не больше максимума")
         if self.plate_points_min < 3 or self.plate_points_max < self.plate_points_min:
             raise ValueError("точек в полигоне: минимум ≥ 3 и не больше максимума")
         if not 0.0 < self.plate_area_spread_min <= self.plate_area_spread_max:
@@ -389,7 +394,8 @@ class PlanetParams:
             raise ValueError("шаг тектоники (млн лет) должен быть положительным")
         if self.polar_plates not in POLAR_PLATE_MODES:
             raise ValueError(f"полюсные плиты: режим из {sorted(POLAR_PLATE_MODES)}")
-        if self.polar_plates == "must" and self.plates_min < 3:
+        if (self.polar_plates == "must" and self.plates_min is not None
+                and self.plates_min < 3):
             raise ValueError("режим must: нужно минимум 3 плиты (две шапки и ещё одна)")
         if not 0.0 < self.land_fraction < 1.0:
             raise ValueError("доля суши должна быть между 0 и 1")
@@ -437,7 +443,7 @@ class PlanetParams:
         if self.omega_min > self.omega_max:
             raise ValueError("omega_min больше omega_max")
         if self.omega_explicit:
-            if self.plates_min != self.plates_max:
+            if self.plates_min is None or self.plates_min != self.plates_max:
                 raise ValueError(
                     "явные скорости требуют точного числа плит: "
                     "задайте plates_min == plates_max"
@@ -455,6 +461,12 @@ class PlanetParams:
             raise ValueError("извилистость границ задаётся неотрицательной")
         if not 0.0 <= self.polar_taper_deg < 90.0:
             raise ValueError("затухание у полюса задаётся в [0, 90) градусах")
+        if not 0.0 <= self.warp_seam_deg <= 180.0:
+            raise ValueError("затухание у шва задаётся в [0, 180] градусах")
+        if not 0.0 < self.warp_gradient_limit < 1.0:
+            raise ValueError("предел градиента деформации задаётся в (0, 1)")
+        if self.wiggle_cells < 2 or self.warp_cells < 2:
+            raise ValueError("ячеек шума деформации — не меньше 2")
         if self.coast_roughness_m < 0:
             raise ValueError("шероховатость берега задаётся неотрицательной")
         if self.coast_noise_window_m <= 0:
@@ -497,8 +509,6 @@ class PlanetParams:
             raise ValueError("сглаживание hillshade задаётся неотрицательным")
         if self.band_step_m <= 0:
             raise ValueError("шаг поясов должен быть положительным")
-        if min(self.relief_texture + self.plate_texture) < 8:
-            raise ValueError("размер текстуры меньше 8 пикселей")
         if self.zoom_min <= 0 or self.zoom_max <= self.zoom_min:
             raise ValueError("диапазон приближения задан неверно: 0 < min < max")
         if self.sphere_distance <= 1.0:
@@ -619,6 +629,7 @@ class PlanetParams:
             "plates": {
                 "min": self.plates_min,
                 "max": self.plates_max,
+                "mode": "auto" if self.plates_min is None else "explicit",
                 "polarPlates": self.polar_plates,
             },
             "platePoints": {
@@ -700,6 +711,8 @@ class PlanetParams:
             "warp": {
                 "amplitudeDeg": self.warp_amplitude_deg,
                 "cellDeg": self.warp_cell_deg,
+                "seamDeg": self.warp_seam_deg,
+                "gradientLimit": self.warp_gradient_limit,
             },
             "coast": {
                 "wiggleDeg": self.boundary_wiggle_deg,
@@ -741,7 +754,6 @@ class PlanetParams:
             "bandToleranceDeg": self.band_tolerance_deg,
             "bandGridStep": self.band_grid_step,
             "vectorLatClampDeg": self.vector_lat_clamp_deg,
-            "poleCapTexture": self.pole_cap_texture,
             "poleCapOverlapDeg": self.pole_cap_overlap_deg,
             "hillshadeAzimuthDeg": self.hillshade_azimuth_deg,
             "hillshadeZenithDeg": self.hillshade_zenith_deg,
@@ -795,10 +807,6 @@ class PlanetParams:
                 "coastSimplifyDeg": self.coast_simplify_deg,
                 "riverSimplifyDeg": self.river_simplify_deg,
                 "outlineToleranceDeg": self.outline_tolerance_deg,
-            },
-            "textures": {
-                "relief": list(self.relief_texture),
-                "plates": list(self.plate_texture),
             },
             "viewer": self.viewer(),
         }

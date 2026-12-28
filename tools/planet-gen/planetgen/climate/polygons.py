@@ -33,7 +33,6 @@
 """
 from __future__ import annotations
 
-import colorsys
 import json
 import math
 from pathlib import Path
@@ -41,23 +40,21 @@ from pathlib import Path
 import numpy as np
 
 from .. import isobands as _isobands
+from .. import wiki_palette
 from ..overlays import _sha256_file
 from .artifacts import node_grid
 from .classify import koppen_str, biome_name
 
-PALETTE = [
-    "#2b6cb0", "#2f855a", "#b7791f", "#c53030", "#6b46c1",
-    "#319795", "#975a16", "#4a5568", "#dd6b20", "#38a169",
-]
+# Качественная палитра — ColorBrewer Paired-12 с Википедии (Gradient maps).
+PALETTE = list(wiki_palette.CATEGORICAL_COLORS)
 
 POINTS_SCHEMA = "planet.climate-points/1"
 
 
 def _color(index: int, total: int) -> str:
-    """Цвет по кругу оттенков в формате #rrggbb (требование валидатора оверлеев)."""
-    hue = (index / max(1, total)) % 1.0
-    r, g, b = colorsys.hls_to_rgb(hue, 0.5, 0.6)
-    return f"#{round(r * 255):02x}{round(g * 255):02x}{round(b * 255):02x}"
+    """Цвет класса из палитры Википедии (Paired-12), детерминированно."""
+    del total
+    return PALETTE[index % len(PALETTE)]
 
 
 def _feature(polygons, props: dict) -> dict:
@@ -81,7 +78,8 @@ def _feature(polygons, props: dict) -> dict:
 
 def categorical_collection(codes: np.ndarray, *, labeler, tolerance_deg: float = 0.06,
                            lat_limit_deg: float = 90.0,
-                           land_mask: np.ndarray | None = None) -> dict:
+                           land_mask: np.ndarray | None = None,
+                           colorer=None) -> dict:
     """Категориальная карта кодов → по MultiPolygon на каждый встреченный код.
 
     land_mask (bool, True=суша): полигоны обрезаются по суше, чтобы климат не
@@ -114,25 +112,17 @@ def categorical_collection(codes: np.ndarray, *, labeler, tolerance_deg: float =
         if not polygons:
             continue
         name = labeler(code)
+        color = colorer(code, name, idx) if colorer is not None else _color(idx, len(values))
         features.append(_feature(polygons, {
-            "code": code, "label": name, "color": _color(idx, len(values)),
+            "code": code, "label": name, "color": color,
             "level": code,
         }))
     return {"type": "FeatureCollection", "features": features}
 
 
 def _band_color(t: float) -> str:
-    """Градиент для непрерывного поля: синий → зелёный → жёлтый → красный."""
-    t = min(1.0, max(0.0, t))
-    stops = [(43, 108, 176), (49, 151, 107), (214, 197, 72), (197, 48, 48)]
-    x = t * (len(stops) - 1)
-    i = min(len(stops) - 2, int(x))
-    f = x - i
-    a, b = stops[i], stops[i + 1]
-    r = round(a[0] + (b[0] - a[0]) * f)
-    g = round(a[1] + (b[1] - a[1]) * f)
-    bl = round(a[2] + (b[2] - a[2]) * f)
-    return f"#{r:02x}{g:02x}{bl:02x}"
+    """Градиент осадков: ColorBrewer PuBu-9 с Википедии (Gradient maps)."""
+    return wiki_palette.precip_color(t)
 
 
 def banded_collection(grid: np.ndarray, *, step: float, units: str,
@@ -291,7 +281,8 @@ def _precip_band_step(precip: np.ndarray, land_mask: np.ndarray | None) -> tuple
 def mesh_regions_collection(mesh, codes: np.ndarray, *, labeler,
                             is_water: np.ndarray | None = None,
                             precipitation: np.ndarray | None = None,
-                            units: str = "мм/год") -> dict:
+                            units: str = "мм/год",
+                            colorer=None) -> dict:
     """Категориальная карта кодов на меше: одна фича на код, полигоны — регионы.
 
     `codes` — целочисленное поле `(N,)` (коды Кёппена или id биомов) по
@@ -362,9 +353,12 @@ def mesh_regions_collection(mesh, codes: np.ndarray, *, labeler,
 
     regions = _regions.build_regions(mesh_obj, key_codes, include_polygons=True)
     regions = [r for r in regions if int(r["class_code"]) >= 0]
-    # цвет — по порядку классов среди фактически встреченных (детерминизм)
+    # цвет — по палитре Википедии (Кёппен/биомы) или Paired-12; детерминизм
     keys = sorted({int(r["class_code"]) for r in regions})
-    color_of = {k: _color(i, len(keys)) for i, k in enumerate(keys)}
+    if colorer is not None:
+        color_of = {k: colorer(k, labeler(k), i) for i, k in enumerate(keys)}
+    else:
+        color_of = {k: _color(i, len(keys)) for i, k in enumerate(keys)}
 
     # группируем регионы по классу в порядке ключей/регионов (min_cell_id)
     by_class: dict[int, list] = {}
@@ -577,13 +571,15 @@ def write_climate_polygons_mesh(maps, params, climate: dict) -> tuple[dict, list
     koppen = cls.get("koppen")
     if koppen is not None:
         coll = mesh_regions_collection(
-            mesh_obj, np.asarray(koppen), labeler=koppen_str, is_water=is_water)
+            mesh_obj, np.asarray(koppen), labeler=koppen_str, is_water=is_water,
+            colorer=lambda code, label, idx: wiki_palette.koppen_color(label, idx))
         _save("koppen.geojson", coll, "climate.koppen", "Климат Кёппена", 311)
 
     biome = cls.get("biome_id")
     if biome is not None:
         coll = mesh_regions_collection(
-            mesh_obj, np.asarray(biome), labeler=biome_name, is_water=is_water)
+            mesh_obj, np.asarray(biome), labeler=biome_name, is_water=is_water,
+            colorer=lambda code, label, idx: wiki_palette.biome_color(label, idx))
         _save("biomes.geojson", coll, "climate.biomes", "Биомы", 312)
 
     moist = climate.get("moisture") or {}
@@ -690,14 +686,16 @@ def write_climate_polygons(maps, params, climate: dict, palette=None) -> tuple[d
     if koppen is not None:
         coll = categorical_collection(
             np.asarray(koppen), labeler=koppen_str, tolerance_deg=tol,
-            lat_limit_deg=lat_limit, land_mask=land_mask)
+            lat_limit_deg=lat_limit, land_mask=land_mask,
+            colorer=lambda code, label, idx: wiki_palette.koppen_color(label, idx))
         _save("koppen.geojson", coll, "climate.koppen", "Климат Кёппена", 311, "code")
 
     biome = cls.get("biome_id")
     if biome is not None:
         coll = categorical_collection(
             np.asarray(biome), labeler=biome_name, tolerance_deg=tol,
-            lat_limit_deg=lat_limit, land_mask=land_mask)
+            lat_limit_deg=lat_limit, land_mask=land_mask,
+            colorer=lambda code, label, idx: wiki_palette.biome_color(label, idx))
         _save("biomes.geojson", coll, "climate.biomes", "Биомы", 312, "code")
 
     moist = climate.get("moisture") or {}

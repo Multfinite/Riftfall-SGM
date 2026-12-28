@@ -9,7 +9,9 @@ topology (Riftfall-The-Lazarus-Protocol), вынесены при разделе
 
 Генератор использует реестр для записи geojson-слоёв (graticule, manifest
 климатических слоёв) — это часть пайплайна данных, а не интерфейса.
+Цвета данных — из палитры Википедии (`wiki_palette`).
 """
+from . import wiki_palette as _wp
 def _meridian_feature(lon: float) -> dict:
     """Линия меридиана с частым шагом на полной широте −90…90°.
 
@@ -104,8 +106,9 @@ OVERLAY_REGISTRY = [
              "layout": {"visibility": "none"},
              "paint": {
                  "fill-color": ["match", ["get", "crust"],
-                                "continental", "#6f9e5a",
-                                "oceanic", "#2f6f9f", "#8a8f7a"],
+                                "continental", _wp.CRUST_COLORS["continental"],
+                                "oceanic", _wp.CRUST_COLORS["oceanic"],
+                                _wp.CRUST_COLORS["mixed"]],
                  "fill-opacity": 0.85,
                  "fill-outline-color": "#0d141c",
              }},
@@ -143,13 +146,13 @@ OVERLAY_REGISTRY = [
         "layers": [
             {"id": "lakes", "type": "circle",
              "filter": ["==", ["get", "kind"], "lake"],
-             "paint": {"circle-color": "#2f7fb8", "circle-opacity": 0.9,
+             "paint": {"circle-color": _wp.TOPO_WATER, "circle-opacity": 0.9,
                        "circle-radius": ["interpolate", ["linear"], ["zoom"],
                                          0, 1.5, 4, 4, 8, 10]}},
             {"id": "rivers", "type": "line",
              "filter": ["==", ["get", "kind"], "river"],
              "layout": {"line-cap": "round", "line-join": "round"},
-             "paint": {"line-color": "#3f8fc4",
+             "paint": {"line-color": _wp.TOPO_WATER,
                        "line-width": ["interpolate", ["linear"], ["zoom"],
                                       0, 0.6, 4, 1.6, 8, 3.0]}},
         ],
@@ -168,7 +171,7 @@ OVERLAY_REGISTRY = [
             {"id": "coast", "type": "line",
              "filter": ["!=", ["get", "polar"], True],
              "layout": {"line-cap": "round", "line-join": "round"},
-             "paint": {"line-color": "#e8efe6", "line-width": 1.0}},
+             "paint": {"line-color": _wp.TOPO_WATER, "line-width": 1.0}},
         ],
         "button": {"kind": "checkbox", "default": True,
                    "viewerKey": "showCoast"},
@@ -235,12 +238,12 @@ OVERLAY_REGISTRY = [
             {"id": "axis", "type": "line",
              "filter": ["==", ["get", "kind"], "axis"],
              "layout": {"visibility": "visible"},
-             "paint": {"line-color": "#f0d264", "line-width": 1.2,
+             "paint": {"line-color": _wp.GLYPH_COLORS["velocity"], "line-width": 1.2,
                        "line-dasharray": [2, 2], "line-opacity": 0.85}},
             {"id": "poles", "type": "circle",
              "filter": ["==", ["get", "kind"], "pole"],
              "layout": {"visibility": "visible"},
-             "paint": {"circle-color": "#f0d264", "circle-radius": 4.0,
+             "paint": {"circle-color": _wp.GLYPH_COLORS["velocity"], "circle-radius": 4.0,
                        "circle-stroke-color": "#1a1a1a",
                        "circle-stroke-width": 1.0}},
         ],
@@ -258,7 +261,7 @@ OVERLAY_REGISTRY = [
             {"id": "spin-equator", "type": "line",
              "filter": ["==", ["get", "kind"], "equator"],
              "layout": {"visibility": "visible"},
-             "paint": {"line-color": "#f0d264", "line-width": 0.9,
+             "paint": {"line-color": _wp.GLYPH_COLORS["velocity"], "line-width": 0.9,
                        "line-dasharray": [2, 3], "line-opacity": 0.5}},
             {"id": "spin-arrows", "type": "fill",
              "filter": ["==", ["get", "kind"], "arrow"],

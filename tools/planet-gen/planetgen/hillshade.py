@@ -1,17 +1,18 @@
-"""Hillshade из поля высот: растровая яркость и векторные уровни тени.
+"""Hillshade из поля высот: векторные уровни тени (растра нет).
 
-2D-шейдинг для MapLibre: пиксель = яркость склона по отношению к источнику
-света (дефолт — северо-запад 315°, зенит 45°). Сетка обходится с заворотом по
+2D-шейдинг для MapLibre: яркость склона по отношению к источнику света
+(дефолт — северо-запад 315°, зенит 45°). Сетка обходится с заворотом по
 долготе, поэтому шов ±180° непрерывен. Освещение параметризуется: `light` может
 прийти и вектором (viewer.light: x=east, y=north, z=up), и парой азимут/зенит.
+
+Растровых PNG-слоёв сервис не выпускает: тень — только `relief-hillshade.geojson`
+(уровни склона строятся в `shade_grid` → `smooth_shade` → маршевые квадраты).
 """
 from __future__ import annotations
 
 import math
-import os
 from pathlib import Path
 
-from .poles import _sample, _write_rgba
 from . import geojson, vector
 
 
@@ -35,158 +36,11 @@ def _light_vector(light) -> tuple[float, float, float]:
             math.cos(ze))                   # up
 
 
-def hillshade(field, nx: int, ny: int, width: int, height: int,
-              light=(315.0, 45.0), planet_radius_km: float = 9556.5) -> bytes:
-    """Яркости 0..255 (`height` строк по `width`), строки сверху вниз.
-
-    Склон считается центральной разностью по соседним узлам с заворотом: шов
-    ±180° — обычная соседняя ячейка, дублирующий нулевой столбец поля не
-    участвует. Рёбра берутся по фактической поверхности в точке (в метрах),
-    поэтому уклон настоящий, без вертикального преувеличения.
-    """
-    lx, ly, lz = _light_vector(light)
-    rad_km = max(planet_radius_km, 1e-9)
-    sx = 1       # шаг разностной схемы, узлы (полный интервал 2·sx)
-    sy = 1
-    dx_m = math.radians(sx * 360.0 / nx) * rad_km
-    dy_m = math.radians(sy * 180.0 / ny) * rad_km
-    scale_x = nx / width
-    scale_y = ny / height
-    out = bytearray(width * height)
-    for py in range(height):
-        fy = (py + 0.5) * scale_y
-        j = int(fy)
-        j = 0 if j < 0 else (ny - 1 if j >= ny else j)
-        cos_lat = math.cos(math.radians(90.0 - 180.0 * fy / ny))
-        dx_step = dx_m * max(cos_lat, 1e-4)
-        row = field[j]
-        row_n = field[max(0, j - sy)]
-        row_s = field[min(ny, j + sy)]
-        row_off = py * width
-        for px in range(width):
-            fx = (px + 0.5) * scale_x
-            i = int(fx)
-            i = 0 if i < 0 else (nx - 1 if i >= nx else i)
-            west = row[(i - sx) % nx]
-            east = row[(i + sx) % nx]
-            south = row_s[i]
-            north = row_n[i]
-            dhdx = (east - west) / (2.0 * dx_step)
-            dhdy = (north - south) / (2.0 * dy_m)
-            dot = (dhdx * lx + dhdy * ly + lz) / math.hypot(dhdx, dhdy, 1.0)
-            value = int((0.5 + 0.5 * dot) * 255.0)
-            out[row_off + px] = 0 if value < 0 else (255 if value > 255 else value)
-    return bytes(out)
-
-
-def write_hillshade_png(path, field, nx: int, ny: int, width: int, height: int,
-                        light=(315.0, 45.0),
-                        planet_radius_km: float = 9556.5) -> int:
-    """Пишет серый PNG 8 бит; возвращает число байт файла."""
-    pixels = hillshade(field, nx, ny, width, height, light, planet_radius_km)
-    rgba = bytearray(width * height * 4)
-    for index, value in enumerate(pixels):
-        off = index * 4
-        rgba[off] = value
-        rgba[off + 1] = value
-        rgba[off + 2] = value
-        rgba[off + 3] = 255
-    _write_rgba(Path(path), width, height, rgba)
-    return os.path.getsize(str(path))
-
-
-# --- Тени полярных шапок ---------------------------------------------------
-#
-# Векторный hillshade строится под `vector_lat_clamp_deg` (дефолт 90° —
-# полная сфера; обрезка — режим для старых Web-Mercator-потребителей), а
-# шапку полюса страница рисует отдельным холстом поверх карты — векторный
-# слой тени под ним не виден. Поэтому для шапок считается та же тень, но
-# сразу в
-# азимутальной проекции: диск кладётся на канвас пиксель в пиксель с
-# `pole-*.png` (`poles.write_cap`), и наложение не требует пересчёта
-# геометрии. Источник — тот же `shade_grid` со сглаживанием, что у
-# `relief-hillshade.geojson`, поэтому знак света на стыке совпадает.
-#
-# Формат — RGBA с серым цветом: R=G=B — яркость 0..255, альфа 255 внутри
-# диска и 0 снаружи. Накладывать на текстуру шапки режимом `multiply`:
-# белый (255) не меняет цвет, тёмный ослабляет освещённые склоны.
-
-
-def pole_hillshade_rgba(shade, nx: int, ny: int, *, limit_deg: float = 84.5,
-                        north: bool = True, size: int = 1024) -> bytearray:
-    """Азимутальный диск тени `size × size`, RGBA.
-
-    Геометрия совпадает с `poles.write_cap` пиксель в пиксель: центр — полюс,
-    верх — нулевой меридиан, дальше по часовой стрелке (+долгота), край диска
-    — широта `limit_deg`. Для южной шапки, как и у текстуры рельефа, выборка
-    идёт по `−lat`.
-    """
-    depth = 90.0 - limit_deg
-    stride = size * 4
-    pixels = bytearray(stride * size)
-    for row in range(size):
-        v = (row + 0.5) / size * 2.0 - 1.0
-        for column in range(size):
-            u = (column + 0.5) / size * 2.0 - 1.0
-            radius = math.hypot(u, v)
-            if radius > 1.0:
-                continue
-            lat = 90.0 - radius * depth
-            lon = math.degrees(math.atan2(u, -v))
-            value = _sample(shade, nx, ny, lon, lat if north else -lat)
-            gray = int(round(min(1.0, max(0.0, value)) * 255.0))
-            offset = row * stride + column * 4
-            pixels[offset] = gray
-            pixels[offset + 1] = gray
-            pixels[offset + 2] = gray
-            pixels[offset + 3] = 255
-    return pixels
-
-
-def write_pole_hillshade(path, shade, nx: int, ny: int, *,
-                         limit_deg: float = 84.5, north: bool = True,
-                         size: int = 1024) -> int:
-    """Пишет `pole-<name>-hillshade.png` и возвращает размер файла в байтах."""
-    rgba = pole_hillshade_rgba(
-        shade, nx, ny, limit_deg=limit_deg, north=north, size=size,
-    )
-    _write_rgba(Path(path), size, size, rgba)
-    return os.path.getsize(str(path))
-
-
-def write_pole_hillshades(maps, shade, nx: int, ny: int, *,
-                          limit_deg: float = 84.5, size: int = 1024,
-                          light=(315.0, 45.0)) -> dict:
-    """Пишет тени обеих шапок и возвращает блок отчёта `poleHillshade`.
-
-    Контракт отчёта: `{"north": {...}, "south": {...}}`, у каждой шапки —
-    `file`, `bytes`, `size`, `light`, `limitLatDeg`. `shade` — то же
-    сглаженное поле тени, что уходит в `write_hillshade_vector`: знак света
-    на кромке шапки и на векторе совпадает по построению.
-    """
-    info = {}
-    for name, north in (("north", True), ("south", False)):
-        target = Path(maps) / f"pole-{name}-hillshade.png"
-        info[name] = {
-            "file": str(target),
-            "bytes": write_pole_hillshade(
-                target, shade, nx, ny,
-                limit_deg=limit_deg, north=north, size=size,
-            ),
-            "size": [size, size],
-            "light": [float(value) for value in light]
-            if isinstance(light, (tuple, list)) else light,
-            "limitLatDeg": limit_deg,
-        }
-    return info
-
-
 # --- Векторный hillshade ---------------------------------------------------
 #
-# Растровый hillshade считает яркость в пикселях; при приближении пиксели
-# видны. Здесь тот же расчёт склона выполняется в узлах поля, затем поле тени
-# слегка сглаживается и квантуется на уровни. Границы уровней — маршевые
-# квадраты (`vector`), поэтому на любом зуме это геометрия, а не растр.
+# Яркость склона считается в узлах поля, затем поле тени слегка сглаживается
+# и квантуется на уровни. Границы уровней — маршевые квадраты (`vector`),
+# поэтому на любом зуме это геометрия, а не пиксели.
 #
 # Соглашения те же, что у поясов высот:
 #
@@ -217,9 +71,9 @@ def shade_grid(field, nx: int, ny: int, light=(315.0, 45.0),
                planet_radius_km: float = 9556.5):
     """Яркость склона 0..1 в узлах поля: `(ny+1)` строк по `(nx+1)`.
 
-    Формула та же, что у растрового `hillshade`: центральная разность по
-    соседям, рёбра в метрах по поверхности (без вертикального преувеличения),
-    заворот по долготе. Последний столбец — копия нулевого: сетка замкнута.
+    Центральная разность по соседям, рёбра в метрах по поверхности (без
+    вертикального преувеличения), заворот по долготе. Последний столбец —
+    копия нулевого: сетка замкнута.
     """
     lx, ly, lz = _light_vector(light)
     rad_km = max(planet_radius_km, 1e-9)
@@ -382,7 +236,7 @@ def build_hillshade_vector(field, nx: int, ny: int, *, levels: int = 12,
 
     `shade` — сглаженное поле полного разрешения: с ним сверяются знак
     освещения и яркость. Готовое поле можно передать аргументом `shade` —
-    тогда второй расчёт не нужен (им же пользуются тени полярных шапок).
+    тогда второй расчёт не нужен.
     `bands` — полосы по равномерной контурной сетке (для площади и числа
     полигонов).
     """

@@ -281,7 +281,7 @@ def wind_arrows_collection(spin: dict, palette: dict | None = None) -> dict:
                              "coordinates": [lon2, lat2]},
             })
     # Полярные ряды 85..90° — тот же level/speed/bearing, marker polar:true;
-    # контраст: яркость повышена (сохраняя оттенок #5ec8d8, минимум 0.65 vmax), длина 0.004° (≈2-3 px screen via clamp 2.5px wrap-safe, <2.81° lon зазор до шва)
+    # контраст: яркость повышена (сохраняя оттенок #46a9fa, минимум 0.65 vmax), длина 0.004° (≈2-3 px screen via clamp 2.5px wrap-safe, <2.81° lon зазор до шва)
     for lat in _WIND_POLAR_LATS:
         for lon in _polar_lons():
             u, v, speed = wind_at(lon, lat, spin)
@@ -292,7 +292,7 @@ def wind_arrows_collection(spin: dict, palette: dict | None = None) -> dict:
             else:
                 bearing, length = 90.0, 0.0
             lon2, lat2 = _destination(lon, lat, bearing, length)
-            # Яркость: минимум 0.65 vmax для контраста на тёмном капе, оттенок #5ec8d8 сохранён, 1px/r2 без halo
+            # Яркость: минимум 0.65 vmax для контраста на тёмном капе, оттенок #46a9fa сохранён, 1px/r2 без halo
             bright_speed = max(speed, vmax * 0.65) if vmax > 0 else speed
             color = _speed_color(u, bright_speed, vmax, palette)
             props = {"color": color,

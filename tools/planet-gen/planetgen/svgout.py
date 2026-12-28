@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from .plates import Plate
 from .torus import Polygon
+from . import wiki_palette
 import math
 
 PRECISION = 3
@@ -50,11 +51,8 @@ def header(width: float, height: float, title: str, seed: int = 0, algorithm: st
     )
 
 
-CRUST_COLORS = {
-    "continental": "#6f9e5a",
-    "oceanic": "#2f6f9f",
-    "mixed": "#8a8f7a",
-}
+# Палитра типов коры — с Википедии (File:Plates_tect2_en.svg), см. wiki_palette.
+CRUST_COLORS = dict(wiki_palette.CRUST_COLORS)
 
 
 def plate_group(plate: Plate, indent: str = "  ") -> str:
@@ -76,29 +74,9 @@ def plate_group(plate: Plate, indent: str = "  ") -> str:
     return "\n".join(lines)
 
 
-PALETTE = [
-    # Океан: чем глубже, тем темнее.
-    (-11000.0, "#04101f"),
-    (-6000.0, "#071d36"),
-    (-4500.0, "#0b2743"),
-    (-3000.0, "#123a5e"),
-    (-1800.0, "#1a527c"),
-    (-900.0, "#256b95"),
-    (-300.0, "#3a8aad"),
-    (-60.0, "#63b0c6"),
-    # Суша: зелёный → жёлтый → оранжевый → красный.
-    (0.0, "#6fae55"),
-    (300.0, "#8cbb4e"),
-    (700.0, "#b9c247"),
-    (1100.0, "#dfdf3f"),
-    (1600.0, "#f5c63a"),
-    (2100.0, "#f7a233"),
-    (2700.0, "#f2792c"),
-    (3300.0, "#ec5226"),
-    (4000.0, "#e2331f"),
-    (4700.0, "#d92318"),
-    (5200.0, "#cf1a14"),
-]
+# Гипсометрия и батиметрия — с Википедии (WikiProject Maps/Topographic maps),
+# см. wiki_palette; список опорных точек оставлен для совместимости.
+PALETTE = wiki_palette.hypsometric_anchors()
 
 
 def _rgb(hex_color: str) -> tuple[float, float, float]:
@@ -107,25 +85,8 @@ def _rgb(hex_color: str) -> tuple[float, float, float]:
 
 
 def _color_at(height: float) -> str:
-    """Цвет по высоте с линейной интерполяцией между опорными точками.
-
-    Без интерполяции цвет прыгает между редкими оттенками, и океан выглядит
-    набором плоских пятен: 250-метровых поясов восемнадцать, а цветов четыре.
-    """
-    if height <= PALETTE[0][0]:
-        return PALETTE[0][1]
-    if height >= PALETTE[-1][0]:
-        return PALETTE[-1][1]
-    for index in range(len(PALETTE) - 1):
-        low, low_color = PALETTE[index]
-        high, high_color = PALETTE[index + 1]
-        if low <= height <= high:
-            t = (height - low) / (high - low) if high > low else 0.0
-            a = _rgb(low_color)
-            b = _rgb(high_color)
-            mixed = tuple(round(a[k] + (b[k] - a[k]) * t) for k in range(3))
-            return "#%02x%02x%02x" % mixed
-    return PALETTE[-1][1]
+    """Цвет по высоте: палитра Topographic maps (Wikipedia), см. wiki_palette."""
+    return wiki_palette.height_color(height)
 
 
 def band_color(low: float) -> str:
@@ -222,7 +183,7 @@ def river_path(nodes, width_m: float, depth_m: float, scale_x: float, scale_y: f
     return (
         f'{indent}<path data-class="river" data-flow="to-end" '
         f'data-width-m="{widths}" data-depth-m="{depths}" '
-        f'stroke="#3f8fc4" stroke-width="1.1" fill="none" '
+        f'stroke="{wiki_palette.TOPO_WATER}" stroke-width="1.1" fill="none" '
         f'stroke-linecap="round" d="{d}"/>'
     )
 
@@ -267,7 +228,7 @@ def river_curve(nodes, width_m: float, depth_m: float, scale_x: float,
     return (
         f'{indent}<path data-class="river" data-flow="to-end" '
         f'data-width-m="{widths}" data-depth-m="{depths}" '
-        f'stroke="#3f8fc4" stroke-width="{num(stroke_px)}" fill="none" '
+        f'stroke="{wiki_palette.TOPO_WATER}" stroke-width="{num(stroke_px)}" fill="none" '
         f'stroke-linecap="round" d="{d}"/>'
     )
 
@@ -326,8 +287,8 @@ def river_ribbon(points, half_width: float, width_m: float,
         ring.append(ring[0])
     pts = " ".join(f"{num(x)},{num(y)}" for x, y in ring)
     return (f'{indent}<polygon data-class="river" data-flow="to-end" '
-            f'data-width-m="{num(width_m)}" fill="#1d6fb8" opacity="1.0" '
-            f'stroke="#0b3d66" stroke-width="0.2" points="{pts}"/>')
+            f'data-width-m="{num(width_m)}" fill="{wiki_palette.TOPO_WATER}" opacity="1.0" '
+            f'stroke="{wiki_palette.TOPO_NEGATIVE_STOPS[-1]}" stroke-width="0.2" points="{pts}"/>')
 
 
 def water_body(kind: str, cx: float, cy: float, height_above_ground_m: float,
@@ -340,7 +301,7 @@ def water_body(kind: str, cx: float, cy: float, height_above_ground_m: float,
     return (
         f"{indent}<g {attrs}>\n"
         f'{indent}  <circle cx="{num(cx)}" cy="{num(cy)}" r="1.5" '
-        f'fill="#12457a" stroke="#e8f4ff" stroke-width="0.4"/>\n'
+        f'fill="{wiki_palette.TOPO_WATER}" stroke="{wiki_palette.TOPO_NEGATIVE_STOPS[0]}" stroke-width="0.4"/>\n'
         f"{indent}</g>"
     )
 

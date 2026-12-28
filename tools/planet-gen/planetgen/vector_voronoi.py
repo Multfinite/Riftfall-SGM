@@ -1583,7 +1583,7 @@ def weighted_spherical_cells(sites_units, weights, *, only=None):
 def build_vector_coverage(seeds_units, weights, width=360.0, height=180.0,
                          plate_count=None, points_range=(24, 160),
                          cap_radius_deg=6.0, polar_plates="random",
-                         cap_min_plates=2, cap_crust=None):
+                         cap_min_plates=2, cap_crust=None, warp=None):
     """Построить контуры плит из векторного покрытия (planar power diagram).
 
     Контуры плит строятся из общих
@@ -1635,22 +1635,12 @@ def build_vector_coverage(seeds_units, weights, width=360.0, height=180.0,
     power_weights = power_weights_from_sphere(weights[:n]) if weights is not None else None
     cells, _edges = vector_voronoi(sites, weights=power_weights)
 
+    # Общая деформация с плитами (plates._deform_cell_rings): контур = точное
+    # деформированное кольцо ячейки; общие рёбра соседей совпадают точно.
+    from .plates import _deform_cell_rings
+    map_cells, _rings = _deform_cell_rings(cells, warp)
     outlines = []
     for i in range(n):
-        poly = cells.get(i, [])
-        if not poly or len(poly) < 3:
-            outlines.append([])
-            continue
-        ring = list(poly)
-        if ring[0] != ring[-1]:
-            ring.append(ring[0])
-        # Без независимого сглаживания: контур = точное кольцо ячейки.
-        # Чайкин по каждому кольцу отдельно сдвигал общие рёбра по-разному
-        # и создавал щели/нахлёсты между соседними плитами.
-        # Как и у ячеек: без modulo и без разрыва по шву. Кольцо уже лежит в
-        # боксе, вершина lon=180 даёт x=360 (а не 0), поэтому скачков через
-        # карту нет; разрезание по шву только теряло куски (правый край пуст,
-        # соседи нахлёстывались).
-        map_ring = [(lon + 180.0, 90.0 - lat) for lon, lat in ring]
-        outlines.append([map_ring] if len(map_ring) >= 3 else [])
+        map_rings = map_cells.get(i, [])
+        outlines.append(list(map_rings) if map_rings else [])
     return outlines

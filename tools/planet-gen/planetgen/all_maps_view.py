@@ -1,18 +1,17 @@
-"""Единая SVG-галерея всех карт прогона planet-gen.
+"""Единая SVG-галерея всех векторных карт прогона planet-gen.
 
 Собирает один автономный SVG из каталога результата `planetgen.cli`:
 
-* основные карты: плиты (crust), рельеф, вода, возраст коры, шейдинг;
+* основные карты: плиты (crust), рельеф, вода и берег, шейдинг;
 * климат/океан/ветер: Кёппен, биомы, осадки, температура, течения,
-  ветер (стрелки), поле скоростей (стрелки), морской лёд;
+  ветер (стрелки), поле скоростей (стрелки);
 * литосферные особенности: панели из `litoforms.svg` (если файл передан),
-  перекомпонованные в компактную сетку;
-* атлас полей: все не-месячные поля из `maps/fields/*.json` (скалярные —
-  цветовая карта, векторные — стрелки).
+  перекомпонованные в компактную сетку.
 
-Карты читаются из данных прогона (field/GeoJSON), а не из тяжёлых
-полноразмерных SVG, поэтому итоговый файл остаётся компактным и открывается
-браузером. Полноразмерные карты остаются отдельными артефактами прогона.
+Только вектор: все панели строятся из GeoJSON-слоёв прогона и `litoforms.svg`.
+Растровых изображений (PNG, `<image>`, `data:image`) в галерее нет — это
+проверяется при сборке. Цвета легенд берутся из палитры Википедии
+(`planetgen.wiki_palette`).
 
 CLI:
     python -m planetgen.all_maps_view --run <out_dir> --out <file.svg> \
@@ -26,96 +25,35 @@ import math
 import re
 from pathlib import Path
 
-try:
-    import numpy as _np
-except Exception:  # pragma: no cover - окружение без numpy
-    _np = None
+from . import wiki_palette
 
 PAGE_W = 1888
 MARGIN = 24
 GAP = 24
 TITLE_H = 22
-LEGEND_H = 20
+LEGEND_H = 44
 CONTENT_W = PAGE_W - 2 * MARGIN  # 1840
 
 MAIN_COLS = 2
 MAIN_W = (CONTENT_W - GAP) // MAIN_COLS  # 908
 MAIN_H = MAIN_W // 2  # 454
 
-ATLAS_COLS = 6
-ATLAS_GAP = 12
-ATLAS_W = (CONTENT_W - (ATLAS_COLS - 1) * ATLAS_GAP) // ATLAS_COLS  # 296
-ATLAS_H = ATLAS_W // 2  # 148
-
 LITO_COLS = 4
 LITO_GAP = 16
 LITO_SCALE = 0.70
 LITO_W = int(600 * LITO_SCALE)  # 420
 LITO_H = int(300 * LITO_SCALE)  # 210
+# Исходная раскладка litoforms.svg: заголовок 22, карта 300, легенда 20.
+LITO_BLOCK_H = (TITLE_H + 300 + 20) * LITO_SCALE
 
 SECTION_H = 46
 HEADER_H = 86
 
-# Палитры (интерполяция по опорным точкам).
-VIRIDIS = ("#440154", "#3b528b", "#21918c", "#5ec962", "#fde725")
-TEMP = ("#313695", "#4575b4", "#74add1", "#abd9e9", "#fee090", "#fdae61", "#f46d43", "#a50026")
-PRECIP = ("#f7fbff", "#deebf7", "#c6dbef", "#9ecae1", "#6baed6", "#4292c6", "#2171b5", "#08519c", "#08306b")
-ICE = ("#08306b", "#2171b5", "#6baed6", "#c6dbef", "#f7fbff")
-AGE = ("#2c7bb6", "#abd9e9", "#ffffbf", "#fdae61", "#d7191c")
-BATHY = ("#04101f", "#071d36", "#0b2743", "#123a5e", "#1a527c", "#256b95", "#3a8aad", "#63b0c6")
-LAND = ("#6fae55", "#8cbb4e", "#b9c247", "#dfdf3f", "#f5c63a", "#f7a233", "#f2792c", "#e2331f", "#cf1a14")
+_RASTER_RE = re.compile(r"<image\b|data:image|\.png\b", re.IGNORECASE)
 
 
 def _esc(text) -> str:
     return str(text).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-
-
-def _hex_to_rgb(color: str) -> tuple[int, int, int]:
-    color = color.lstrip("#")
-    return int(color[0:2], 16), int(color[2:4], 16), int(color[4:6], 16)
-
-
-def _rgb_to_hex(rgb) -> str:
-    return "#%02x%02x%02x" % tuple(max(0, min(255, int(round(v)))) for v in rgb)
-
-
-def _ramp(color: str, stops) -> str:
-    """Цвет из градиента stops по t ∈ [0, 1]."""
-    t = max(0.0, min(1.0, float(color)))
-    if len(stops) == 1:
-        return stops[0]
-    pos = t * (len(stops) - 1)
-    idx = min(int(pos), len(stops) - 2)
-    frac = pos - idx
-    a = _hex_to_rgb(stops[idx])
-    b = _hex_to_rgb(stops[idx + 1])
-    return _rgb_to_hex(tuple(a[k] + (b[k] - a[k]) * frac for k in range(3)))
-
-
-def _hsl_hex(value) -> str:
-    """Детерминированный цвет категории из значения."""
-    try:
-        v = int(round(float(value) * 1000))
-    except Exception:
-        v = sum(ord(ch) for ch in str(value))
-    h = ((v * 2654435761) & 0xFFFFFFFF) % 360
-    s, l = 0.66, 0.56
-    c = (1 - abs(2 * l - 1)) * s
-    x = c * (1 - abs((h / 60.0) % 2 - 1))
-    m = l - c / 2
-    if h < 60:
-        r, g, b = c, x, 0
-    elif h < 120:
-        r, g, b = x, c, 0
-    elif h < 180:
-        r, g, b = 0, c, x
-    elif h < 240:
-        r, g, b = 0, x, c
-    elif h < 300:
-        r, g, b = x, 0, c
-    else:
-        r, g, b = c, 0, x
-    return _rgb_to_hex(((r + m) * 255, (g + m) * 255, (b + m) * 255))
 
 
 def _num(value: float) -> str:
@@ -146,11 +84,26 @@ def _proj(lon, lat, w, h):
     return (float(lon) + 180.0) / 360.0 * w, (90.0 - float(lat)) / 180.0 * h
 
 
-def _ring_path(ring, w, h) -> str:
+def _simplify(points, step_deg: float):
+    """Прореживание вершин для панели галереи (шаг в градусах, < 1 px)."""
+    if not step_deg or len(points) <= 2:
+        return points
+    out = [points[0]]
+    last = points[0]
+    for pt in points[1:-1]:
+        if math.hypot(pt[0] - last[0], pt[1] - last[1]) >= step_deg:
+            out.append(pt)
+            last = pt
+    out.append(points[-1])
+    return out
+
+
+def _ring_path(ring, w, h, simplify_deg: float = 0.0) -> str:
+    clean = [pt for pt in (ring or []) if pt and len(pt) >= 2]
+    if simplify_deg > 0 and len(clean) > 4:
+        clean = _simplify(clean, simplify_deg)
     pts = []
-    for pt in ring:
-        if not pt or len(pt) < 2:
-            continue
+    for pt in clean:
         x, y = _proj(pt[0], pt[1], w, h)
         pts.append(f"{_num(x)},{_num(y)}")
     if len(pts) < 3:
@@ -158,20 +111,21 @@ def _ring_path(ring, w, h) -> str:
     return "M " + " L ".join(pts) + " Z"
 
 
-def _polygon_path(poly, w, h) -> str:
+def _polygon_path(poly, w, h, simplify_deg: float = 0.0) -> str:
     parts = []
     for ring in poly or []:
-        d = _ring_path(ring, w, h)
+        d = _ring_path(ring, w, h, simplify_deg)
         if d:
             parts.append(d)
     return " ".join(parts)
 
 
-def _line_path(line, w, h) -> str:
+def _line_path(line, w, h, simplify_deg: float = 0.0) -> str:
+    clean = [pt for pt in (line or []) if pt and len(pt) >= 2]
+    if simplify_deg > 0 and len(clean) > 2:
+        clean = _simplify(clean, simplify_deg)
     pts = []
-    for pt in line:
-        if not pt or len(pt) < 2:
-            continue
+    for pt in clean:
         x, y = _proj(pt[0], pt[1], w, h)
         pts.append(f"{_num(x)},{_num(y)}")
     if len(pts) < 2:
@@ -179,46 +133,44 @@ def _line_path(line, w, h) -> str:
     return "M " + " L ".join(pts)
 
 
-def _geojson_elements(path: Path, w: int, h: int, *,
-                      default_color="#6b7c8f", color_prop="color",
-                      line_width=1.1, point_r=2.0, fill=True) -> str:
-    """Рендер GeoJSON-слоя в SVG-элементы панели w×h."""
-    data = _load_json(path)
+def _iter_geojson_elements(data: dict, w: int, h: int, *,
+                           color_of, fill: bool = True,
+                           line_width: float = 1.1,
+                           fill_opacity: float = 1.0,
+                           line_opacity: float = 0.92,
+                           point_r: float = 2.0,
+                           poly_stroke: str | None = None,
+                           poly_stroke_width: float = 0.25,
+                           simplify_deg: float = 0.15) -> str:
+    """Рендер GeoJSON-документа в SVG-элементы панели w×h."""
     polys: dict[str, list[str]] = {}
     lines: dict[str, list[str]] = {}
     points: dict[str, list[tuple[float, float]]] = {}
 
-    def color_of(props):
-        if isinstance(props, dict):
-            c = props.get(color_prop)
-            if isinstance(c, str) and c.startswith("#"):
-                return c
-        return default_color
-
-    def emit(geom, color):
+    def emit(geom, color, props):
         if not isinstance(geom, dict):
             return
         gtype = geom.get("type")
         coords = geom.get("coordinates")
         if gtype == "GeometryCollection":
             for child in geom.get("geometries") or []:
-                emit(child, color)
+                emit(child, color, props)
         elif gtype == "Polygon" and coords:
-            d = _polygon_path(coords, w, h)
+            d = _polygon_path(coords, w, h, simplify_deg)
             if d:
                 polys.setdefault(color, []).append(d)
         elif gtype == "MultiPolygon" and coords:
             for poly in coords:
-                d = _polygon_path(poly, w, h)
+                d = _polygon_path(poly, w, h, simplify_deg)
                 if d:
                     polys.setdefault(color, []).append(d)
         elif gtype == "LineString" and coords:
-            d = _line_path(coords, w, h)
+            d = _line_path(coords, w, h, simplify_deg)
             if d:
                 lines.setdefault(color, []).append(d)
         elif gtype == "MultiLineString" and coords:
             for line in coords:
-                d = _line_path(line, w, h)
+                d = _line_path(line, w, h, simplify_deg)
                 if d:
                     lines.setdefault(color, []).append(d)
         elif gtype == "Point" and coords:
@@ -230,17 +182,22 @@ def _geojson_elements(path: Path, w: int, h: int, *,
                 points.setdefault(color, []).append((x, y))
 
     for feat in data.get("features", []) or []:
-        emit(feat.get("geometry"), color_of(feat.get("properties")))
+        props = feat.get("properties") or {}
+        color = color_of(props)
+        emit(feat.get("geometry"), color, props)
 
     out = []
     if fill:
+        opacity = "" if fill_opacity >= 1.0 else f' fill-opacity="{fill_opacity:g}"'
         for color, parts in polys.items():
-            out.append(f'<path d="{" ".join(parts)}" fill="{color}" '
-                       f'fill-rule="evenodd" stroke="{color}" stroke-width="0.25"/>')
+            stroke = poly_stroke if poly_stroke is not None else color
+            out.append(f'<path d="{" ".join(parts)}" fill="{color}"{opacity} '
+                       f'fill-rule="evenodd" stroke="{stroke}" '
+                       f'stroke-width="{poly_stroke_width:g}"/>')
     for color, parts in lines.items():
         out.append(f'<path d="{" ".join(parts)}" fill="none" stroke="{color}" '
                    f'stroke-width="{line_width:g}" stroke-linecap="round" '
-                   f'stroke-linejoin="round" opacity="0.92"/>')
+                   f'stroke-linejoin="round" opacity="{line_opacity:g}"/>')
     for color, pts in points.items():
         circles = "".join(
             f'<circle cx="{_num(x)}" cy="{_num(y)}" r="{point_r:g}" fill="{color}" '
@@ -251,488 +208,199 @@ def _geojson_elements(path: Path, w: int, h: int, *,
     return "".join(out)
 
 
+def _geojson_elements(path: Path, w: int, h: int, *,
+                      default_color="#6b7c8f", color_prop="color",
+                      color_fn=None, line_width=1.1, point_r=2.0,
+                      fill=True, fill_opacity: float = 1.0,
+                      line_opacity: float = 0.92,
+                      poly_stroke: str | None = None,
+                      poly_stroke_width: float = 0.25,
+                      simplify_deg: float = 0.15) -> str:
+    data = _load_json(path)
+
+    def color_of(props):
+        if isinstance(props, dict):
+            if color_fn is not None:
+                color = color_fn(props)
+                if isinstance(color, str) and color.startswith("#"):
+                    return color
+            color = props.get(color_prop)
+            if isinstance(color, str) and color.startswith("#"):
+                return color
+        return default_color
+
+    return _iter_geojson_elements(
+        data, w, h, color_of=color_of, fill=fill, line_width=line_width,
+        fill_opacity=fill_opacity, line_opacity=line_opacity,
+        point_r=point_r, poly_stroke=poly_stroke,
+        poly_stroke_width=poly_stroke_width,
+        simplify_deg=simplify_deg,
+    )
+
+
 # ---------------------------------------------------------------------------
-# Поля planet.field/1 -> компактные SVG-панели
+# Векторные панели
 
 
-def _field_index(run: Path) -> dict[str, Path]:
-    index = {}
-    fdir = run / "maps" / "fields"
-    if not fdir.is_dir():
-        return index
-    for path in fdir.glob("*.json"):
-        field_id = path.stem.split("@", 1)[0]
-        index[field_id] = path
-    return index
-
-
-def _load_field(path: Path) -> dict:
-    doc = _load_json(path)
-    return doc
-
-
-def _downsample_scalar(rows, gw: int, gh: int, categorical: bool = False):
-    ny = len(rows)
-    nx = len(rows[0]) if ny else 0
-    if not ny or not nx:
-        return []
-    if _np is not None and gh <= ny and gw <= nx:
-        try:
-            arr = _np.asarray(rows, dtype=float)
-            ys = (_np.arange(gh) * ny) // gh
-            xs = (_np.arange(gw) * nx) // gw
-            cy = _np.diff(_np.append(ys, ny))
-            cx = _np.diff(_np.append(xs, nx))
-            if categorical:
-                sample = arr[ys + cy // 2][:, xs + cx // 2]
-                return sample.tolist()
-            sums = _np.add.reduceat(_np.add.reduceat(arr, ys, axis=0), xs, axis=1)
-            counts = _np.outer(cy, cx)
-            mean = sums / counts
-            mean = _np.where(_np.isfinite(mean), mean, 0.0)
-            return mean.tolist()
-        except Exception:
-            pass
-    out = []
-    for j in range(gh):
-        j0 = j * ny // gh
-        j1 = max(j0 + 1, (j + 1) * ny // gh)
-        src_rows = rows[j0:j1]
-        row = []
-        for i in range(gw):
-            i0 = i * nx // gw
-            i1 = max(i0 + 1, (i + 1) * nx // gw)
-            if categorical:
-                counts = {}
-                for r in src_rows:
-                    for v in r[i0:i1]:
-                        counts[v] = counts.get(v, 0) + 1
-                row.append(max(counts, key=counts.get) if counts else 0.0)
-            else:
-                total = 0.0
-                cnt = 0
-                for r in src_rows:
-                    for v in r[i0:i1]:
-                        if v is not None and isinstance(v, (int, float)) and math.isfinite(v):
-                            total += v
-                            cnt += 1
-                row.append(total / cnt if cnt else 0.0)
-        out.append(row)
-    return out
-
-
-def _downsample_vector(u_rows, v_rows, gw: int, gh: int):
-    ny = len(u_rows)
-    nx = len(u_rows[0]) if ny else 0
-    if not ny or not nx:
-        return [], []
-    if _np is not None and gh <= ny and gw <= nx:
-        try:
-            u = _np.asarray(u_rows, dtype=float)
-            v = _np.asarray(v_rows, dtype=float)
-            ys = (_np.arange(gh) * ny) // gh
-            xs = (_np.arange(gw) * nx) // gw
-            cy = _np.diff(_np.append(ys, ny))
-            cx = _np.diff(_np.append(xs, nx))
-            counts = _np.outer(cy, cx)
-            su = _np.add.reduceat(_np.add.reduceat(u, ys, axis=0), xs, axis=1) / counts
-            sv = _np.add.reduceat(_np.add.reduceat(v, ys, axis=0), xs, axis=1) / counts
-            su = _np.where(_np.isfinite(su), su, 0.0)
-            sv = _np.where(_np.isfinite(sv), sv, 0.0)
-            return su.tolist(), sv.tolist()
-        except Exception:
-            pass
-    out_u, out_v = [], []
-    for j in range(gh):
-        j0 = j * ny // gh
-        j1 = max(j0 + 1, (j + 1) * ny // gh)
-        ru, rv = [], []
-        for i in range(gw):
-            i0 = i * nx // gw
-            i1 = max(i0 + 1, (i + 1) * nx // gw)
-            su = sv = 0.0
-            cnt = 0
-            for jj in range(j0, j1):
-                for ii in range(i0, i1):
-                    uu = u_rows[jj][ii]
-                    vv = v_rows[jj][ii]
-                    if isinstance(uu, (int, float)) and isinstance(vv, (int, float)):
-                        su += uu
-                        sv += vv
-                        cnt += 1
-            ru.append(su / cnt if cnt else 0.0)
-            rv.append(sv / cnt if cnt else 0.0)
-        out_u.append(ru)
-        out_v.append(rv)
-    return out_u, out_v
-
-
-def _field_varies(rows) -> bool:
-    if not rows:
-        return False
-    if _np is not None:
-        try:
-            arr = _np.asarray(rows, dtype=float)
-            finite = arr[_np.isfinite(arr)]
-            if finite.size == 0:
-                return False
-            return bool(finite.max() != finite.min())
-        except Exception:
-            pass
-    seen = None
-    for row in rows:
-        for v in row:
-            if isinstance(v, (int, float)) and math.isfinite(v):
-                if seen is None:
-                    seen = v
-                elif v != seen:
-                    return True
-    return False
-
-
-def _is_categorical(field_id: str, grid_rows) -> bool:
-    fid = field_id.lower()
-    if any(key in fid for key in ("_id", ".kind", "koppen", "biome_id",
-                                  "crust_type", "boundary_type", "basin_type",
-                                  "province_type", "lithology_class", "ore_class",
-                                  "flow_direction", "mask")):
-        return True
-    sample = []
-    ny = len(grid_rows)
-    step_j = max(1, ny // 12)
-    for j in range(0, ny, step_j):
-        row = grid_rows[j]
-        step_i = max(1, len(row) // 16)
-        sample.extend(row[::step_i])
-    vals = [v for v in sample if isinstance(v, (int, float)) and math.isfinite(v)]
-    if not vals:
-        return False
-    if not (all(abs(v - round(v)) < 1e-6 for v in vals) and len(set(vals)) <= 24):
-        return False
-    # Непрерывное целочисленное поле с широким диапазоном (например, секунды
-    # возраста коры) — не категория; категория — код/маска/небольшой набор.
-    if max(vals) - min(vals) > 64:
-        return False
-    return True
-
-
-def _palette_for(field_id: str, units: str):
-    fid = field_id.lower()
-    if "relief" in fid or "elev" in fid:
-        return "relief"
-    if "temperature" in fid or "tmax" in fid or "tmin" in fid or units == "degC":
-        return "temperature"
-    if "precip" in fid or "pann" in fid or "pth" in fid or "moisture" in fid or units == "mm/year":
-        return "precip"
-    if "sea_ice" in fid or "ice" in fid:
-        return "ice"
-    if "crust_age" in fid:
-        return "age"
-    return "viridis"
-
-
-def _color_for_value(field_id: str, units: str, value: float, vmin: float, vmax: float) -> str:
-    t = 0.0 if vmax <= vmin else (float(value) - vmin) / (vmax - vmin)
-    kind = _palette_for(field_id, units)
-    if kind == "relief":
-        # Гипсометрическая шкала: океан/суша через svgout, если доступен.
-        try:
-            from .svgout import band_color_exact
-            return band_color_exact(value)
-        except Exception:
-            if value < 0:
-                return _ramp(max(0.0, min(1.0, (value + 8000.0) / 8000.0)), BATHY)
-            return _ramp(max(0.0, min(1.0, value / 4000.0)), LAND)
-    stops = {"temperature": TEMP, "precip": PRECIP, "ice": ICE,
-             "age": AGE}.get(kind, VIRIDIS)
-    return _ramp(t, stops)
-
-
-def _runs_path(rows, pw: int, ph: int) -> dict[str, list[str]]:
-    """Строки пикселей -> {цвет: [path-фрагменты]} (слияние по горизонтали)."""
-    gh = len(rows)
-    gw = len(rows[0]) if gh else 0
-    out: dict[str, list[str]] = {}
-    if not gw or not gh:
-        return out
-    cw = pw / gw
-    ch = ph / gh
-    for j, row in enumerate(rows):
-        y = j * ch
-        i = 0
-        while i < gw:
-            color = row[i]
-            k = i + 1
-            while k < gw and row[k] == color:
-                k += 1
-            out.setdefault(color, []).append(
-                f"M {_num(i * cw)},{_num(y)} h {_num((k - i) * cw)} v {_num(ch)} "
-                f"h -{_num((k - i) * cw)} Z"
-            )
-            i = k
-    return out
-
-
-def _categorical_colors(rows) -> tuple[dict, int]:
-    values = {v for row in rows for v in row}
-    ordered = sorted(values, key=lambda v: (isinstance(v, str), str(v) if isinstance(v, str) else float(v)))
-    if len(ordered) <= 1:
-        return {v: "#e3e7ec" for v in ordered}, len(ordered)
-    palette = ["#2c7fb8", "#f28e2b", "#59a14f", "#e15759", "#b07aa1", "#edc948",
-               "#76b7b2", "#ff9da7", "#9c755f", "#4e79a7", "#8c6d31", "#ad494a"]
-    mapping = {}
-    idx = 0
-    for v in ordered:
-        if isinstance(v, (int, float)) and abs(float(v)) < 1e-9:
-            mapping[v] = "#e9edf1"
-        else:
-            mapping[v] = palette[idx % len(palette)]
-            idx += 1
-    return mapping, len(ordered)
-
-
-def _scalar_panel(field_doc: dict, field_id: str, pw: int, ph: int,
-                  gw: int, gh: int, *, quantize: int = 24,
-                  palette_override: str | None = None) -> tuple[str, str]:
-    """Вернуть (svg-элементы панели, подпись-легенда)."""
-    grid = field_doc.get("grid") or {}
-    rows = (field_doc.get("data") or {}).get("v")
-    units = str(field_doc.get("units") or "")
-    if not rows:
-        return "", "нет данных"
-    categorical = _is_categorical(field_id, rows)
-    small = _downsample_scalar(rows, gw, gh, categorical=categorical)
-    if categorical:
-        colors, distinct = _categorical_colors(small)
-        colored = [[colors[v] for v in row] for row in small]
-        if distinct <= 1:
-            legend = f"{field_id} · константа {next(iter(colors), '—')} · {units or '—'}"
-        else:
-            legend = f"{field_id} · категорий: {distinct} · {units or '—'}"
-        runs = _runs_path(colored, pw, ph)
-        elems = "".join(
-            f'<path d="{" ".join(parts)}" fill="{color}" shape-rendering="crispEdges"/>'
-            for color, parts in runs.items()
-        )
-        return elems, legend
-
-    vals = [v for row in small for v in row if isinstance(v, (int, float)) and math.isfinite(v)]
-    if not vals:
-        return "", "нет конечных значений"
-    vals_sorted = sorted(vals)
-    lo = vals_sorted[int(0.02 * (len(vals_sorted) - 1))]
-    hi = vals_sorted[int(0.98 * (len(vals_sorted) - 1))]
-    if hi <= lo:
-        lo, hi = min(vals), max(vals)
-    use_relief = palette_override == "relief" or _palette_for(field_id, units) == "relief"
-    colored = []
-    for row in small:
-        out_row = []
-        for v in row:
-            if not isinstance(v, (int, float)) or not math.isfinite(v):
-                out_row.append("#eef1f4")
-                continue
-            t = 0.0 if hi <= lo else max(0.0, min(1.0, (v - lo) / (hi - lo)))
-            if quantize > 1:
-                t = round(t * (quantize - 1)) / (quantize - 1)
-            if use_relief:
-                try:
-                    from .svgout import band_color_exact
-                    color = band_color_exact(v)
-                except Exception:
-                    color = _ramp(t, LAND)
-            else:
-                stops = {"temperature": TEMP, "precip": PRECIP, "ice": ICE,
-                         "age": AGE}.get(palette_override or _palette_for(field_id, units), VIRIDIS)
-                color = _ramp(t, stops)
-            out_row.append(color)
-        colored.append(out_row)
-    runs = _runs_path(colored, pw, ph)
-    elems = "".join(
-        f'<path d="{" ".join(parts)}" fill="{color}" shape-rendering="crispEdges"/>'
-        for color, parts in runs.items()
-    )
-    if field_id == "geo.crust_age_s":
-        legend = (f"{field_id} · {_fmt_val(lo / 3.15576e16)} … "
-                  f"{_fmt_val(hi / 3.15576e16)} Ga")
-    elif units == "1":
-        legend = f"{field_id} · {_fmt_val(lo)} … {_fmt_val(hi)} (доля)"
-    else:
-        legend = f"{field_id} · {_fmt_val(lo)} … {_fmt_val(hi)} {units}".strip()
-    return elems, legend
-
-
-def _fmt_val(v: float) -> str:
-    av = abs(v)
-    if av >= 1000:
-        return f"{v:,.0f}".replace(",", " ")
-    if av >= 10:
-        return f"{v:.1f}".rstrip("0").rstrip(".")
-    if av >= 0.01:
-        return f"{v:.2f}".rstrip("0").rstrip(".")
-    return f"{v:.3g}"
-
-
-def _vector_panel(field_doc: dict, field_id: str, pw: int, ph: int,
-                  arrows_x: int = 44, arrows_y: int = 22) -> tuple[str, str]:
-    data = field_doc.get("data") or {}
-    u_rows, v_rows = data.get("u"), data.get("v")
-    units = str(field_doc.get("units") or "")
-    if not u_rows or not v_rows:
-        return "", "нет данных"
-    u, v = _downsample_vector(u_rows, v_rows, arrows_x, arrows_y)
-    speeds = [math.hypot(u[j][i], v[j][i]) for j in range(arrows_y) for i in range(arrows_x)]
-    finite = sorted(s for s in speeds if math.isfinite(s))
-    if not finite:
-        return "", "нет конечных значений"
-    smax = finite[int(0.97 * (len(finite) - 1))] or max(finite) or 1.0
-    bins = 5
-    ramp = VIRIDIS if "current" not in field_id.lower() else ("#2b83ba", "#abdda4", "#ffffbf", "#fdae61", "#d7191c")
-    colors = [_ramp(k / (bins - 1), ramp) for k in range(bins)]
-    paths = {c: [] for c in colors}
-    cw, ch = pw / arrows_x, ph / arrows_y
-    for j in range(arrows_y):
-        for i in range(arrows_x):
-            uu, vv = u[j][i], v[j][i]
-            if not (math.isfinite(uu) and math.isfinite(vv)):
-                continue
-            sp = math.hypot(uu, vv)
-            if sp < 1e-9:
-                continue
-            x0 = (i + 0.5) * cw
-            y0 = (j + 0.5) * ch
-            scale = min(1.0, sp / smax) * 0.42
-            dx = (uu / sp) * cw * scale
-            dy = -(vv / sp) * ch * scale
-            x1, y1 = x0 + dx, y0 + dy
-            if math.hypot(dx, dy) < 1.0:
-                continue
-            # наконечник
-            ang = math.atan2(dy, dx)
-            hl = max(2.0, math.hypot(dx, dy) * 0.32)
-            hx1 = x1 - hl * math.cos(ang - 0.5)
-            hy1 = y1 - hl * math.sin(ang - 0.5)
-            hx2 = x1 - hl * math.cos(ang + 0.5)
-            hy2 = y1 - hl * math.sin(ang + 0.5)
-            bin_idx = min(bins - 1, int(sp / smax * bins)) if smax > 0 else 0
-            color = colors[bin_idx]
-            paths[color].append(
-                f"M {_num(x0)},{_num(y0)} L {_num(x1)},{_num(y1)} "
-                f"M {_num(x1)},{_num(y1)} L {_num(hx1)},{_num(hy1)} "
-                f"M {_num(x1)},{_num(y1)} L {_num(hx2)},{_num(hy2)}"
-            )
-    elems = "".join(
-        f'<path d="{" ".join(parts)}" fill="none" stroke="{color}" '
-        f'stroke-width="1.0" stroke-linecap="round" opacity="0.9"/>'
-        for color, parts in paths.items() if parts
-    )
-    legend = f"{field_id} · стрелки, макс. ~{_fmt_val(smax)} {units}".strip()
-    return elems, legend
-
-
-def _hillshade_panel(relief_doc: dict, pw: int, ph: int, gw: int = 300, gh: int = 150) -> tuple[str, str]:
-    rows = (relief_doc.get("data") or {}).get("v")
-    if not rows:
-        return "", "нет relief.height"
-    small = _downsample_scalar(rows, gw, gh)
-    ny = len(small)
-    nx = len(small[0]) if ny else 0
-    if not nx or not ny:
-        return "", "нет данных"
-    vals = [small[j][i] for j in range(ny) for i in range(nx)]
-    vmin, vmax = min(vals), max(vals)
-    zscale = 6.0 / max(1.0, (vmax - vmin) or 1.0)
-    colored = []
-    for j in range(ny):
-        row = []
-        jm = (j - 1) % ny
-        jp = (j + 1) % ny
-        for i in range(nx):
-            im = (i - 1) % nx
-            ip = (i + 1) % nx
-            dzdx = (small[j][ip] - small[j][im]) * zscale
-            dzdy = (small[jp][i] - small[jm][i]) * zscale
-            # свет с северо-запада
-            nxv, nyv, nzv = -dzdx, -dzdy, 1.0
-            norm = math.sqrt(nxv * nxv + nyv * nyv + nzv * nzv) or 1.0
-            lx, ly, lz = -0.5, 0.5, 0.7071
-            shade = max(0.0, (nxv * lx + nyv * ly + nzv * lz) / norm)
-            t = round(shade * 15) / 15.0
-            row.append(_ramp(t, ("#0b1220", "#5b6570", "#ffffff")))
-        colored.append(row)
-    runs = _runs_path(colored, pw, ph)
-    elems = "".join(
-        f'<path d="{" ".join(parts)}" fill="{color}" shape-rendering="crispEdges"/>'
-        for color, parts in runs.items()
-    )
-    return elems, "relief-hillshade (расчёт из relief.height, свет СЗ)"
-
-
-def _water_panel(index: dict[str, Path], pw: int, ph: int, gw: int = 360, gh: int = 180) -> tuple[str, str]:
-    """Вода из полей: water.mask + river_mask/lake_id (без тяжёлых GeoJSON)."""
-    def rows_of(fid):
-        p = index.get(fid)
-        if not p:
-            return None
-        doc = _load_field(p)
-        return (doc.get("data") or {}).get("v")
-
-    mask = rows_of("water.mask")
-    if not mask:
-        return "", "нет water.mask"
-    small_mask = _downsample_scalar(mask, gw, gh)
-    river = rows_of("water.river_mask")
-    lake = rows_of("water.lake_id")
-    small_river = _downsample_scalar(river, gw, gh) if river else None
-    small_lake = _downsample_scalar(lake, gw, gh) if lake else None
-    colored = []
-    for j in range(gh):
-        row = []
-        for i in range(gw):
-            water = small_mask[j][i] >= 0.5
-            color = "#1f5f8b" if water else "#e6e1d3"
-            if not water and small_lake and small_lake[j][i] > 0:
-                color = "#2f9bd6"
-            if not water and small_river and small_river[j][i] > 0:
-                color = "#2f9bd6"
-            row.append(color)
-        colored.append(row)
-    runs = _runs_path(colored, pw, ph)
-    elems = "".join(
-        f'<path d="{" ".join(parts)}" fill="{color}" shape-rendering="crispEdges"/>'
-        for color, parts in runs.items()
-    )
-    return elems, "вода: океан (синий), суша (бежевый), реки/озёра (голубой)"
-
-
-def _plates_panel(run: Path, pw: int, ph: int) -> tuple[str, str]:
+def _plates_panel(run: Path, pw: int, ph: int):
     path = run / "maps" / "plates.geojson"
     if not path.exists():
-        return "", "нет plates.geojson"
+        return "", None
     data = _load_json(path)
-    colors = {"continental": "#6f9e5a", "oceanic": "#2f6f9f", "mixed": "#8a8f7a"}
-    groups: dict[str, list[str]] = {}
-    for feat in data.get("features", []) or []:
-        props = feat.get("properties") or {}
-        crust = props.get("crust", "mixed")
-        color = colors.get(crust, "#8a8f7a")
-        geom = feat.get("geometry") or {}
-        if geom.get("type") == "MultiPolygon":
-            for poly in geom.get("coordinates") or []:
-                d = _polygon_path(poly, pw, ph)
-                if d:
-                    groups.setdefault(color, []).append(d)
-        elif geom.get("type") == "Polygon":
-            d = _polygon_path(geom.get("coordinates") or [], pw, ph)
-            if d:
-                groups.setdefault(color, []).append(d)
-    elems = "".join(
-        f'<path d="{" ".join(parts)}" fill="{color}" fill-rule="evenodd" '
-        f'stroke="#101820" stroke-width="0.35"/>'
-        for color, parts in groups.items()
+    colors = wiki_palette.CRUST_COLORS
+
+    def color_of(props):
+        return colors.get(props.get("crust", "mixed"), colors["mixed"])
+
+    elems = _iter_geojson_elements(
+        data, pw, ph, color_of=color_of,
+        poly_stroke="#101820", poly_stroke_width=0.35,
     )
     count = len(data.get("features", []) or [])
-    return elems, f"плиты (crust): континент/океан/смешанная · {count} шт."
+    legend = {
+        "items": [
+            (colors["continental"], "континентальная"),
+            (colors["oceanic"], "океаническая"),
+            (colors["mixed"], "смешанная"),
+        ],
+        "note": f"плиты (crust) · {count} шт.",
+    }
+    return elems, legend
+
+
+def _water_panel(run: Path, pw: int, ph: int):
+    water_path = run / "maps" / "water.geojson"
+    coast_path = run / "maps" / "coast.geojson"
+    if not water_path.exists() and not coast_path.exists():
+        return "", None
+    ocean_fill = wiki_palette.MAP_OCEAN_FILL
+    water = wiki_palette.TOPO_WATER
+    parts = [f'<rect width="{pw}" height="{ph}" fill="{wiki_palette.MAP_LAND_FILL}"/>']
+    if water_path.exists():
+        data = _load_json(water_path)
+        for feat in data.get("features") or []:
+            props = feat.get("properties") or {}
+            kind = props.get("kind")
+            geom = feat.get("geometry") or {}
+            if kind == "ocean":
+                parts.append(_iter_geojson_elements(
+                    {"features": [feat]}, pw, ph,
+                    color_of=lambda _p: ocean_fill, poly_stroke=water,
+                    poly_stroke_width=0.25,
+                ))
+        lakes_rivers = {"type": "FeatureCollection", "features": [
+            feat for feat in (data.get("features") or [])
+            if (feat.get("properties") or {}).get("kind") != "ocean"
+        ]}
+        parts.append(_iter_geojson_elements(
+            lakes_rivers, pw, ph, color_of=lambda _p: water,
+            fill=True, line_width=0.8, point_r=1.6,
+            poly_stroke=water,
+        ))
+    if coast_path.exists():
+        coast = _load_json(coast_path)
+        parts.append(_iter_geojson_elements(
+            coast, pw, ph, color_of=lambda _p: water,
+            fill=False, line_width=0.7, line_opacity=0.9,
+        ))
+    legend = {
+        "items": [
+            (ocean_fill, "океан"),
+            (water, "озёра, реки, берег"),
+            (wiki_palette.MAP_LAND_FILL, "суша"),
+        ],
+    }
+    return "".join(parts), legend
+
+
+def _hillshade_panel(run: Path, pw: int, ph: int):
+    path = run / "maps" / "relief-hillshade.geojson"
+    if not path.exists():
+        return "", None
+    data = _load_json(path)
+    elems = _geojson_elements(path, pw, ph, color_prop="color",
+                              default_color="#b0b0b0",
+                              poly_stroke="#7f7f7f",
+                              poly_stroke_width=0.15)
+    levels = sorted(
+        (float(f["properties"].get("shade", 0.0)),
+         str(f["properties"].get("color", "#808080")))
+        for f in data.get("features") or []
+    )
+    items = []
+    if levels:
+        step = max(1, len(levels) // 6)
+        for shade, color in levels[::step][:6]:
+            items.append((color, f"{shade:.2f}"))
+    legend = {
+        "items": items,
+        "note": "шейдинг рельефа: уровни склона (тёмный — тень, светлый — свет)",
+    }
+    return elems, legend
+
+
+def _relief_legend():
+    anchors = [-10000, -6000, -3000, -1000, -200, 0, 500, 1500, 3000, 5000, 6000]
+    items = []
+    for height in anchors:
+        label = ("0 м" if height == 0 else
+                 f"−{abs(height)} м" if height < 0 else f"+{height} м")
+        items.append((wiki_palette.height_color(height), label))
+    return {"items": items, "note": "гипсометрия/батиметрия (WikiProject Maps/Topographic maps)"}
+
+
+def _item_legend_from_features(data: dict, *, note: str | None = None):
+    items = []
+    seen = set()
+    for feat in data.get("features") or []:
+        props = feat.get("properties") or {}
+        color = str(props.get("color") or "")
+        label = str(props.get("label", props.get("code", "")))
+        if color.startswith("#") and color.lower() not in seen:
+            seen.add(color.lower())
+            items.append((color, label))
+    return {"items": items[:31], "note": note} if note else items[:31]
+
+
+def _currents_legend():
+    names = {"warm": "тёплое", "cold": "холодное", "neutral": "нейтральное"}
+    return [(wiki_palette.CURRENT_COLORS[kind], names[kind])
+            for kind in ("warm", "cold", "neutral")]
+
+
+def _arrows_legend(path: Path):
+    """Легенда стрелок: реальные цвета фич по шкале скорости."""
+    data = _load_json(path)
+    points = []
+    field_name = ""
+    for feat in data.get("features") or []:
+        props = feat.get("properties") or {}
+        speed = props.get("speed")
+        color = props.get("color")
+        if not field_name and isinstance(props.get("field"), str):
+            field_name = props["field"]
+        if (isinstance(speed, (int, float)) and math.isfinite(speed)
+                and isinstance(color, str) and color.startswith("#")):
+            points.append((float(speed), color))
+    items = []
+    if points:
+        points.sort(key=lambda item: item[0])
+        last_color = None
+        for index in range(5):
+            pos = int(round(index / 4.0 * (len(points) - 1)))
+            speed, color = points[pos]
+            if color == last_color:
+                continue
+            last_color = color
+            items.append((color, f"{speed:.2f}"))
+    else:
+        items = [(wiki_palette.ramp(wiki_palette.WIND_SPEED_STOPS, index / 4.0),
+                  f"{index / 4.0:.2f}") for index in range(5)]
+    units = str(data.get("properties", {}).get("units", "")) if isinstance(
+        data.get("properties"), dict) else ""
+    name = f"{field_name}: " if field_name else ""
+    note = f"{name}скорость низкая → высокая" + (f", {units}" if units else "")
+    return {"items": items, "note": note}
 
 
 # ---------------------------------------------------------------------------
@@ -755,7 +423,6 @@ def _parse_lito_panels(path: Path):
 def _lito_section(lito_items, section_top: int):
     if not lito_items:
         return ""
-    block_h = (TITLE_H + 300 + LEGEND_H) * LITO_SCALE
     parts = []
     parts.append(_text(MARGIN, section_top + 28,
                        f"Литосферные особенности — {len(lito_items)} карт (из litoforms.svg)",
@@ -768,7 +435,7 @@ def _lito_section(lito_items, section_top: int):
         old_x = 16 + old_col * 616
         old_y = 64 + old_row * 344
         new_x = MARGIN + col * (LITO_W + LITO_GAP)
-        new_y = section_top + SECTION_H + row * (block_h + 10)
+        new_y = section_top + SECTION_H + row * (LITO_BLOCK_H + 10)
         parts.append(
             f'<g transform="translate({_num(new_x)},{_num(new_y)}) '
             f'scale({LITO_SCALE}) translate({-old_x},{-old_y})">{chunk}</g>'
@@ -777,7 +444,44 @@ def _lito_section(lito_items, section_top: int):
 
 
 # ---------------------------------------------------------------------------
-# Сборка страницы
+# Легенды и сборка страницы
+
+
+def _legend_parts(legend, x: float, y: float, width: float) -> list[str]:
+    """Отрисовать легенду панели в полосе высотой LEGEND_H."""
+    out: list[str] = []
+    if not legend:
+        return out
+    if isinstance(legend, str):
+        out.append(_text(x, y + 15, legend, size=10, fill="#5a6570"))
+        return out
+    if isinstance(legend, list):
+        legend = {"items": legend}
+    items = legend.get("items") or []
+    note = legend.get("note")
+    max_rows = 2
+    row = 0
+    cursor = x
+    row_y = y + 12
+    for color, label in items:
+        label = str(label)
+        swatch_w = 9
+        item_w = swatch_w + 3 + max(16, len(label) * 5.4) + 10
+        if cursor + item_w > x + width and cursor > x:
+            row += 1
+            if row >= max_rows:
+                break
+            cursor = x
+            row_y += 13
+        out.append(f'<rect x="{_num(cursor)}" y="{_num(row_y - 8)}" width="{swatch_w}" '
+                   f'height="{swatch_w}" fill="{_esc(color)}" stroke="#5a6570" '
+                   f'stroke-width="0.3"/>')
+        out.append(_text(cursor + swatch_w + 3, row_y, label, size=10, fill="#5a6570"))
+        cursor += item_w
+    if note:
+        note_y = y + 12 + 13 * (row + 1) + 2
+        out.append(_text(x, note_y, note, size=10, fill="#6b7682"))
+    return out
 
 
 def build_gallery(run: Path, out_path: Path, *,
@@ -790,100 +494,102 @@ def build_gallery(run: Path, out_path: Path, *,
     seed = report.get("seed", "?")
     rng = report.get("rng", "?")
     grid = (report.get("params") or {}).get("grid") or []
-    field_index = _field_index(run)
 
-    panels_main: list[tuple[str, str, str]] = []  # (title, elems, legend)
+    panels_main: list[tuple[str, str, object]] = []  # (title, elems, legend)
+    panels_climate: list[tuple[str, str, object]] = []
 
     # 1. Плиты
     elems, legend = _plates_panel(run, MAIN_W, MAIN_H)
     if elems:
         panels_main.append(("Плиты (тектоника, crust)", elems, legend))
-    # 2. Рельеф
-    relief_doc = None
-    if "relief.height" in field_index:
-        relief_doc = _load_field(field_index["relief.height"])
-        elems, legend = _scalar_panel(relief_doc, "relief.height", MAIN_W, MAIN_H,
-                                      360, 180, quantize=36, palette_override="relief")
-        panels_main.append(("Рельеф (высоты, гипсометрия)", elems, legend))
-    # 3. Вода
-    elems, legend = _water_panel(field_index, MAIN_W, MAIN_H)
+    # 2. Рельеф (векторные пояса высот)
+    relief_path = run / "maps" / "relief.geojson"
+    if relief_path.exists():
+        elems = _geojson_elements(relief_path, MAIN_W, MAIN_H, color_prop="color",
+                                  default_color=wiki_palette.MAP_LAND_FILL,
+                                  poly_stroke="none",
+                                  poly_stroke_width=0.0,
+                                  simplify_deg=0.3)
+        panels_main.append(("Рельеф (высоты, гипсометрия)", elems, _relief_legend()))
+    # 3. Вода и берег
+    elems, legend = _water_panel(run, MAIN_W, MAIN_H)
     if elems:
-        panels_main.append(("Вода (океан, реки, озёра)", elems, legend))
-    # 4. Возраст коры (только если поле не константа; в field-export бывает 0)
-    if "geo.crust_age_s" in field_index:
-        doc = _load_field(field_index["geo.crust_age_s"])
-        vrows = (doc.get("data") or {}).get("v") or []
-        if _field_varies(vrows):
-            elems, legend = _scalar_panel(doc, "geo.crust_age_s", MAIN_W, MAIN_H,
-                                          300, 150, quantize=24, palette_override="age")
-            panels_main.append(("Возраст коры", elems, legend))
-    # 5. Шейдинг
-    if relief_doc is not None:
-        elems, legend = _hillshade_panel(relief_doc, MAIN_W, MAIN_H)
-        if elems:
-            panels_main.append(("Шейдинг рельефа", elems, legend))
-    # 6. Морской лёд
-    if "ice.sea_ice_fraction" in field_index:
-        doc = _load_field(field_index["ice.sea_ice_fraction"])
-        elems, legend = _scalar_panel(doc, "ice.sea_ice_fraction", MAIN_W, MAIN_H,
-                                      300, 150, quantize=20, palette_override="ice")
-        panels_main.append(("Морской лёд (доля, annual)", elems, legend))
+        panels_main.append(("Вода и берег (океан, озёра, реки)", elems, legend))
+    # 4. Шейдинг
+    elems, legend = _hillshade_panel(run, MAIN_W, MAIN_H)
+    if elems:
+        panels_main.append(("Шейдинг рельефа", elems, legend))
 
-    # Климат / океан / ветер
-    panels_climate: list[tuple[str, str, str]] = []
+    # Климат / океан / ветер (векторные GeoJSON)
+    koppen_path = run / "maps" / "climate" / "koppen.geojson"
+    if koppen_path.exists():
+        elems = _geojson_elements(koppen_path, MAIN_W, MAIN_H, color_prop="color",
+                                  default_color="#cccccc", poly_stroke="none",
+                                  poly_stroke_width=0.0)
+        data = _load_json(koppen_path)
+        panels_climate.append((
+            "Климат Кёппена", elems,
+            _item_legend_from_features(
+                data, note="классы Кёппена (Wikipedia: Köppen climate classification)"),
+        ))
+    biomes_path = run / "maps" / "climate" / "biomes.geojson"
+    if biomes_path.exists():
+        elems = _geojson_elements(biomes_path, MAIN_W, MAIN_H, color_prop="color",
+                                  default_color="#cccccc", poly_stroke="none",
+                                  poly_stroke_width=0.0)
+        data = _load_json(biomes_path)
+        panels_climate.append((
+            "Биомы", elems,
+            _item_legend_from_features(
+                data, note="биомы (File:Biomes of the world.svg)"),
+        ))
     climate_specs = [
-        ("Климат Кёппена", "maps/climate/koppen.geojson", "color", 1.0),
-        ("Биомы", "maps/climate/biomes.geojson", "color", 1.0),
-        ("Осадки (годовые)", "maps/climate/precipitation-annual.geojson", "color", 1.0),
-        ("Температура (годовая)", "maps/climate/temperature-annual.geojson", "color", 1.0),
+        ("Осадки (годовые)", "maps/climate/precipitation-annual.geojson"),
+        ("Температура (годовая)", "maps/climate/temperature-annual.geojson"),
     ]
-    for label, rel, prop, lw in climate_specs:
+    for label, rel in climate_specs:
         path = run / rel
         if path.exists():
-            elems = _geojson_elements(path, MAIN_W, MAIN_H, color_prop=prop, line_width=lw)
-            panels_climate.append((label, elems, Path(rel).name))
+            elems = _geojson_elements(path, MAIN_W, MAIN_H, color_prop="color",
+                                      default_color="#cccccc", poly_stroke="none",
+                                      poly_stroke_width=0.0)
+            data = _load_json(path)
+            panels_climate.append((label, elems, _item_legend_from_features(data)))
+    # Прочие климатические GeoJSON (например, месячные), если есть
+    known_climate = {
+        "koppen.geojson", "biomes.geojson",
+        "precipitation-annual.geojson", "temperature-annual.geojson",
+    }
+    climate_dir = run / "maps" / "climate"
+    if climate_dir.is_dir():
+        for path in sorted(climate_dir.glob("*.geojson")):
+            if path.name in known_climate:
+                continue
+            elems = _geojson_elements(path, MAIN_W, MAIN_H, color_prop="color",
+                                      default_color="#cccccc", poly_stroke="none",
+                                      poly_stroke_width=0.0)
+            if elems:
+                data = _load_json(path)
+                panels_climate.append((path.stem, elems,
+                                       _item_legend_from_features(data)))
+
     currents_path = run / "maps" / "currents-lines.geojson"
     if currents_path.exists():
         elems = _geojson_elements(currents_path, MAIN_W, MAIN_H, color_prop="color",
                                   line_width=1.4, fill=False)
-        panels_climate.append(("Течения (тёплые/холодные/нейтральные)", elems, "currents-lines.geojson"))
-    if "wind.annual" in field_index:
-        doc = _load_field(field_index["wind.annual"])
-        elems, legend = _vector_panel(doc, "wind.annual", MAIN_W, MAIN_H)
-        if elems:
-            panels_climate.append(("Ветер (годовое поле, стрелки)", elems, legend))
-    if "spin.velocity" in field_index:
-        doc = _load_field(field_index["spin.velocity"])
-        elems, legend = _vector_panel(doc, "spin.velocity", MAIN_W, MAIN_H)
-        if elems:
-            panels_climate.append(("Поле скоростей (стрелки)", elems, legend))
-    if "ice.thickness_m" in field_index:
-        doc = _load_field(field_index["ice.thickness_m"])
-        elems, legend = _scalar_panel(doc, "ice.thickness_m", MAIN_W, MAIN_H,
-                                      300, 150, quantize=20, palette_override="ice")
-        panels_climate.append(("Толщина морского льда (annual)", elems, legend))
-
-    # Атлас полей: все не-месячные поля, кроме уже показанных в основных
-    shown = {"relief.height", "water.mask", "geo.crust_age_s", "ice.sea_ice_fraction",
-             "wind.annual", "spin.velocity"}
-    atlas_fields = sorted(fid for fid in field_index
-                          if ".month." not in fid and fid not in shown)
-    # гео-идентификаторы (geo.*_id и т.п.) тоже полезны, но исключаем
-    # технические маски без карты? оставляем все — это атлас.
-    panels_atlas: list[tuple[str, str, str]] = []
-    for fid in atlas_fields:
-        try:
-            doc = _load_field(field_index[fid])
-        except Exception as exc:  # noqa: BLE001
-            panels_atlas.append((fid, "", f"ошибка чтения: {exc}"))
-            continue
-        if doc.get("kind") == "vector":
-            elems, legend = _vector_panel(doc, fid, ATLAS_W, ATLAS_H,
-                                          arrows_x=26, arrows_y=13)
-        else:
-            elems, legend = _scalar_panel(doc, fid, ATLAS_W, ATLAS_H,
-                                          120, 60, quantize=16)
-        panels_atlas.append((fid, elems, legend))
+        panels_climate.append(("Течения (тёплые/холодные/нейтральные)", elems,
+                               _currents_legend()))
+    wind_path = run / "maps" / "wind-arrows.geojson"
+    if wind_path.exists():
+        elems = _geojson_elements(wind_path, MAIN_W, MAIN_H, color_prop="color",
+                                  line_width=1.0, fill=False)
+        panels_climate.append(("Ветер (стрелки)", elems, _arrows_legend(wind_path)))
+    velocity_path = run / "maps" / "velocity-arrows.geojson"
+    if velocity_path.exists():
+        elems = _geojson_elements(velocity_path, MAIN_W, MAIN_H, color_prop="color",
+                                  line_width=1.0, fill=False)
+        panels_climate.append(("Поле скоростей (стрелки)", elems,
+                               _arrows_legend(velocity_path)))
 
     # Разметка страницы: сначала считаем высоты секций.
     def grid_height(panels, cols, pw, ph, gap_x=GAP, gap_y=GAP):
@@ -895,17 +601,14 @@ def build_gallery(run: Path, out_path: Path, *,
 
     h_main = grid_height(panels_main, MAIN_COLS, MAIN_W, MAIN_H)
     h_climate = grid_height(panels_climate, MAIN_COLS, MAIN_W, MAIN_H)
-    h_atlas = grid_height(panels_atlas, ATLAS_COLS, ATLAS_W, ATLAS_H,
-                          gap_x=ATLAS_GAP, gap_y=10)
 
     lito_panels = []
     if litoforms is not None and Path(litoforms).exists():
         lito_path = Path(litoforms)
         lito_panels = [(idx, chunk) for idx, chunk in sorted(_parse_lito_panels(lito_path).items())
                        if idx >= 2]
-    lito_block_h = (TITLE_H + 300 + LEGEND_H) * LITO_SCALE
     h_lito = (SECTION_H + ((len(lito_panels) + LITO_COLS - 1) // LITO_COLS)
-              * (lito_block_h + 10) + 6) if lito_panels else 0
+              * (LITO_BLOCK_H + 10) + 6) if lito_panels else 0
 
     # Высота заголовка + секции
     y = MARGIN
@@ -918,8 +621,6 @@ def build_gallery(run: Path, out_path: Path, *,
     y += h_climate
     lito_top = y
     y += h_lito
-    atlas_top = y
-    y += h_atlas
     total_h = int(math.ceil(y + MARGIN))
 
     # Заголовок
@@ -941,7 +642,7 @@ def build_gallery(run: Path, out_path: Path, *,
     header_parts.append(_text(
         MARGIN, header_top + 74,
         f"секции: основные {len(panels_main)} · климат {len(panels_climate)} · "
-        f"литоформы {len(lito_panels)} · поля {len(panels_atlas)}",
+        f"литоформы {len(lito_panels)} · только вектор (SVG+GeoJSON)",
         size=12, fill="#6b7682"))
 
     body = []
@@ -963,8 +664,7 @@ def build_gallery(run: Path, out_path: Path, *,
             else:
                 out.append(_text(x + pw / 2, py + TITLE_H + ph / 2, "нет данных",
                                  size=12, anchor="middle", fill="#8a94a0"))
-            if legend:
-                out.append(_text(x, py + TITLE_H + ph + 14, legend, size=10, fill="#5a6570"))
+            out.extend(_legend_parts(legend, x, py + TITLE_H + ph + 4, pw))
         return "\n".join(out)
 
     if panels_main:
@@ -975,10 +675,6 @@ def build_gallery(run: Path, out_path: Path, *,
                                 panels_climate, MAIN_COLS, MAIN_W, MAIN_H))
     if lito_panels:
         body.append(_lito_section(lito_panels, lito_top))
-    if panels_atlas:
-        body.append(add_section(atlas_top, f"Атлас полей ({len(panels_atlas)})",
-                                panels_atlas, ATLAS_COLS, ATLAS_W, ATLAS_H,
-                                gap_x=ATLAS_GAP, gap_y=10))
 
     svg_parts = [
         '<?xml version="1.0" encoding="UTF-8"?>',
@@ -988,7 +684,8 @@ def build_gallery(run: Path, out_path: Path, *,
         f'<title>{_esc(title)}</title>',
         '<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" '
         'markerWidth="5" markerHeight="5" orient="auto-start-reverse">'
-        '<path d="M 0 0 L 10 5 L 0 10 z" fill="#c0392b"/></marker></defs>',
+        f'<path d="M 0 0 L 10 5 L 0 10 z" fill="{wiki_palette.OPPOSITE_ARROW_COLOR}"/>'
+        '</marker></defs>',
         '<rect width="100%" height="100%" fill="#f7f8fa"/>',
         '<script><![CDATA[function togglePanel(id){var el=document.getElementById("panel-"+id);'
         'if(el){el.style.display=(el.style.display==="none")?"":"none";}}]]></script>',
@@ -997,6 +694,8 @@ def build_gallery(run: Path, out_path: Path, *,
         '</svg>',
     ]
     svg = "\n".join(svg_parts) + "\n"
+    if _RASTER_RE.search(svg):
+        raise ValueError("итоговый SVG содержит растровые ссылки (<image>/data:image/.png)")
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(svg, encoding="utf-8", newline="\n")
@@ -1007,11 +706,10 @@ def build_gallery(run: Path, out_path: Path, *,
             "main": len(panels_main),
             "climate": len(panels_climate),
             "litoforms": len(lito_panels),
-            "fields": len(panels_atlas),
         },
+        "raster_free": True,
         "width": PAGE_W,
         "height": total_h,
-        "field_count": len(field_index),
     }
 
 

@@ -62,33 +62,19 @@ CLIMATE_MONTHS = {
 }
 
 # Цветовая шкала поясов, °C → RGB: холодный синий → тёплый красный.
-# Холодный конец повторяет пример легенды OVERLAYS.md (§2: #2b3f8f, #3d5aa8).
-TEMP_STOPS = (
-    (-40.0, (43, 63, 143)),
-    (-20.0, (61, 90, 168)),
-    (-5.0, (110, 180, 150)),
-    (5.0, (232, 200, 90)),
-    (15.0, (221, 122, 58)),
-    (25.0, (189, 58, 46)),
-    (40.0, (143, 31, 31)),
+# Палитра — RdYlBu-11 (Wikipedia:WikiProject Maps/Gradient maps, ColorBrewer),
+# см. planetgen.wiki_palette. TEMP_STOPS оставлен для совместимости.
+from . import wiki_palette as _wiki_palette
+
+TEMP_STOPS = tuple(
+    (temperature_c, _wiki_palette._hex_to_rgb(color))
+    for temperature_c, color in _wiki_palette.TEMPERATURE_ANCHORS_C
 )
 
 
 def temp_color(low_c: float) -> str:
-    """Цвет пояса по нижней границе: кусочно-линейная шкала TEMP_STOPS."""
-    stops = TEMP_STOPS
-    if low_c <= stops[0][0]:
-        rgb = stops[0][1]
-    elif low_c >= stops[-1][0]:
-        rgb = stops[-1][1]
-    else:
-        rgb = stops[-1][1]
-        for (x0, c0), (x1, c1) in zip(stops, stops[1:]):
-            if x0 <= low_c <= x1:
-                t = (low_c - x0) / (x1 - x0) if x1 > x0 else 0.0
-                rgb = tuple(round(a + (b - a) * t) for a, b in zip(c0, c1))
-                break
-    return "#%02x%02x%02x" % rgb
+    """Цвет пояса по нижней границе: шкала Википедии (RdYlBu-11)."""
+    return _wiki_palette.temperature_color(low_c)
 
 
 def insolation_ratio(distance_au: float, luminosity_lsun: float) -> float:

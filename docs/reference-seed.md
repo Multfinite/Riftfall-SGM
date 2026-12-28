@@ -5,32 +5,43 @@ type: reference
 status: review
 authority: none
 visibility: internal
-version: "1.0.0"
-updated: "2026-12-28"
-source: "решение пользователя 2026-12-28; tools/planet-gen/planetgen/params.py; tools/planet-gen/planetgen/rng.py; tools/planet-gen/planetgen/cli.py; scripts/export_maps.ps1; docs/testing.md"
+version: "1.1.0"
+updated: "2026-12-29"
+source: "решение пользователя 2026-12-28/29; tools/planet-gen/planetgen/params.py; tools/planet-gen/planetgen/rng.py; tools/planet-gen/planetgen/warp.py; tools/planet-gen/planetgen/wiki_palette.py; tools/planet-gen/planetgen/cli.py; scripts/export_maps.ps1; docs/testing.md"
 ---
 
 # Эталонный сид генерации Riftfall-SGM
 
 **Сид:** `0xdb9d7a95` (десятичное `3684530837`).
-**Статус:** эталон для полных прогонов и визуальной приёмки карт на 2026-12-28
+**Статус:** эталон для полных прогонов и визуальной приёмки карт на 2026-12-29
 (до замены владельцем). Менять параметры этого сида «на ходу» нельзя: при
 изменении контракта генерации или выборе нового эталона заводится новая запись.
 
 ## Обоснование выбора
 
-Сид выбран как «сложный» по потоку `plates` (PCG32): при штатном диапазоне
-`plates_min=67 .. plates_max=123` он даёт **123 плиты** (максимум диапазона) и
-**обе полярные шапки** (`polar_plates=random` → `+1` и `−1`). Это максимальная
-тектоническая фрагментация среди штатных сидов и богатый набор векторных
-особенностей; остальные параметры — штатные умолчания `PlanetParams`.
+Сид выбран 2026-12-28 как «сложный» по потоку `plates` (PCG32): при прежнем
+диапазоне `plates_min=67 .. plates_max=123` он давал 123 плиты (максимум) и обе
+полярные шапки. С 2026-12-29 жёсткий предел числа плит снят (требование
+владельца): число плит — случайная величина по сиду (авторежим
+`plates_min = plates_max = None`, геометрическое распределение, масштаб 84,
+минимум 2). Для этого сида авторежим даёт **32 плиты** и по-прежнему **обе
+полярные шапки** (`+1` и `−1`); число плит не задаётся флагами и выводится из
+потока сида.
 
-Проверка выбора (до полного прогона):
+Форма плит — невыпуклая: общий гладкий диффеоморфизм `WarpGrid`
+(`planetgen/warp.py`) с дефолтными параметрами `warp_cells=4`,
+`warp_amplitude_deg=14`, `wiggle_cells=12`, `boundary_wiggle_deg=5`,
+`polar_taper_deg=25`, `warp_seam_deg=45`, `warp_gradient_limit=0.78`.
+Цвета легенд — из `planetgen/wiki_palette.py` (Википедия). Растровых
+артефактов нет: только SVG/GeoJSON и числовые срезы полей.
+
+Проверка выбора (авторежим):
 
 ```python
 from planetgen.rng import create
+from planetgen.plates import _auto_plate_count
 r = create(0xdb9d7a95, "plates")
-r.randint(67, 123)        # 123
+_auto_plate_count(r)      # 32
 # далее random-шапки: +1 и -1 (обе)
 ```
 
@@ -39,7 +50,7 @@ r.randint(67, 123)        # 123
 | Поле | Значение |
 | --- | --- |
 | Репозиторий / ветка | `work/Riftfall-SGM-clone` @ `agent/l1-l3-work` |
-| Коммит генератора | `26776b5c02d67f8cafd3a5dd30236ad1409aba55` (2026-12-27) |
+| Коммит генератора | `agent/l1-l3-work` (2026-12-29; база — `f94c0fd` от 2026-12-28) |
 | Генератор | `tools/planet-gen/planetgen/cli.py` (Python 3.11, numpy; `venv-sgm` не используется — он сломан на `C:\Python314`) |
 | RNG | `pcg32` (умолчание `DEFAULT_ALGORITHM`) |
 | Сетка | **1440×720** (`--grid 1440 720`; «пока 1440×*» — принятая ширина эталонных карт) |
@@ -47,11 +58,15 @@ r.randint(67, 123)        # 123
 | Экспорт полей | `--export-fields all` (все доступные слои, включая месячные и диагностические) |
 | Формат полей | `json` (умолчание) |
 | Влажностный prepass | `--moisture-prepass fast` (однопроходный; как в `scripts/export_maps.ps1`; **не идентичен** `full` — зафиксировано как эталонный режим 1440) |
-| Прочие параметры | умолчания `PlanetParams` без `--set`, без `--litoforms`/`--map`/`--plugins`, `--tectonic-steps 0`, `--plates-range 67 123`, `--land-fraction 0.30`, `--omega 0.05 0.60` |
+| Число плит | авторежим (`plates_min=None`, `plates_max=None`; флаги `--plates`/`--plates-range` не задаются) |
+| Форма плит / деформация | `WarpGrid` по умолчанию: `warp_cells=4`, `warp_amplitude_deg=14`, `wiggle_cells=12`, `boundary_wiggle_deg=5`, `polar_taper_deg=25`, `warp_seam_deg=45`, `warp_gradient_limit=0.78` |
+| Цвета легенд | `planetgen/wiki_palette.py` (Википедия: Topographic maps, Кёппен, биомы, ColorBrewer, течения, тип коры) |
+| Растр | не выпускается: только SVG/GeoJSON и числовые срезы полей `planet.field/1` |
+| Прочие параметры | умолчания `PlanetParams` без `--set`, без `--litoforms`/`--map`/`--plugins`, `--tectonic-steps 0`, `--land-fraction 0.30`, `--omega 0.05 0.60` |
 
 ## Команда полного прогона
 
-Полный снимок 45 параметров `PlanetParams` из `report.json` этого прогона
+Полный снимок 43 ключей `PlanetParams` из `report.json` этого прогона
 зафиксирован рядом: `docs/reference-seed-0xdb9d7a95.params.json`.
 
 Запуск из `tools/planet-gen` (рабочий каталог генератора; `--out` — каталог
@@ -83,11 +98,11 @@ python -X utf8 -m planetgen.litoform_view `
 
 Один автономный SVG со всеми картами прогона собирает `planetgen.all_maps_view`
 (`tools/planet-gen/planetgen/all_maps_view.py`): основные карты (плиты, рельеф,
-вода, шейдинг, лёд), климат/океан/ветер (Кёппен, биомы, осадки, температура,
-течения, ветер, скорости, толщина льда), панели 29 литоформ из `litoforms.svg`
-и атлас всех не-месячных полей `maps/fields/*.json`. Тяжёлые полноразмерные
-SVG остаются отдельными артефактами; галерея строит компактные панели из
-данных прогона.
+вода и берег, шейдинг), климат/океан/ветер (Кёппен, биомы, осадки, температура,
+течения, ветер, скорости) и панели 29 литоформ из `litoforms.svg`.
+Галерея строит только векторные панели из GeoJSON; растровых изображений,
+атласа полей и `<image>`/`data:image`/`.png` в ней нет — сборка проверяет это
+явно. Легенды панелей используют цвета `wiki_palette`.
 
 ```powershell
 python -X utf8 -m planetgen.all_maps_view `
@@ -110,8 +125,8 @@ python -X utf8 -m planetgen.all_maps_view `
 - `maps/relief.geojson`, `maps/plates.geojson`, `maps/plate-poles.geojson`,
   `maps/coast.geojson`, `maps/water.geojson`, `maps/relief-hillshade.geojson`,
   `maps/currents-lines.geojson`, `maps/wind-arrows.geojson`,
-  `maps/velocity-arrows.geojson`, `maps/overlays.json`, `maps/layers.json`,
-  `maps/pole-*`, `maps/graticule/*`;
+  `maps/velocity-arrows.geojson`, `maps/overlays.json`,
+  `maps/pole-north|south-relief|hillshade|coast.geojson`, `maps/graticule/*`;
 - `maps/climate/koppen.geojson`, `biomes.geojson`,
   `precipitation-annual.geojson`, `temperature-annual.geojson`,
   `temperature-annual.json`, `climate-points.json`, `climate-points-mesh.json`,
@@ -122,12 +137,16 @@ python -X utf8 -m planetgen.all_maps_view `
 - `all-maps.svg` — один итоговый SVG со всеми картами прогона (сборка
   галереи; см. раздел «Итоговый SVG»).
 
-## Результат эталонного прогона (2026-12-28)
+## Результат эталонного прогона (2026-12-29)
 
-Полный прогон выполнен успешно: `EXIT=0`, wall-clock **1129.7 с** (~18.8 мин),
-каталог артефактов — `E:\Sessions\service_sim_topology\work\output\reference-db9d7a95-1440`
-(247 файлов, **9.42 ГБ**). Внутренний `climatePipeline.perf.totalSeconds` =
-404.978 с (mesh 40962 ячеек, freq=64).
+Полный прогон выполнен успешно: `EXIT=0`, каталог артефактов —
+`E:\Sessions\service_sim_topology\work\output\reference-db9d7a95-1440`
+(238 файлов, **10.09 ГБ**). Прогон был возобновлён по `checkpoint.json` после
+исправления копирования `state.latest.json` (`shutil.copyfile` вместо
+чтения/записи строки 1,56 ГБ); стадии `source` (208,7 с), `relief` (~304 с) и
+`climate` (764,2 с, внутренний `totalSeconds` = 757,703 с) уже были готовы,
+возобновлённый этап `artifacts`+`finalize` занял **686,3 с**. Время снято при
+параллельном прогоне автотестов, поэтому выше эталонной оценки без нагрузки.
 
 Контрольные значения `report.json`:
 
@@ -135,46 +154,53 @@ python -X utf8 -m planetgen.all_maps_view `
 | --- | --- |
 | `seed` / `rng` | `0xdb9d7a95` / `pcg32` |
 | `params.grid` | `[1440, 720]` |
-| `plateCount` / `tracedPlates` | **123** / 123 (`plateGeometry=traced`) |
-| `landFraction` | **0.3025** |
-| `areaFraction` / `coverage` | 1.0 / ровно одна плита в 100.00% точек |
-| рельеф | −6473.2 … 3454.6 м; 80 поясов, 3630 полигонов |
-| вода | 27 крупных озёр (всего 8568), 331 река; океан в (229.625, 127.625) |
-| берег | 3449 цепочек, 32199 сегментов |
-| течения | 57 линий: warm 17 / cold 32 / neutral 8 |
+| `params.plates` | `min=null, max=null, mode=auto, polarPlates=random` |
+| `plateCount` / `tracedPlates` | **32** / 32 (`plateGeometry=traced`) |
+| полярные шапки | обе (`+1` и `−1`) |
+| форма плит | 32/32 невыпуклых (WarpGrid), `area/hull` min 0.862, mean 0.949 |
+| `landFraction` | **0.3006** |
+| `areaFraction` / `coverage` | 1.0 / ровно одна плита в 100.00% точек (8100/8100) |
+| рельеф | −7884.4 … 3785.3 м; 80 поясов, 2054 полигонов |
+| вода | 65 крупных озёр (всего 1345), 468 рек; океан в (81.375, 43.125) |
+| берег | 672 цепочки, 10 052 сегмента; >3° — 0.84%, max 6.22° |
+| течения | 65 линий: warm 26 / cold 31 / neutral 8 |
 | климат | `koppen` 9 фич, `biomes` 12, `precipitation` 8, `temperature` 22 |
-| поля `maps/fields` | 180 файлов, 2.08 ГБ (84 не-месячных, 0.82 ГБ) |
-| `state.latest.json` | 1 577 939 188 байт |
-| `cache.pkl` | 3 953 784 883 байт |
+| поля `maps/fields` | 180 файлов, 2.23 ГБ (84 не-месячных, 0.88 ГБ); пропущены 3 mesh-поля |
+| `state.latest.json` | 1 562 908 652 байт |
+| `cache.pkl` | 3 953 286 755 байт |
 
 Основные артефакты:
 
 | Файл | Размер |
 | --- | ---: |
-| `maps/tectonics.svg` | 40 059 |
-| `maps/relief.svg` | 11 475 089 |
-| `maps/water.svg` | 31 188 839 |
-| `maps/relief.geojson` | 42 750 726 |
-| `maps/water.geojson` | 3 420 513 |
-| `maps/coast.geojson` | 922 870 |
-| `maps/climate/koppen.geojson` | 3 031 692 |
-| `maps/climate/biomes.geojson` | 3 032 358 |
-| `maps/climate/precipitation-annual.geojson` | 3 031 895 |
-| `maps/climate/temperature-annual.geojson` | 2 451 771 |
-| `litoforms.svg` | 30 205 145 (31 панель, 113 стрелок, 45.1 с) |
-| `all-maps.svg` | 22 984 948 (1888×8526; 6+8+29+78 панелей, 27.3 с) |
+| `maps/tectonics.svg` | 57 598 |
+| `maps/relief.svg` | 6 730 524 |
+| `maps/water.svg` | 52 807 683 |
+| `maps/relief.geojson` | 14 153 430 |
+| `maps/water.geojson` | 1 068 196 |
+| `maps/coast.geojson` | 248 869 |
+| `maps/climate/koppen.geojson` | 2 727 900 |
+| `maps/climate/biomes.geojson` | 2 728 565 |
+| `maps/climate/precipitation-annual.geojson` | 2 728 103 |
+| `maps/climate/temperature-annual.geojson` | 2 300 191 |
+| `litoforms.svg` | 13 635 405 (31 панель, 32 стрелки, 49.2 с) |
+| `all-maps.svg` | 20 559 339 (1888×5506; 4+7+29 панелей, 7.4 с, только вектор) |
 
-SHA-256 (2026-12-28, после прогона):
+SHA-256 (2026-12-29, после прогона):
 
-- `report.json`: `d98bfff14acaf27f197fa3122fad5d292a9f80237c817200e51d4707f7dfcac1`
-- `litoforms.svg`: `ae8d23175e5e7cc51ce124ac0f109e76762b3d1780b3f0b00359915abea5c863`
-- `all-maps.svg`: `ded67af6a9cf9c68c7ab9f38608328622af3933d08047e36d3463f4f3e026ca0`
+- `report.json`: `f58cdaf5950df8189ebeedbf9612a383c3d59202033882d31ebccf1c36db266e`
+- `litoforms.svg`: `a7eacf1c7f235f31364ddafc165f1891dbaf2e0a162beb2464b8b791e1dd7216`
+- `all-maps.svg`: `41f54c1715c99c63f7db0ba4a16d00149cbc28798682e04d5da8b40e413e2c6e`
 
 ## Проверка воспроизводимости
 
 - Запуск детерминирован по `(seed, rng, grid, params)`; `--out` влияет только
   на пути в отчёте.
-- Полный повторный прогон 1440×720 в этой сессии не выполнялся; контрольные
-  значения и хеши зафиксированы для сверки при следующем прогоне.
+- В каталоге прогона нет растровых файлов (проверено: 0 PNG/JPG/WEBP/GIF/BMP);
+  `all-maps.svg` и `litoforms.svg` не содержат `<image>`, `data:image` и
+  упоминаний `.png`.
 - `litoforms.svg` строится из `state.latest.json` (векторные слои состояния);
-  `all-maps.svg` — из `maps/fields/*.json`, `maps/*.geojson` и `litoforms.svg`.
+  `all-maps.svg` — только из `maps/*.geojson`, `maps/climate/*.geojson` и
+  `litoforms.svg` (растровых панелей и атласа `maps/fields/*` нет).
+- Снимок параметров (`report.json` → `params`, 43 ключа) зафиксирован рядом:
+  `docs/reference-seed-0xdb9d7a95.params.json`.

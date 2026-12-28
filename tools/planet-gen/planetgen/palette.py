@@ -15,12 +15,10 @@
 
 from __future__ import annotations
 
-# [А] КВУ по умолчанию: жёлтый скорость, бирюза ветер, синий течения.
-DEFAULT_GLYPH_PALETTE = {
-    "velocity": "#f0d264",
-    "wind": "#5ec8d8",
-    "current": "#4a90d9",
-}
+from . import wiki_palette
+
+# Цвета глифов — из палитр Википедии (см. wiki_palette.GLYPH_COLORS).
+DEFAULT_GLYPH_PALETTE = dict(wiki_palette.GLYPH_COLORS)
 
 FIELD_TYPES = tuple(DEFAULT_GLYPH_PALETTE)
 
