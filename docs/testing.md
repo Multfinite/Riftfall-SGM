@@ -53,6 +53,11 @@ python tools/run_tests.py --only world_store delta_import
 pwsh -File scripts/export_maps.ps1            # 1440x720, все срезы и векторные карты
 ```
 
+Эталонный сид полного прогона 1440×720 и зафиксированные параметры —
+в [docs/reference-seed.md](reference-seed.md). Сборка единого SVG со всеми
+картами прогона: `python -m planetgen.all_maps_view --run <out>
+--litoforms <out>/litoforms.svg --out <out>/all-maps.svg`.
+
 Климат в векторных картах — полигонами: `maps/climate/koppen.geojson` (по
 полигону на класс Кёппена), `biomes.geojson`, `precipitation-annual.geojson`,
 плюс прежний `temperature-annual.geojson`. Сетка — внутреннее представление
