@@ -178,6 +178,15 @@ class PlanetParams:
     # гарантия взаимно однозначного отображения).
     warp_seam_deg: float = 45.0
     warp_gradient_limit: float = 0.78
+    # Поперечный изгиб общих рёбер плит после деформации: амплитуда в
+    # градусах (доля длины ребра ограничивает её на коротких рёбрах),
+    # характерная длина волны и затухание у рамки карты (шов/полюса).
+    # Глобальный диффеоморфизм с пределом градиента < 1 даёт лишь слабую
+    # невыпуклость на малых плитах; изгиб рёбер кэшируется по общему ребру,
+    # поэтому соседние плиты по-прежнему стыкуются точно.
+    plate_edge_meander_deg: float = 2.6
+    plate_edge_meander_wavelength_deg: float = 8.0
+    plate_edge_border_taper_deg: float = 6.0
     # Сколько строк у полюса сводится к среднему по долготе. Полюс — одна
     # точка, поэтому по умолчанию ровно одна строка: размазывание восьми
     # превращало приполярный рельеф в однородное кольцо.
@@ -467,6 +476,12 @@ class PlanetParams:
             raise ValueError("предел градиента деформации задаётся в (0, 1)")
         if self.wiggle_cells < 2 or self.warp_cells < 2:
             raise ValueError("ячеек шума деформации — не меньше 2")
+        if self.plate_edge_meander_deg < 0:
+            raise ValueError("изгиб рёбер плит задаётся неотрицательным")
+        if self.plate_edge_meander_wavelength_deg <= 0:
+            raise ValueError("длина волны изгиба рёбер плит должна быть положительной")
+        if self.plate_edge_border_taper_deg <= 0:
+            raise ValueError("затухание изгиба у рамки карты должно быть положительным")
         if self.coast_roughness_m < 0:
             raise ValueError("шероховатость берега задаётся неотрицательной")
         if self.coast_noise_window_m <= 0:
@@ -713,6 +728,9 @@ class PlanetParams:
                 "cellDeg": self.warp_cell_deg,
                 "seamDeg": self.warp_seam_deg,
                 "gradientLimit": self.warp_gradient_limit,
+                "edgeMeanderDeg": self.plate_edge_meander_deg,
+                "edgeWavelengthDeg": self.plate_edge_meander_wavelength_deg,
+                "edgeBorderTaperDeg": self.plate_edge_border_taper_deg,
             },
             "coast": {
                 "wiggleDeg": self.boundary_wiggle_deg,

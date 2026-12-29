@@ -33,13 +33,25 @@ class WarpGrid:
     """Сетка смещений ``F`` на сфере и её численная инверсия."""
 
     def __init__(self, east, north, samples_x: int, samples_y: int,
-                 scale: float = 1.0, raw_gradient: float = 0.0):
+                 scale: float = 1.0, raw_gradient: float = 0.0,
+                 seed: int | None = None, algorithm: str = "",
+                 edge_meander_deg: float = 0.0,
+                 edge_wavelength_deg: float = 8.0,
+                 edge_border_taper_deg: float = 6.0):
         self.east = east
         self.north = north
         self.samples_x = int(samples_x)
         self.samples_y = int(samples_y)
         self.scale = float(scale)
         self.raw_gradient = float(raw_gradient)
+        # Параметры изгиба рёбер контуров плит (см. plates._deform_cell_rings):
+        # хранятся на деформации, чтобы кэш общих рёбер и шум были
+        # согласованы для всех ячеек одного прогона.
+        self.seed = None if seed is None else int(seed)
+        self.algorithm = str(algorithm)
+        self.edge_meander_deg = float(edge_meander_deg)
+        self.edge_wavelength_deg = float(edge_wavelength_deg)
+        self.edge_border_taper_deg = float(edge_border_taper_deg)
 
     def is_identity(self) -> bool:
         if self.scale <= 0.0:
@@ -199,6 +211,9 @@ def build_warp(seed: int, algorithm: str = DEFAULT_ALGORITHM, params=None, *,
         params.polar_taper_deg, params.warp_seam_deg,
         params.warp_gradient_limit, params.noise_octaves,
         params.noise_gain, params.max_noise_cells,
+        params.plate_edge_meander_deg,
+        params.plate_edge_meander_wavelength_deg,
+        params.plate_edge_border_taper_deg,
     )
     cached = _WARP_CACHE.get(cache_key)
     if cached is not None:
@@ -266,7 +281,11 @@ def build_warp(seed: int, algorithm: str = DEFAULT_ALGORITHM, params=None, *,
         arr_e = arr_e * scale
         arr_n = arr_n * scale
     grid = WarpGrid(arr_e.tolist(), arr_n.tolist(), sx, sy,
-                    scale=scale, raw_gradient=raw_gradient)
+                    scale=scale, raw_gradient=raw_gradient,
+                    seed=int(seed), algorithm=str(algorithm),
+                    edge_meander_deg=params.plate_edge_meander_deg,
+                    edge_wavelength_deg=params.plate_edge_meander_wavelength_deg,
+                    edge_border_taper_deg=params.plate_edge_border_taper_deg)
     if len(_WARP_CACHE) > 32:
         _WARP_CACHE.clear()
     _WARP_CACHE[cache_key] = grid

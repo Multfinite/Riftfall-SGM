@@ -14,7 +14,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import math
+import random
 from dataclasses import dataclass, field
 
 from .params import POLAR_PLATE_MODES
@@ -46,6 +48,89 @@ def _edge_key(point) -> tuple[float, float]:
             round(float(point[1]), EDGE_ROUND_DIGITS))
 
 
+def _smooth01(a: float, b: float, x: float) -> float:
+    """Гладкий порог: 0 при x≤a, 1 при x≥b, smoothstep между."""
+    if b <= a:
+        return 1.0 if x >= b else 0.0
+    t = max(0.0, min(1.0, (x - a) / (b - a)))
+    return t * t * (3.0 - 2.0 * t)
+
+
+def _meander_edge(base, p0, p1, length: float, warp):
+    """Поперечный изгиб общего ребра плиты (один и тот же для соседей).
+
+    Глобальный диффеоморфизм ``F⁻¹`` с пределом градиента < 1 на малых
+    плитах почти аффинен и сохраняет выпуклость ячейки. Поэтому каждое
+    каноническое ребро после деформации дополнительно изгибается по нормали
+    детерминированной суммой синусоид, зависящей от ключа ребра и сида:
+    концы закреплены, на границе карты (шов/полюса) изгиб гаснет. Кривая
+    хранится в кэше общего ребра, так что две соседние ячейки используют
+    одну и ту же ломаную — щелей и наложений не возникает.
+    """
+    if not base or len(base) < 5:
+        return base
+    amp_deg = float(getattr(warp, "edge_meander_deg", 0.0) or 0.0)
+    seed = getattr(warp, "seed", None)
+    if amp_deg <= 0.0 or seed is None:
+        return base
+    wavelength = max(1e-3, float(getattr(warp, "edge_wavelength_deg", 8.0) or 8.0))
+    border_taper = max(1e-3, float(getattr(warp, "edge_border_taper_deg", 6.0) or 6.0))
+    # На коротких рёбрах амплитуда ограничена долей длины, чтобы соседние
+    # рёбра крошечных плит не пересекались.
+    amp = min(amp_deg, 0.20 * length)
+    if amp <= 1e-9:
+        return base
+    algorithm = str(getattr(warp, "algorithm", "") or "")
+    raw_key = (f"{int(seed)}:{algorithm}:"
+               f"{p0[0]:.7f}:{p0[1]:.7f}:{p1[0]:.7f}:{p1[1]:.7f}")
+    digest = hashlib.blake2b(raw_key.encode("ascii"), digest_size=16).digest()
+    rng = random.Random(int.from_bytes(digest, "big"))
+    waves = max(1.0, length / wavelength)
+    ph1 = rng.uniform(0.0, 2.0 * math.pi)
+    ph2 = rng.uniform(0.0, 2.0 * math.pi)
+    ph3 = rng.uniform(0.0, 2.0 * math.pi)
+    gain = 0.55 + 0.45 * rng.random()
+    steps = len(base) - 1
+    offsets = []
+    for k in range(1, steps):
+        t = k / steps
+        env = math.sin(math.pi * t)
+        sig = (0.62 * math.sin(2.0 * math.pi * waves * t + ph1)
+               + 0.25 * math.sin(2.0 * math.pi * (2.05 * waves + 0.31) * t + ph2)
+               + 0.13 * math.sin(2.0 * math.pi * (3.7 * waves + 0.73) * t + ph3))
+        offsets.append(env * sig)
+    max_abs = max((abs(v) for v in offsets), default=0.0)
+    if max_abs <= 1e-12:
+        return base
+    scale = amp * gain / max_abs
+    from .vector_voronoi import wrap_dlon
+    result = list(base)
+    for k in range(1, steps):
+        lon0, lat0 = base[k - 1]
+        lon1, lat1 = base[k + 1]
+        tx = wrap_dlon(lon1 - lon0)
+        ty = lat1 - lat0
+        tangent = math.hypot(tx, ty)
+        if tangent <= 1e-12:
+            continue
+        lon, lat = base[k]
+        if abs(lon) >= 180.0 - 1e-12 or abs(lat) >= 90.0 - 1e-12:
+            continue
+        taper = (_smooth01(0.0, border_taper, 90.0 - abs(lat))
+                 * _smooth01(0.0, border_taper, 180.0 - abs(lon)))
+        if taper <= 0.0:
+            continue
+        off = offsets[k - 1] * scale * taper
+        nx, ny = -ty / tangent, tx / tangent
+        nlon = lon + nx * off
+        nlat = max(-90.0, min(90.0, lat + ny * off))
+        # Не даём изгибу пересечь шов/полюс: там taper уже ноль, но
+        # страхуемся от выхода за диапазон lon/lat.
+        nlon = max(-180.0, min(180.0, nlon))
+        result[k] = (nlon, nlat)
+    return result
+
+
 def _deform_cell_rings(cells_vv, warp, *, segment_deg: float = WARP_RING_SEGMENT_DEG):
     """Деформировать ячейки Вороного общим диффеоморфизмом `warp`.
 
@@ -59,6 +144,9 @@ def _deform_cell_rings(cells_vv, warp, *, segment_deg: float = WARP_RING_SEGMENT
     from .vector_voronoi import wrap_dlon
 
     identity = warp is None or warp.is_identity()
+    meander = (warp is not None
+               and float(getattr(warp, "edge_meander_deg", 0.0) or 0.0) > 0.0
+               and getattr(warp, "seed", None) is not None)
     edge_cache: dict[tuple, list[tuple[float, float]]] = {}
     map_cells: dict[int, list] = {}
     lonlat_rings: dict[int, list] = {}
@@ -67,7 +155,7 @@ def _deform_cell_rings(cells_vv, warp, *, segment_deg: float = WARP_RING_SEGMENT
             map_cells[index] = []
             lonlat_rings[index] = []
             continue
-        if identity:
+        if identity and not meander:
             map_cells[index] = [_map_cell_ring(poly)]
             lonlat_rings[index] = [(float(lo), float(la)) for lo, la in poly]
             continue
@@ -122,6 +210,8 @@ def _deform_cell_rings(cells_vv, warp, *, segment_deg: float = WARP_RING_SEGMENT
                         solved = (slon, slat)
                     full.append(solved)
                     guess = solved
+                if meander:
+                    full = _meander_edge(full, p0, p1, length, warp)
                 edge_cache[cache_key] = full
             points = full[:-1] if forward else list(reversed(full))[:-1]
             out.extend(points)

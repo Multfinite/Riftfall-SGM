@@ -99,6 +99,14 @@ def main() -> int:
     check("плиты невыпуклые (форма произвольная, не только выпуклые многоугольники)",
           nonconvex >= max(1, len(ratios) // 2),
           f"невыпуклых {nonconvex} из {len(ratios)}")
+    # Сильная невыпуклость: глобальный WarpGrid с пределом градиента < 1 даёт
+    # лишь слабые вмятины (area/hull ≈ 0.96 и выше — выглядят выпуклыми).
+    # Изгиб общих рёбер должен отбрасывать заметную долю площади оболочки.
+    mean_ratio = sum(ratios) / max(1, len(ratios))
+    clearly_concave = sum(1 for ratio in ratios if ratio <= 0.95)
+    check("изгиб рёбер даёт заметную невыпуклость (не «кляксы»)",
+          mean_ratio <= 0.95 and clearly_concave >= max(1, len(ratios) // 2),
+          f"среднее area/hull {mean_ratio:.3f}, ≤0.95: {clearly_concave} из {len(ratios)}")
 
     auto = build_plates(seed, WIDTH, HEIGHT, None)
     check("авторежим числа плит без верхнего предела",

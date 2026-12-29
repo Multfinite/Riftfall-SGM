@@ -1741,6 +1741,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="искажение пространства, градусы; 0 — берега по ячейкам")
     parser.add_argument("--boundary-wiggle", type=float, default=5.0,
                         help="извилистость границ плит, градусы")
+    parser.add_argument("--plate-edge-meander", type=float, default=2.6,
+                        help="поперечный изгиб общих рёбер плит, градусы; 0 — без изгиба")
     parser.add_argument("--coast-roughness", type=float, default=700.0,
                         help="мелкая деталь берега у уровня моря, метры")
     parser.add_argument("--noise", type=float, default=900.0, help="амплитуда шума, метры")
@@ -1863,6 +1865,7 @@ def main(argv: list[str] | None = None) -> int:
         lake_depth_max_m=args.lake_depth_max,
         warp_amplitude_deg=args.warp,
         boundary_wiggle_deg=args.boundary_wiggle,
+        plate_edge_meander_deg=args.plate_edge_meander,
         coast_roughness_m=args.coast_roughness,
         noise_m=args.noise,
         grid=(args.grid[0], args.grid[1]),
