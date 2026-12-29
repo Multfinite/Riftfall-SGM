@@ -90,7 +90,7 @@
     "cellDeg": 40.0,
     "seamDeg": 45.0,
     "gradientLimit": 0.78,
-    "edgeMeanderDeg": 2.6,
+    "edgeMeanderDeg": 2.0,
     "edgeWavelengthDeg": 8.0,
     "edgeBorderTaperDeg": 6.0
   },

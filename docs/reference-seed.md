@@ -5,7 +5,7 @@ type: reference
 status: review
 authority: none
 visibility: internal
-version: "1.3.0"
+version: "1.4.0"
 updated: "2026-12-29"
 source: "решение пользователя 2026-12-28/29; tools/planet-gen/planetgen/params.py; tools/planet-gen/planetgen/rng.py; tools/planet-gen/planetgen/warp.py; tools/planet-gen/planetgen/wiki_palette.py; tools/planet-gen/planetgen/cli.py; scripts/export_maps.ps1; docs/testing.md"
 ---
@@ -33,9 +33,14 @@ source: "решение пользователя 2026-12-28/29; tools/planet-gen
 Один диффеоморфизм с пределом градиента < 1 масштабируется по градиенту
 (`scale ≈ 0.31`, эффективная амплитуда ≈ 4°) и на 120 плитах почти аффинен,
 поэтому контуры плит дополнительно получают поперечный изгиб общих
-канонических рёбер: `plate_edge_meander_deg=2.6`,
-`plate_edge_meander_wavelength_deg=8.0`, `plate_edge_border_taper_deg=6.0`
-(концы закреплены, у шва/полюсов изгиб гаснет, соседи используют одну ломаную).
+канонических рёбер многоалгоритмическим стеком `EdgeNoiseStack`
+(`planetgen/noise_plugins.py`): сферический fBm `make_sphere_fbm` + value +
+perlin + simplex + ridged_simplex + curl-потенциал + два Gabor
+(sparse-convolution), порты C++ `include/riftfall/sgm/noise/plugins/*.hpp`;
+`noise_octaves=3`, `noise_gain=0.55`, `max_noise_cells=128`,
+`plate_edge_meander_deg=2.0`, `plate_edge_meander_wavelength_deg=8.0`,
+`plate_edge_border_taper_deg=6.0` (концы закреплены, у шва/полюсов изгиб
+гаснет, соседи используют одну ломаную).
 Рёбра деформированных колец сгущаются с шагом `WARP_RING_SEGMENT_DEG = 0.2°`
 (около 10× больше точек на полигон, чем прежние 2°): в эталонном прогоне
 164–933 точки на плиту, в среднем 463. Цвета легенд — из
@@ -67,7 +72,7 @@ _auto_plate_count(r)      # 120
 | Влажностный prepass | `--moisture-prepass fast` (однопроходный; как в `scripts/export_maps.ps1`; **не идентичен** `full` — зафиксировано как эталонный режим 1440) |
 | Число плит | авторежим (`plates_min=None`, `plates_max=None`, масштаб 336; флаги `--plates`/`--plates-range` не задаются) |
 | Форма плит / деформация | `WarpGrid` по умолчанию: `warp_cells=4`, `warp_amplitude_deg=14`, `wiggle_cells=12`, `boundary_wiggle_deg=5`, `polar_taper_deg=25`, `warp_seam_deg=45`, `warp_gradient_limit=0.78`; шаг сгущения рёбер `WARP_RING_SEGMENT_DEG=0.2°` |
-| Изгиб рёбер плит | `plate_edge_meander_deg=2.6`, `plate_edge_meander_wavelength_deg=8.0`, `plate_edge_border_taper_deg=6.0` (`--plate-edge-meander`) |
+| Изгиб рёбер плит | `plate_edge_meander_deg=2.0`, `plate_edge_meander_wavelength_deg=8.0`, `plate_edge_border_taper_deg=6.0` (`--plate-edge-meander`); шум — `EdgeNoiseStack`: fBm + value + perlin + simplex + ridged_simplex + curl + 2×Gabor |
 | Цвета легенд | `planetgen/wiki_palette.py` (Википедия: Topographic maps, Кёппен, биомы, ColorBrewer, течения, тип коры) |
 | Растр | не выпускается: только SVG/GeoJSON и числовые срезы полей `planet.field/1` |
 | Прочие параметры | умолчания `PlanetParams` без `--set`, без `--litoforms`/`--map`/`--plugins`, `--tectonic-steps 0`, `--land-fraction 0.30`, `--omega 0.05 0.60` |
@@ -147,11 +152,12 @@ python -X utf8 -m planetgen.all_maps_view `
 
 ## Результат эталонного прогона (2026-12-29)
 
-Полный прогон выполнен успешно: `EXIT=0`, wall **1004.4 с**, каталог
-артефактов — `E:\Sessions\service_sim_topology\work\output\reference-db9d7a95-1440`
-(238 файлов, **10.18 ГБ** = 10 175 411 265 байт). Состояние пишется потоково
-(`json.dump`), поэтому возобновление не потребовалось; внутренний
-`climatePipeline.perf.totalSeconds` = 314.268 с.
+Полный прогон выполнен успешно: `EXIT=0`, wall **1111.1 с** (включая сборку
+120 плит с многоалгоритмическим шумом рёбер ~46 с), каталог артефактов —
+`E:\Sessions\service_sim_topology\work\output\reference-db9d7a95-1440`
+(238 файлов, **10.22 ГБ** = 10 223 773 187 байт). Состояние пишется потоково
+(`json.dump`), возобновление не потребовалось; внутренний
+`climatePipeline.perf.totalSeconds` = 358.982 с.
 
 Контрольные значения `report.json`:
 
@@ -162,43 +168,44 @@ python -X utf8 -m planetgen.all_maps_view `
 | `params.plates` | `min=null, max=null, mode=auto, polarPlates=random` |
 | `plateCount` / `tracedPlates` | **120** / 120 (`plateGeometry=traced`) |
 | полярные шапки | обе (`+1` и `−1`) |
-| форма плит | 120/120 невыпуклых (WarpGrid + изгиб рёбер), `area/hull` min **0.555**, mean **0.829** |
+| форма плит | 120/120 невыпуклых (WarpGrid + `EdgeNoiseStack`), `area/hull` min **0.661**, mean **0.861** |
+| шум рёбер | fBm + value + perlin + simplex + ridged_simplex + curl + 2×Gabor; `noise_octaves=3`, `noise_gain=0.55`, `max_noise_cells=128` |
 | точки на плиту | 164–933, в среднем 463 (`platePoints.min/max` = 164/933) |
-| `landFraction` | **0.3026** |
+| `landFraction` | **0.3005** |
 | `areaFraction` / `coverage` | 1.0 / ровно одна плита в 100.00% точек (8100/8100) |
-| `landFreeboardM` | −766.7 м |
-| рельеф | −7977.7 … 3334.1 м; 80 поясов, 2088 полигонов |
-| вода | 47 крупных озёр (всего 1401), 484 реки; океан в (190.375, 87.875) |
-| берег | 620 цепочек, 9564 сегмента; >3° — 0.9%, max 4.31° |
-| течения | 55 линий: warm 25 / cold 25 / neutral 5 |
-| климат | `koppen` 10 фич, `biomes` 12, `precipitation` 8, `temperature` 25 |
+| `landFreeboardM` | −739.9 м |
+| рельеф | −8177.5 … 3538.3 м; 80 поясов, 2043 полигона |
+| вода | 48 крупных озёр (всего 1350), 488 рек; океан в (304.625, 62.375) |
+| берег | 622 цепочки, 9713 сегментов; >3° — 0.57%, max 4.32° |
+| течения | 55 линий: warm 19 / cold 31 / neutral 5 |
+| климат | `koppen` 9 фич, `biomes` 12, `precipitation` 7, `temperature` 25 |
 | поля `maps/fields` | 180 файлов, 2.23 ГБ (84 не-месячных, 0.88 ГБ); пропущены 3 mesh-поля |
-| `state.latest.json` | 1 592 382 622 байт |
-| `cache.pkl` | 3 953 286 089 байт |
+| `state.latest.json` | 1 614 207 869 байт |
+| `cache.pkl` | 3 953 287 745 байт |
 
 Основные артефакты:
 
 | Файл | Размер |
 | --- | ---: |
-| `maps/tectonics.svg` | 942 143 |
-| `maps/relief.svg` | 7 464 682 |
-| `maps/water.svg` | 59 520 968 |
-| `maps/relief.geojson` | 16 076 763 |
-| `maps/water.geojson` | 1 012 989 |
-| `maps/coast.geojson` | 235 279 |
-| `maps/climate/koppen.geojson` | 2 811 969 |
-| `maps/climate/biomes.geojson` | 2 812 457 |
-| `maps/climate/precipitation-annual.geojson` | 2 811 995 |
-| `maps/climate/temperature-annual.geojson` | 2 293 603 |
-| `litoforms.svg` | 21 191 036 (31 панель, 120 стрелок, 36.4 с) |
-| `all-maps.svg` | 26 184 907 (1888×5506; 4+7+29 панелей, 4.7 с, только вектор) |
+| `maps/tectonics.svg` | 942 275 |
+| `maps/relief.svg` | 7 429 667 |
+| `maps/water.svg` | 55 571 455 |
+| `maps/relief.geojson` | 15 992 777 |
+| `maps/water.geojson` | 1 021 634 |
+| `maps/coast.geojson` | 237 327 |
+| `maps/climate/koppen.geojson` | 2 805 600 |
+| `maps/climate/biomes.geojson` | 2 806 265 |
+| `maps/climate/precipitation-annual.geojson` | 2 805 572 |
+| `maps/climate/temperature-annual.geojson` | 2 288 318 |
+| `litoforms.svg` | 23 826 203 (31 панель, 120 стрелок, 38.1 с) |
+| `all-maps.svg` | 29 186 179 (1888×5506; 4+7+29 панелей, 5.2 с, только вектор) |
 
 SHA-256 (2026-12-29, после прогона):
 
-- `report.json`: `22b9087f370e95d006334c9159209a6d3510bcad3f0d5d0e5702ae1c20a2b709`
-- `litoforms.svg`: `eb1085a3e2180939102d10a838e24bb258aa8effe0ca3034fb9a98936b388f5f`
-- `all-maps.svg`: `7d7c025fe5f66abd40df56e87e4ff7928be49d8a4a6d47665f342eb52bf2b39c`
-- `state.latest.json`: `44752fc9d6f5b1dd93ae9b38355b4b2cf63fe01e0e5335de859b2949a66ce451`
+- `report.json`: `75f404369cc49180a77393cbd9b5107b07493ea6eca2a48ec3d4250660ced9bc`
+- `litoforms.svg`: `cc8d232522196aa34c2b2d2527beb69e72fe03932c92ab43f0b4adbbf387bf4a`
+- `all-maps.svg`: `ff0ecb9c0aaea1077c095d3e796813441d61ebaac018d0c54ac5becd9f6c9191`
+- `state.latest.json`: `b0f752b8e54249875a351c7086d9f736de22914f695f80a7dc6cb8de94c69180`
 
 ## Проверка воспроизводимости
 

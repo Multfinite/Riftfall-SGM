@@ -114,7 +114,7 @@ python -m planetgen.cli --seed 0x5eed --out out/x `
 | глобус | `sphere_distance`, `sphere_fov`, `zoom_min`, `zoom_max`, `zoom_sensitivity`, `line_halo_deg`, `auto_rotate_rad_s`, `rim_power`, `shade_min`, `shade_gain`, `light_dir` |
 | октавы шума | `noise_octaves`, `noise_gain`, `max_noise_cells` — куб шума трёхмерный, поэтому 384 ячейки это 56 млн чисел; октавы за пределом отбрасываются |
 | деформация сферы | `warp_cells`, `warp_amplitude_deg`, `wiggle_cells`, `boundary_wiggle_deg`, `polar_taper_deg`, `warp_seam_deg`, `warp_gradient_limit` — общий гладкий диффеоморфизм `WarpGrid`: форма плит и точка выборки поля |
-| изгиб рёбер плит | `plate_edge_meander_deg` (`--plate-edge-meander`), `plate_edge_meander_wavelength_deg`, `plate_edge_border_taper_deg` — поперечный изгиб общих канонических рёбер контуров; общий для соседей, концы закреплены, у рамки карты гаснет |
+| изгиб рёбер плит | `plate_edge_meander_deg` (`--plate-edge-meander`), `plate_edge_meander_wavelength_deg`, `plate_edge_border_taper_deg` — поперечный изгиб общих канонических рёбер многоалгоритмическим стеком `EdgeNoiseStack`: fBm + value + perlin + simplex + ridged_simplex + curl + два Gabor (порты `noise/plugins/*.hpp`); общий для соседей, концы закреплены, у рамки карты гаснет |
 
 Настройки глобуса уходят в страницу как JSON (`viewer`) из отчёта, код страницы
 читает их оттуда: ни одного литерала камеры, света или зума в коде страницы не осталось.
@@ -250,9 +250,16 @@ def modify_isolines(ctx): ...    # необязательно
 нельзя упростить, не нарушив «каждая точка принадлежит ровно одной плите». Затем к
 диаграмме применяется общий гладкий диффеоморфизм `WarpGrid` (`planetgen/warp.py`),
 дающий прообраз `F⁻¹(ячейка)`, а затем каждое общее ребро дополнительно изгибается по
-нормали детерминированной суммой синусоид (`plate_edge_meander_deg`,
-`plate_edge_meander_wavelength_deg`, `plate_edge_border_taper_deg`; амплитуда
-ограничена долей длины ребра, концы закреплены, у шва и полюсов изгиб гаснет).
+нормали **многоалгоритмическим стеком шума** `EdgeNoiseStack`
+(`planetgen/noise_plugins.py`, порты C++-плагинов `include/riftfall/sgm/noise/plugins/`):
+сферический fBm (`make_sphere_fbm`) + value + perlin + simplex + ridged_simplex +
+curl-потенциал + **два Gabor** (sparse-convolution с разными частотами и
+анизотропией). Число октав, усиление и предел куба берутся из `noise_octaves`,
+`noise_gain`, `max_noise_cells`; параметры изгиба — `plate_edge_meander_deg`,
+`plate_edge_meander_wavelength_deg`, `plate_edge_border_taper_deg` (амплитуда
+ограничена 14% длины ребра, концы закреплены, у шва и полюсов изгиб гаснет).
+Вес каждого алгоритма в итоговом шуме зафиксирован в `EdgeNoiseStack.WEIGHTS`
+(сумма 1, fBm и два Gabor — основные источники).
 Общие рёбра соседей канонизируются и строятся один раз, поэтому границы совпадают
 точно, а покрытие и топология сохраняются. Без изгиба один только диффеоморфизм с
 `warp_gradient_limit < 1` масштабируется по градиенту (для эталонного сида
@@ -516,6 +523,7 @@ andom не используется: его алгоритм меняется м
 | Набор | Что проверяет |
 | --- | --- |
 | `tests/test_plates.py` | повторяемость по сиду, различие алгоритмов, покрытие карты (в т.ч. невыпуклыми кольцами), полюса, разметка в `SVG` |
+| `tests/test_noise_plugins.py` | порты шумовых плагинов SGM (value/perlin/simplex/ridged_simplex/curl/Gabor): границы, детерминизм, чувствительность к сиду; стек `EdgeNoiseStack` (fBm + все алгоритмы + 2×Gabor) |
 | `tests/test_relief.py` | отсутствие `NaN`, диапазон высот, палитра с Википедии, рельеф внутри суши, замыкание по долготе, полюса как точки, покрытие поясами, идемпотентность |
 | `tests/test_hydro.py` | 14 проверок на синтетической чаше: уровень озера равен переливу, океан — только связная область, сток вниз, склон и плоскость не дают озёр, пределы глубины |
 | `tests/test_hillshade_vector.py` | векторный шейдинг: уровни, покрытие, шов, полюса, совпадение с аналитическим склоном |

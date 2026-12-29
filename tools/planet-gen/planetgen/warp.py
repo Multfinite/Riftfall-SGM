@@ -25,6 +25,7 @@ import numpy as np
 
 from .rng import DEFAULT_ALGORITHM, create
 from .field import _cross, _normalize, _smoothstep, _unit, make_sphere_fbm
+from .noise_plugins import make_edge_noise_stack
 
 _WRAP = lambda value: (value + 180.0) % 360.0 - 180.0  # noqa: E731
 
@@ -37,7 +38,8 @@ class WarpGrid:
                  seed: int | None = None, algorithm: str = "",
                  edge_meander_deg: float = 0.0,
                  edge_wavelength_deg: float = 8.0,
-                 edge_border_taper_deg: float = 6.0):
+                 edge_border_taper_deg: float = 6.0,
+                 edge_noise=None):
         self.east = east
         self.north = north
         self.samples_x = int(samples_x)
@@ -46,12 +48,14 @@ class WarpGrid:
         self.raw_gradient = float(raw_gradient)
         # Параметры изгиба рёбер контуров плит (см. plates._deform_cell_rings):
         # хранятся на деформации, чтобы кэш общих рёбер и шум были
-        # согласованы для всех ячеек одного прогона.
+        # согласованы для всех ячеек одного прогона. edge_noise — тот же
+        # многослойный fBm (make_sphere_fbm), что и у полей/деформации.
         self.seed = None if seed is None else int(seed)
         self.algorithm = str(algorithm)
         self.edge_meander_deg = float(edge_meander_deg)
         self.edge_wavelength_deg = float(edge_wavelength_deg)
         self.edge_border_taper_deg = float(edge_border_taper_deg)
+        self.edge_noise = edge_noise
 
     def is_identity(self) -> bool:
         if self.scale <= 0.0:
@@ -280,12 +284,19 @@ def build_warp(seed: int, algorithm: str = DEFAULT_ALGORITHM, params=None, *,
     if scale != 1.0:
         arr_e = arr_e * scale
         arr_n = arr_n * scale
+    edge_noise = None
+    if params.plate_edge_meander_deg > 0.0:
+        # Многоалгоритмический стек шума для изгиба рёбер: fBm + все
+        # доступные алгоритмы (value, perlin, simplex, ridged_simplex,
+        # curl-потенциал) + два Gabor (sparse-convolution).
+        edge_noise = make_edge_noise_stack(seed, algorithm, params)
     grid = WarpGrid(arr_e.tolist(), arr_n.tolist(), sx, sy,
                     scale=scale, raw_gradient=raw_gradient,
                     seed=int(seed), algorithm=str(algorithm),
                     edge_meander_deg=params.plate_edge_meander_deg,
                     edge_wavelength_deg=params.plate_edge_meander_wavelength_deg,
-                    edge_border_taper_deg=params.plate_edge_border_taper_deg)
+                    edge_border_taper_deg=params.plate_edge_border_taper_deg,
+                    edge_noise=edge_noise)
     if len(_WARP_CACHE) > 32:
         _WARP_CACHE.clear()
     _WARP_CACHE[cache_key] = grid
