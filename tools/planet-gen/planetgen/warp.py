@@ -100,24 +100,17 @@ class WarpGrid:
         return (math.degrees(math.atan2(py, px)),
                 math.degrees(math.asin(max(-1.0, min(1.0, pz)))))
 
-    def inverse(self, lon_deg: float, lat_deg: float, *,
-                tolerance: float = 1e-7, max_iter: int = 24) -> tuple[float, float]:
-        """Прообраз точки под ``F`` (Ньютон, конечные разности; h = 0.05°)."""
-        lon_t = float(lon_deg)
-        lat_t = max(-90.0, min(90.0, float(lat_deg)))
-        if self.is_identity():
-            return lon_t, lat_t
-        lon, lat = lon_t, lat_t
-        f_lon, f_lat = self.forward(lon, lat)
-        if abs(_WRAP(f_lon - lon_t)) + abs(f_lat - lat_t) < 1e-10:
-            return lon, lat
+    def _inverse_from(self, lon: float, lat: float, lon_t: float, lat_t: float,
+                      tolerance: float, max_iter: int) -> tuple[float, float, float]:
+        """Ньютон из одной стартовой точки → (lon, lat, невязка)."""
         h = 0.05
         for _ in range(max_iter):
             f_lon, f_lat = self.forward(lon, lat)
             el = _WRAP(f_lon - lon_t)
             ea = f_lat - lat_t
-            if math.hypot(el, ea) < tolerance:
-                return lon, lat
+            err = math.hypot(el, ea)
+            if err < tolerance:
+                return lon, lat, err
             lat_h = max(-89.999, min(89.999, lat + h))
             fl_lon, fl_lat = self.forward(lon + h, lat)
             fa_lon, fa_lat = self.forward(lon, lat_h)
@@ -136,7 +129,44 @@ class WarpGrid:
                 da *= 15.0 / step
             lon = _WRAP(lon + dl)
             lat = max(-89.999, min(89.999, lat + da))
-        return lon, lat
+        f_lon, f_lat = self.forward(lon, lat)
+        return lon, lat, math.hypot(_WRAP(f_lon - lon_t), f_lat - lat_t)
+
+    def inverse(self, lon_deg: float, lat_deg: float, *,
+                tolerance: float = 1e-7, max_iter: int = 24,
+                guess: tuple[float, float] | None = None) -> tuple[float, float]:
+        """Прообраз точки под ``F`` (Ньютон, конечные разности; h = 0.05°).
+
+        ``guess`` — начальное приближение (например, решение для соседней
+        точки того же ребра); ускоряет сгущённое сэмплирование в разы.
+        Если из ``guess`` Ньютон не сошёлся (например, вблизи полюса, где
+        долгота вырождена), выполняется повторный запуск из самой цели —
+        иначе приближение возвращалось бы как ложное решение.
+        """
+        lon_t = float(lon_deg)
+        lat_t = max(-90.0, min(90.0, float(lat_deg)))
+        if self.is_identity():
+            return lon_t, lat_t
+        starts: list[tuple[float, float]] = []
+        if guess is not None:
+            starts.append((_WRAP(float(guess[0])),
+                           max(-89.999, min(89.999, float(guess[1])))))
+        starts.append((_WRAP(lon_t), max(-89.999, min(89.999, lat_t))))
+        best = (lon_t, lat_t)
+        best_err = float("inf")
+        for start_lon, start_lat in starts:
+            f_lon, f_lat = self.forward(start_lon, start_lat)
+            quick = math.hypot(_WRAP(f_lon - lon_t), f_lat - lat_t)
+            if quick < 1e-10:
+                return start_lon, start_lat
+            solved_lon, solved_lat, err = self._inverse_from(
+                start_lon, start_lat, lon_t, lat_t, tolerance, max_iter)
+            if err < best_err:
+                best_err = err
+                best = (solved_lon, solved_lat)
+            if err <= tolerance * 2.0:
+                return solved_lon, solved_lat
+        return best
 
     def inverse_map_point(self, lon_deg: float, lat_deg: float) -> tuple[float, float]:
         """Прообраз в координатах карты (lon/lat → lon/lat)."""

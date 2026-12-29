@@ -1756,4 +1756,8 @@ def build_budget_report(*, climate: dict[str, Any], t: int = 0, dt_seconds: int 
 def write_t0_state(path: str | Path, state: dict[str, Any]) -> None:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+    # Потоковая запись: состояние на 1440×720 весит >1,5 ГБ, и один вызов
+    # write() с целой строкой по UNC-пути падает с OSError [Errno 22].
+    with open(path, "w", encoding="utf-8", newline="\n") as fh:
+        json.dump(state, fh, ensure_ascii=False, indent=2)
+        fh.write("\n")

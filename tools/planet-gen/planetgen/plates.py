@@ -24,10 +24,12 @@ CRUST_TYPES = ("continental", "oceanic", "mixed")
 
 # Авторежим числа плит (plates_min/max не заданы): случайное число по сиду
 # без верхнего предела — геометрический хвост от экспоненциального
-# распределения с этим масштабом (медиана ≈ 58, среднее ≈ 86).
-AUTO_PLATES_SCALE = 84.0
-# Шаг дискретизации общих рёбер плит при деформации, градусы.
-WARP_RING_SEGMENT_DEG = 2.0
+# распределения с этим масштабом (медиана ≈ 233, среднее ≈ 338; для
+# эталонного сида 120 плит).
+AUTO_PLATES_SCALE = 336.0
+# Шаг дискретизации общих рёбер плит при деформации, градусы. 0.2° даёт
+# ~10× больше точек на полигон, чем прежние 2°, и сглаживает изломы.
+WARP_RING_SEGMENT_DEG = 0.2
 EDGE_ROUND_DIGITS = 7
 
 
@@ -89,6 +91,7 @@ def _deform_cell_rings(cells_vv, warp, *, segment_deg: float = WARP_RING_SEGMENT
                 length = math.hypot(dx, dy)
                 steps = max(1, int(math.ceil(length / max(segment_deg, 1e-6))))
                 full = []
+                guess = None
                 for step in range(steps + 1):
                     if step == 0:
                         lon, lat = p0
@@ -106,7 +109,19 @@ def _deform_cell_rings(cells_vv, warp, *, segment_deg: float = WARP_RING_SEGMENT
                         elif lon < -180.0:
                             lon += 360.0
                         lat = p0[1] + dy * t
-                    full.append(warp.inverse(lon, lat))
+                    # Шов ±180° и сами полюса деформация не сдвигает
+                    # (затухание taper = 0): там прообраз равен точке.
+                    if abs(lon) >= 180.0 - 1e-12 or abs(lat) >= 90.0 - 1e-12:
+                        solved = (lon, lat)
+                    else:
+                        solved = warp.inverse(lon, lat, guess=guess)
+                        # Держим долготу на стороне цели (шов +180 не должен
+                        # перескочить в -180 и порвать кольцо).
+                        slon, slat = solved
+                        slon += 360.0 * round((lon - slon) / 360.0)
+                        solved = (slon, slat)
+                    full.append(solved)
+                    guess = solved
                 edge_cache[cache_key] = full
             points = full[:-1] if forward else list(reversed(full))[:-1]
             out.extend(points)

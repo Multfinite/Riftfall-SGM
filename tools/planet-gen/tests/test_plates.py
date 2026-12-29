@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from planetgen.cli import build_tectonics_svg, coverage  # noqa: E402
 from planetgen.plates import build_plates  # noqa: E402
 from planetgen.rng import algorithms, create  # noqa: E402
+from planetgen.warp import build_warp  # noqa: E402
 from planetgen import vector  # noqa: E402
 
 WIDTH, HEIGHT = 360.0, 180.0
@@ -47,6 +48,16 @@ def main() -> int:
     result = coverage(first, WIDTH, HEIGHT, samples=60)
     check("каждая точка принадлежит ровно одной плите", result["fraction"] >= 0.999,
           f"доля {result['fraction']:.4f}, вне плит {result['missing']}")
+
+    # Инверсия WarpGrid с подсказкой у полюса: ложная стартовая точка не
+    # должна возвращаться как «решение» — Ньютон обязан перезапуститься.
+    warp = build_warp(seed, "pcg32")
+    t_lon, t_lat = -150.0, 89.9
+    solved = warp.inverse(t_lon, t_lat, guess=(35.0, 89.999))
+    f_lon, f_lat = warp.forward(*solved)
+    back = abs((f_lon - t_lon + 180.0) % 360.0 - 180.0) + abs(f_lat - t_lat)
+    check("инверсия warp с плохой подсказкой у полюса сходится",
+          back < 1e-4, f"невязка {back:.3e}")
 
     check("у каждой плиты есть геометрия",
           all(plate.cells for plate in first),
@@ -154,10 +165,10 @@ def main() -> int:
     points = [max((len(piece) for piece in (plate.outline or plate.cells)), default=0)
               for plate in exact]
     # Контуры плит — невыпуклые деформированные кольца, сгущённые с шагом
-    # ~2° (WARP_RING_SEGMENT_DEG), поэтому точек больше, чем исходных углов
-    # ячейки Вороного.
+    # 0.2° (WARP_RING_SEGMENT_DEG), поэтому точек на порядок больше исходных
+    # углов ячейки Вороного.
     check("точек в контуре не меньше запрошенного",
-          min(points) >= 3 and max(points) <= 1200,
+          min(points) >= 3 and max(points) <= 30000,
           f"точек {min(points)}..{max(points)}")
     check("углы ячейки сохраняются: точек не меньше трёх",
           all(len(piece) >= 3 for plate in exact for piece in plate.cells))
